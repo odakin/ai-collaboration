@@ -80,7 +80,7 @@ CONFIG = 'board.json'
 GITCRYPT_MAGIC = b'\x00GITCRYPT'
 AUDIENCES = {'owner', 'collaborators'}
 ENCRYPTIONS = {'git-crypt', 'none'}
-FIELDS = {'board_format', 'name', 'audience', 'encryption', 'branch', 'sources', 'readable', 'labels', 'description', 'launch_effort_floor', 'launch_model_allow', 'policy_stage_check', 'accept_review_form', 'request_desk', 'delegation_roles', 'ask_prior_search', 'title_fallback', 'owner_names', 'codex_model_policy'}
+FIELDS = {'board_format', 'name', 'audience', 'encryption', 'branch', 'sources', 'readable', 'labels', 'description', 'launch_effort_floor', 'launch_model_allow', 'policy_stage_check', 'accept_review_form', 'request_desk', 'delegation_roles', 'ask_prior_search', 'title_fallback', 'owner_names', 'codex_model_policy', 'review_routes', 'review_claim_receipts'}
 EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')   # a worker's reasoning effort, lowest first
 KEY_RE = re.compile(r'[a-z0-9][a-z0-9-]{1,63}')
 
@@ -150,6 +150,18 @@ def validate(cfg: dict) -> dict:
     if not isinstance(cfg.get('labels', {}), dict): problems.append('labels must be an object')
     if 'codex_model_policy' in cfg and (type(cfg['codex_model_policy']) is not bool or cfg.get('audience') != 'owner'):
         problems.append('codex_model_policy is a boolean for owner boards')
+    if 'review_claim_receipts' in cfg:
+        pins = cfg['review_claim_receipts']
+        event_id = re.compile(r'[0-9]{8}T[0-9]{6}Z-claude-[0-9a-z]+')
+        if ('review_routes' not in cfg or not isinstance(pins, dict)
+                or not all(isinstance(value, str) and event_id.fullmatch(value) for pair in pins.items() for value in pair)
+                or len(set(pins.values())) != len(pins)):
+            raise ValueError('review_claim_receipts maps exact legacy claims to distinct confirmed receipts')
+    if 'review_routes' in cfg:
+        from board_review_routes import validate as validate_routes
+        if cfg.get('audience') != 'owner':
+            raise ValueError('review_routes is available only on an owner board')
+        validate_routes(cfg['review_routes'])
     floor = cfg.get('launch_effort_floor')
     if floor is not None and not (isinstance(floor, dict) and set(floor) <= {'effort', 'rule'} and floor.get('effort') in EFFORTS
                                   and isinstance(floor.get('rule', ''), str)):

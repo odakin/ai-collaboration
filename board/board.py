@@ -18,6 +18,7 @@ import tempfile
 import time
 from board_workflow import KINDS, COARSE, LABELS, reduce_workflow, same_session, is_role, address_label
 import board_config as bc
+import board_review_routes as routes
 import board_transport as bt
 
 ENGINE=Path(__file__).resolve().parent
@@ -239,7 +240,7 @@ def watch_report(key, new, thread, me, *, root, agent, session, request, quiet=(
     return lines
 
 
-def session_turns(threads, me):
+def session_turns(threads, me, cfg=None):
     """watch --session (no --request): {(project, thread): token} of the requests whose next move waits on `me` (the
     inbox's rows: waiting_on = me, no protocol error) and that someone else put there. The token is the event that
     moved the request into its current state (last_transition), so a returned submission or an answered question on a
@@ -248,7 +249,7 @@ def session_turns(threads, me):
     out={}
     for key,t in threads.items():
         w=t.get('workflow') or {}
-        if not w.get('request') or w.get('errors') or not same_session(w.get('waiting_on'),me): continue
+        if not w.get('request') or w.get('errors') or not routes.sees(routes.catalog(cfg or {}, key[0]), w.get('waiting_on'), me): continue
         ev=last_transition(t['events'],w['request']['event_id']) or w['request']
         if not same_session(_actor(ev),me): out[key]=ev['event_id']
     return out
@@ -335,10 +336,11 @@ def watch_session(a):
             with snapshot(a.root,fresh=base is None) as root:
                 read_sha=fetched_sha(a.root) if repo is not None else ''
                 events=read(root)
+                cfg=bc.load(root)
             if os.environ.get('AGENT_BOARD_WATCH_TRACE'):   # one line per full read (tests, measuring)
                 print(f"watch: read {read_sha[:12] or '-'} {time.strftime('%H:%M:%S')}",file=sys.stderr,flush=True)
             threads=view.derive(events,view.now_utc())
-            turns=session_turns(threads,me); parts=session_parts(threads,me)|set(turns)
+            turns=session_turns(threads,me,cfg); parts=session_parts(threads,me)|set(turns)
             if repo is not None:
                 # the commit just read is the baseline: a post that lands during the read is in the next diff
                 if base is None: last_remote,last_note=read_sha,note_before; next_remote=time.time()+a.interval
@@ -612,6 +614,22 @@ def _validate_post(dest, event, cfg, ack_receipt=None):
         if {k:v for k,v in existing.items() if not k.startswith('_')} != event:
             raise ValueError('event_id already exists with different content')
         return events,same,existing
+    if routes.binding_tag(event):
+        routes.validate_binding_post(cfg, same, event, view.now_utc(), lambda: _session_model().live_sessions())
+    if cfg.get('review_routes'):
+        now = view.now_utc()
+        if event['kind'] == 'note' and (event.get('details') or '').splitlines()[:1] == [EDIT_APPROVAL_HEAD]:
+            reviewer = reduce_workflow(same, now)['reviewer']
+            if event['actor']['agent'] != 'claude' or not routes.sees(routes.catalog(cfg, event['project']['key']), reviewer, event['actor']):
+                raise ValueError('edit approval is outside the current Claude review route')
+        try:
+            rid = event.get('request_id')
+            routes.validate_post(cfg, events, same, event, now, PICKUP, live_pickup(same, rid, now),
+                                 (last_transition(same, rid) or {}).get('event_id'))
+        except ValueError as exc:
+            if event['kind'] == 'note' and (event.get('summary') or '').startswith(PICKUP):
+                raise PickupTaken(str(exc)) from exc
+            raise
     if event['kind']=='note' and (event.get('summary') or '').startswith(PICKUP):
         # Here, not in the reducer: this runs again on every attempt after a rejected push, so of two sessions that pick
         # up at once the later push is refused; history is never reinterpreted.
@@ -852,7 +870,9 @@ def counterpart_note(me, ev, events, *, root=None):
         w=other_party(wf,me) if note else wf.get('waiting_on')
         lead='相手の' if note else '次に動く'
         if not w or same_session(w,me): return None
-        w=dict(w,agent=role_agent(w,same+[ev]))
+        cfg = bc.load(root) if root is not None and (Path(root)/bc.CONFIG).is_file() else {}
+        if w.get('session_id') not in routes.catalog(cfg, ev['project']['key']):
+            w=dict(w,agent=role_agent(w,same+[ev]))
         if w.get('agent')=='codex':
             req=wf.get('request')
             request=(req['event_id'] if req and req['source_policy']=='ordinary' and not wf['errors']
@@ -1627,7 +1647,7 @@ def edit_approval_details(a, events, cfg, ev):
     sub=st['submission']
     if a.reply_to and a.reply_to!=sub['event_id']:
         problems.append(f"--reply-to は検収を待っている提出 {sub['event_id']}")
-    if not same_session(me,st['reviewer']):
+    if not routes.sees(routes.catalog(cfg, req['project']['key']), st['reviewer'], me):
         problems.append(f"承認を書けるのはその依頼の検収役 (--session {st['reviewer']['session_id']})")
     if same_session(me,st['assigned_to']):
         problems.append('worker の役では承認を書かない (書いた者と確かめる者を別にする)')
@@ -3131,12 +3151,32 @@ def post_request_note(a, request_id, summary, label='起動の記録'):
     import copy
     if a.policy=='encrypted-metadata-only':
         print('  (不透明な thread なので起動の記録は掲示板に載せない = 他の機械からは起動済みが見えない)'); return
-    with snapshot(a.root,fresh=True) as dest: events=read(dest)
+    with snapshot(a.root,fresh=True) as dest:
+        events=read(dest)
+        cfg=bc.load(dest)
     n=copy.copy(a); n.command='note'; n.request=request_id; n.reply_to=None; n.event_id=None; n.touch=None
     n.deliverable=[]; n.reference=[]; n.acceptance=None; n.summary=summary; n.to=None; n.to_session=None
     ev=event_from(n,events)
     from board_schema import errors
     same=[e for e in events if e['project']['key']==ev['project']['key'] and e['thread_id']==ev['thread_id']]
+    if summary.startswith(PICKUP) and cfg.get('review_routes'):
+        routes.stamp_role(cfg, ev)
+        now = view.now_utc()
+        state = reduce_workflow(same, now)
+        dest_addr = state['waiting_on'] or {}
+        roles = routes.catalog(cfg, ev['project']['key'])
+        if routes.scoped(roles, dest_addr):
+            refs = routes.pickup_references(state, last_transition(same, request_id)['event_id'])
+            if a.reply_to and a.reply_to != refs[0]:
+                raise PickupTaken('requested pickup names an outdated submission or question')
+            route = roles.get(dest_addr['session_id'])
+            if route and route[0] == 'desk' and state['status'] in {'submitted','blocked'}:
+                if a.agent != dest_addr['agent'] or a.agent != route[1]:
+                    raise PickupTaken('wrong product or legacy review assignment')
+                _, claim_id = routes.standing_window(events, roles, a.agent, ev['actor']['instance'], now,
+                                                    pins=cfg.get('review_claim_receipts'))
+                refs.append(claim_id)
+            ev['references'] = refs
     probs=errors(ev,json.loads(SCHEMA_PATH.read_text()))+[x for x in reduce_workflow(same+[ev],view.now_utc())['errors'] if x.startswith(ev['event_id']+':')]
     if probs: raise ValueError('; '.join(probs))
     print('posted '+post(a.root,ev)+f' ({label})')
@@ -3385,6 +3425,10 @@ def reviewer_for(a, cfg):
     r=(getattr(a,'reviewer',None) or '').strip()
     if not r and a.policy=='ordinary' and cfg.get('audience')=='owner':
         r=(os.environ.get(DEFAULT_REVIEWER_ENV) or '').strip().replace('<project>',a.project or '')
+    if cfg.get('review_routes') and a.policy == 'ordinary':
+        if not r and a.agent in routes.PRODUCTS:
+            r = cfg['review_routes']['owner'][a.agent].replace('<project>', a.project or '')
+        r = routes.review_role(cfg, a.project or '', r, a.agent, explicit=bool(getattr(a,'reviewer',None)))
     if not r: return None
     if r==a.session: return None
     if r==a.to_session: raise ValueError('reviewer and assignee sessions must differ')
@@ -3545,18 +3589,30 @@ def inbox_show(a, root, *, board_name=None, collect=None):
         if any(issue.unscoped for issue in events.invalid):
             raise ValueError('unscoped invalid history: inbox/request state cannot be determined')
         me={'agent':a.agent,'session_id':a.session}
-        threads={k:v for k,v in all_threads.items() if same_session((v.get('workflow') or {}).get('waiting_on'),me) or (v.get('workflow') or {}).get('errors')
+        cfg=bc.load(root)
+        threads={k:v for k,v in all_threads.items() if routes.sees(routes.catalog(cfg, k[0]), (v.get('workflow') or {}).get('waiting_on'), me) or (v.get('workflow') or {}).get('errors')
                  or (a.include_closed and v['closed'] and v.get('workflow') and view.participated(v,me))}
         for p, why in view.history_warnings(events):
             print(f'ℹ️ history {p.name}: {why}', file=sys.stderr if a.json else sys.stdout)
+        def outcome(pk, tid, thread):
+            row = view.workflow_row(pk, tid, thread, reader=me)
+            row['actionable'] = row['actionable'] and routes.sees(routes.catalog(cfg, pk), row.get('waiting_on'), me)
+            return row
         tag=(lambda row: dict(row,board=board_name)) if board_name else (lambda row: row)
         if a.command == 'show':
             found=[(pk,tid,t) for (pk,tid),t in all_threads.items() if request_matches((pk,tid),t,a.request)]
             if collect is not None:
-                if len(found)==1: collect.append(tag(view.workflow_row(*found[0],reader=me)))
+                if len(found)==1: collect.append(tag(outcome(*found[0])))
                 return
             if len(found) != 1: raise ValueError('request not found or ambiguous: '+a.request)
             pk,tid,t=found[0]; w=t['workflow']
+            if getattr(a, 'verify_review_window', None):
+                state = reduce_workflow(t['events'], now)
+                receipt = routes.binding_chain(state, t['events'], a.verify_review_window)
+                claim_id = state['claim']['event_id']
+                print(json.dumps({'request': state['request']['event_id'], 'claim': claim_id, 'native': a.verify_review_window,
+                                  'receipt': receipt, 'pinned': cfg.get('review_claim_receipts', {}).get(claim_id) == receipt}))
+                return
             if a.wrap_ready:
                 def resolve_prefix(prefix):
                     try: return _codex_threads().resolve(prefix)
@@ -3572,7 +3628,7 @@ def inbox_show(a, root, *, board_name=None, collect=None):
                 return
             pending=pending_delivery(board_root,root,events,pk,tid,w,me) if a.sync else []
             if a.json:
-                row=view.workflow_row(pk,tid,t,reader=me)
+                row=outcome(pk,tid,t)
                 if pending: row['pending_delivery']=pending
                 print(json.dumps(row,ensure_ascii=False,indent=2))
             else:
@@ -3585,7 +3641,7 @@ def inbox_show(a, root, *, board_name=None, collect=None):
                 print(w.get('next_action') or 'この依頼は終了しています。')
             return
         if a.json:
-            rows=[tag(view.workflow_row(pk,tid,t,reader=me)) for (pk,tid),t in sorted(threads.items())]
+            rows=[tag(outcome(pk,tid,t)) for (pk,tid),t in sorted(threads.items())]
             if collect is not None: collect.extend(rows); return
             print(json.dumps(rows,ensure_ascii=False,indent=2)); return
         if board_name: print(f'== board {board_name}')
@@ -3674,6 +3730,7 @@ def main():
                     '#no-policy-stage>: <one line>\'')
     ap.add_argument('--lease-hours',type=float,default=12)
     ap.add_argument('--sync',action='store_true',help='read latest remote inbox in an isolated checkout')
+    ap.add_argument('--verify-review-window',metavar='FULL_ID',help='show --sync: verify the legacy standing claim and its two native confirmations')
     ap.add_argument('--wrap-ready',action='store_true',help='show --sync: check only whether the current Codex thread has finished this assignment')
     ap.add_argument('--preview',action='store_true',help='validate and show the proposed event without posting')
     ap.add_argument('--json',action='store_true',help='inbox: waiting rows; show: one request object; boards: the list; warnings go to stderr')
@@ -3767,6 +3824,9 @@ def main():
     if a.command == 'show' and not a.request: ap.error('show requires --request')
     if a.wrap_ready and (a.command != 'show' or not a.sync or a.all_boards or a.json or a.agent != 'codex'):
         ap.error('--wrap-ready requires show --sync --agent codex on one board')
+    if a.verify_review_window and (a.command != 'show' or not a.sync or not a.request or a.all_boards or a.wrap_ready
+                                   or not routes.UUID.fullmatch(a.verify_review_window)):
+        ap.error('--verify-review-window requires a full native ID and show --request --sync on one board')
     if a.all_boards:
         if a.command not in {'inbox','show'}: ap.error('--all-boards is for inbox / show')
         found=bc.discover(a.workspace)
@@ -4027,6 +4087,8 @@ def main():
         try:
             ack_receipt={}
             ev=event_from(a,events,ack_receipt=ack_receipt)
+            if not edit_cmd and a.policy == 'ordinary' and a.command != 'note':
+                routes.stamp_role(cfg, ev)
             if edit_cmd:
                 ev['details']=edit_approval_details(a,events,cfg,ev)
                 ev['reply_to']=ev.get('reply_to') or re.search(r'^submit: (\S+)$',ev['details'],re.M).group(1)
