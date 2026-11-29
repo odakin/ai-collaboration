@@ -80,7 +80,7 @@ CONFIG = 'board.json'
 GITCRYPT_MAGIC = b'\x00GITCRYPT'
 AUDIENCES = {'owner', 'collaborators'}
 ENCRYPTIONS = {'git-crypt', 'none'}
-FIELDS = {'board_format', 'name', 'audience', 'encryption', 'branch', 'sources', 'readable', 'labels', 'description', 'launch_effort_floor', 'launch_model_allow', 'policy_stage_check', 'accept_review_form', 'request_desk', 'delegation_roles', 'ask_prior_search', 'title_fallback', 'owner_names', 'codex_model_policy', 'review_routes', 'review_claim_receipts'}
+FIELDS = {'board_format', 'name', 'audience', 'encryption', 'branch', 'sources', 'readable', 'labels', 'description', 'launch_effort_floor', 'launch_model_allow', 'policy_stage_check', 'accept_review_form', 'request_desk', 'delegation_roles', 'ask_prior_search', 'title_fallback', 'owner_names', 'codex_model_policy', 'review_routes', 'review_claim_receipts', 'decision_requests', 'receipt_profiles'}
 EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')   # a worker's reasoning effort, lowest first
 KEY_RE = re.compile(r'[a-z0-9][a-z0-9-]{1,63}')
 
@@ -150,6 +150,13 @@ def validate(cfg: dict) -> dict:
     if not isinstance(cfg.get('labels', {}), dict): problems.append('labels must be an object')
     if 'codex_model_policy' in cfg and (type(cfg['codex_model_policy']) is not bool or cfg.get('audience') != 'owner'):
         problems.append('codex_model_policy is a boolean for owner boards')
+    if 'receipt_profiles' in cfg:
+        if cfg.get('audience') != 'owner':
+            raise ValueError('receipt profiles are available only on an owner board')
+        from board_receipts import validate_profiles
+        validate_profiles(cfg['receipt_profiles'])
+    if 'decision_requests' in cfg and (type(cfg['decision_requests']) is not bool or cfg.get('audience') != 'owner'):
+        problems.append('decision_requests is a boolean for owner boards')
     if 'review_claim_receipts' in cfg:
         pins = cfg['review_claim_receipts']
         event_id = re.compile(r'[0-9]{8}T[0-9]{6}Z-claude-[0-9a-z]+')

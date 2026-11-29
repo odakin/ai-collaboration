@@ -55,7 +55,7 @@ def reduce_workflow(events, now):
     state = {'status':'invalid', 'request':None, 'claim':None, 'submission':None,
              'blocker':None, 'question':None, 'answer':None, 'review':None,
              'waiting_on':None, 'next_action':'', 'claim_expired':False,
-             'errors':[], 'accepted_ids':[], 'assigned_to':None, 'reviewer':None, 'notes':[]}
+             'errors':[], 'accepted_ids':[], 'assigned_to':None, 'reviewer':None, 'notes':[], 'receipt_profile':None}
     seen = set()
     # Legacy (v1) events cannot move a request, so they are errors only once a v2 request exists in the
     # thread. Before that (v1 status thread later joined by v2 notes) they stay live and inert.
@@ -110,7 +110,10 @@ def apply(s, e, seen):
         need(e['request_id'] == eid, 'request_id must equal request event_id')
         need(not same_session(e['assignee'], identity(e)), 'requester and assignee sessions must differ')
         need(bool(e['acceptance'].strip()), 'completion conditions required')
-        s.update(request=e, status='requested', assigned_to=e['assignee'], reviewer=address(e['actor']))
+        receiver = e.get('initial_reviewer', address(e['actor']))
+        need(not same_session(receiver, e['assignee']), 'worker and initial reviewer sessions must differ')
+        s.update(request=e, status='requested', assigned_to=e['assignee'], reviewer=receiver,
+                 receipt_profile=e.get('receipt_profile'))
         return
     need(req is not None, 'request missing')
     need(e['request_id'] == req['event_id'], 'wrong request_id')
@@ -130,7 +133,11 @@ def apply(s, e, seen):
             need(s['status'] != 'submitted', 'review or return the current submission before handing over work')
             s.update(assigned_to=target, claim=None, status='blocked' if s['blocker'] else 'requested')
         elif role=='reviewer':
+            name = e.get('receipt_profile')
+            need(not name or s['receipt_profile'] in (None, name), 'receipt profile differs from the existing route')
             s['reviewer']=target
+            if name:
+                s['receipt_profile'] = name
         else: raise ValueError('unknown handover role')
     elif kind == 'abandoned':
         need(reviewer, 'only the reviewer session can withdraw (after a reviewer handover, post as that reviewer role)')

@@ -19,6 +19,8 @@ import time
 from board_workflow import KINDS, COARSE, LABELS, reduce_workflow, same_session, is_role, address_label
 import board_config as bc
 import board_review_routes as routes
+import board_decisions as decisions
+import board_receipts as receipts
 import board_transport as bt
 
 ENGINE=Path(__file__).resolve().parent
@@ -599,6 +601,14 @@ def pickup_problem(same, event, now=None):
     return None
 
 
+def check_source_review(cfg, events, source, event, now):
+    """Check the right to refer a bound submission without moving its review state."""
+    parent = event['decision']['parent']
+    transition = last_transition(source, parent)
+    routes.validate_post(cfg, events, source, event, now, PICKUP, live_pickup(source, parent, now),
+                         (transition or {}).get('event_id'), reviewing_source=True)
+
+
 def _validate_post(dest, event, cfg, ack_receipt=None):
     """The transition check both transports run against the board as just read; returns (events, same-thread events,
     existing identical event or None)."""
@@ -614,6 +624,10 @@ def _validate_post(dest, event, cfg, ack_receipt=None):
         if {k:v for k,v in existing.items() if not k.startswith('_')} != event:
             raise ValueError('event_id already exists with different content')
         return events,same,existing
+    receipts.validate_post(cfg, events, same, event, view.now_utc())
+    if event['kind'] == 'accept':
+        decisions.require_answers(events, same, event)
+    decisions.validate(event, events, same, cfg, view.now_utc(), check_source_review)
     if routes.binding_tag(event):
         routes.validate_binding_post(cfg, same, event, view.now_utc(), lambda: _session_model().live_sessions())
     if cfg.get('review_routes'):
@@ -669,7 +683,7 @@ def _post_fetch(root, event, rel, *, before_push=None, landed=None, ack_receipt=
     encrypted='git-crypt' in run(repo.top,'check-attr','filter','--',repo.prefix+str(rel)).stdout.decode()
     text=(json.dumps(event,ensure_ascii=False,indent=2)+'\n').encode()
     for attempt in range(3):
-        with snapshot(root,fresh=attempt>0,optimistic=attempt==0) as dest:
+        with snapshot(root, fresh=attempt>0 or 'decision' in event, optimistic=attempt==0 and 'decision' not in event) as dest:
             if not (dest/bc.CONFIG).is_file():
                 # Fail closed: an unpushed local board.json must not decide who reads a post (measured: a migration window).
                 raise ValueError(f'the remote of this board has no {bc.CONFIG} yet: commit and push it before posting')
@@ -712,6 +726,7 @@ def _post_clone(root, event, rel, *, before_push=None, landed=None, ack_receipt=
         if cfg['encryption']=='git-crypt' and not encrypted: raise ValueError('board event encryption is not configured')
         branch=cfg['branch']
         for attempt in range(3):
+            cfg = bc.load(dest)
             events,same,existing=_validate_post(dest,event,cfg,ack_receipt)
             if existing:
                 if landed is not None: landed[:]=same
@@ -855,6 +870,10 @@ def counterpart_note(me, ev, events, *, root=None):
         thread_key=f"{ev['project']['key']}/{ev['thread_id']}"
         if ev.get('kind')=='accept':
             request=wf.get('request') or {}
+            if wf.get('receipt_profile'):
+                # The normal desk just closed its own obligation. The durable
+                # receipt remains visible; there is no turn for the originator.
+                return None
             parent=request.get('actor') or {}
             session=parent.get('session_id') or ''
             reviewer_label=ev.get('actor',{}).get('task') or ''
@@ -3667,6 +3686,11 @@ def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('command',choices=sorted(KINDS|{'inbox','show','retry','sessions','watch','touch','untouch','touching','boards','init','launch','pickup','approve-edit','edit-approvals','codex-reconcile'}))
     ap.add_argument('--root',type=Path,help='the board directory (holds board.json and events/)')
+    ap.add_argument('--direction-digest', help='digest of the existing, case-specific direction scope')
+    ap.add_argument('--routine-receipt', metavar='PROFILE', help='use the registered ordinary receipt window')
+    ap.add_argument('--decision-purpose', choices=('judgment','explicit','owner'), default='judgment')
+    ap.add_argument('--decision-for', nargs=3, metavar=('PARENT','SUBMISSION','QUESTION'),
+                    help='request a judgment for an existing submission, or join its canonical request')
     ap.add_argument('--board',help='a board in the workspace by name (`boards` lists them)')
     ap.add_argument('--all-boards',action='store_true',help='inbox / show: every unlocked board in the workspace')
     ap.add_argument('--workspace',type=Path,help='boards / --all-boards: the directory holding the checkouts (default: AGENT_BOARD_WORKSPACE, else the parent of the engine checkout)')
@@ -3782,6 +3806,24 @@ def main():
     ap.add_argument('--date-to',help='edit-approvals: last day (YYYY-MM-DD, UTC)')
     ap.add_argument('--wait',action='store_true',help='touching --path: return only when no earlier session holds the paths (background)')
     a=ap.parse_args()
+    if a.routine_receipt:
+        ordinary_request = a.command == 'request' and a.no_launch and not a.launch and not a.decision_for
+        reviewer_transfer = a.command == 'handover' and a.role == 'reviewer'
+        if a.policy != 'ordinary' or not (ordinary_request or reviewer_transfer):
+            ap.error('--routine-receipt requires an ordinary no-launch request or a reviewer handover')
+    if a.decision_purpose != 'judgment' and not re.fullmatch(r'[0-9a-f]{64}', a.direction_digest or ''):
+        ap.error('a case-specific direction requires its scope digest')
+    if a.direction_digest is not None and a.decision_purpose == 'judgment':
+        ap.error('--direction-digest is only for a case-specific direction')
+    if a.decision_purpose != 'judgment' and not a.decision_for:
+        ap.error('--decision-purpose requires --decision-for')
+    if a.decision_for:
+        if a.command != 'request' or a.policy != 'ordinary' or not a.project or not a.no_launch or a.launch:
+            ap.error('--decision-for requires an ordinary request with --project and --no-launch')
+        thread = decisions.thread_for(a.project, *a.decision_for)
+        if a.thread and a.thread != thread:
+            ap.error('the decision thread is derived from the source version and question')
+        a.thread = thread
     if a.command=='boards': return cmd_boards(a)
     if a.command=='init': return cmd_init(a,ap)
     if a.command=='edit-approvals': return cmd_edit_approvals(a)
@@ -4071,7 +4113,7 @@ def main():
     for attempt in range(2):
       # A post's own read is optimistic (no fetch when this machine fetched or pushed within OPTIMISTIC_S); an event
       # that cannot be built against that read (a request not there yet) is rebuilt after a fresh fetch.
-      with snapshot(a.root,optimistic=attempt==0,fresh=attempt>0) as dest:
+      with snapshot(a.root, optimistic=attempt==0 and not a.decision_for, fresh=attempt>0 or bool(a.decision_for)) as dest:
         events=read(dest)
         if touch_cmd:
             # The note restates the session's whole set in this thread (touch adds, untouch removes; nothing left = `(none)`).
@@ -4087,6 +4129,28 @@ def main():
         try:
             ack_receipt={}
             ev=event_from(a,events,ack_receipt=ack_receipt)
+            if a.decision_for:
+                parent, submission, question = a.decision_for
+                ev['decision'] = dict(parent=parent, submission=submission, question=question)
+                ev['references'] = list(dict.fromkeys([*ev['references'], parent, submission]))
+                reviewer = reviewer_for(a, cfg)
+                ev['initial_reviewer'] = {'agent': a.agent, 'session_id': reviewer or a.session}
+                if a.decision_purpose != 'judgment':
+                    ev['decision'].update(purpose=a.decision_purpose, scope_digest=a.direction_digest)
+                history = [item for item in events if item.get('request_id') == parent]
+                name = reduce_workflow(history,view.now_utc()).get('receipt_profile')
+                if name:
+                    profile = receipts.profile_for(cfg, a.project, name)
+                    ev['initial_reviewer'] = receipts.select_reviewer(profile, a, events, cfg, ev['actor'].get('instance',''), view.now_utc())
+            elif a.routine_receipt and a.command == 'handover':
+                ev['receipt_profile'] = a.routine_receipt
+            elif a.routine_receipt:
+                profile = receipts.profile_for(cfg, a.project, a.routine_receipt)
+                ev['receipt_profile'] = a.routine_receipt
+                ev['initial_reviewer'] = receipts.select_reviewer(profile, a, events, cfg, ev['actor'].get('instance',''), view.now_utc())
+            if (ev.get('initial_reviewer') and separate_reviewer()
+                    and same_session(ev['initial_reviewer'], ev['actor'])):
+                raise ValueError('a separate reviewer is required for this request')
             if not edit_cmd and a.policy == 'ordinary' and a.command != 'note':
                 routes.stamp_role(cfg, ev)
             if edit_cmd:
@@ -4144,7 +4208,7 @@ def main():
     schema=json.loads(SCHEMA_PATH.read_text())
     probs=errors(ev,schema)
     if a.command=='request':
-        reviewer=reviewer_for(a,cfg)
+        reviewer=(ev['initial_reviewer']['session_id'] if ev.get('initial_reviewer') else reviewer_for(a,cfg))
         if reviewer:
             # Both preview and delivery must reject a bad handover target before saving or posting the request.
             probs+=errors({'agent':a.agent,'session_id':reviewer},schema['properties']['target'],'reviewer')
@@ -4158,6 +4222,13 @@ def main():
     if hrole and cfg.get('audience')=='owner':
         note=reviewer_handover_notice(hrole,cfg,a.root,hdetails)
         if note: print(note,file=sys.stderr)
+    if a.decision_for:
+        if probs:
+            raise ValueError('; '.join(probs))
+        same = [e for e in events if e['project']['key'] == ev['project']['key'] and e['thread_id'] == ev['thread_id']]
+        decisions.validate(ev, events, same, cfg, view.now_utc(), check_source_review)
+    if a.command == 'request':
+        receipts.validate_post(cfg, events, [], ev, view.now_utc())
     if a.preview:
         same=[e for e in events if e['project']['key']==ev['project']['key'] and e['thread_id']==ev['thread_id']]
         probs+=reduce_workflow(same+[ev],view.now_utc())['errors']
@@ -4165,6 +4236,8 @@ def main():
         print(json.dumps(ev,ensure_ascii=False,indent=2))
         if a.command=='request':
             print(f'提出を受け取る検収役 = {reviewer or a.session}', file=sys.stderr)
+        if a.decision_for or a.routine_receipt:
+            return
         _OUTBOX['dry']=True
         try: announce_launch(a,ev,cfg['audience'])   # shown, not run: the requester sees the command it will get
         finally: _OUTBOX['dry']=False
@@ -4212,7 +4285,7 @@ def main():
             print(f'この thread ({a.project}/{a.thread}) で file を持つ session は他に居ない = 最後の 1 本。')
         return
     rid = ev['event_id'] if a.command=='request' else a.request
-    if a.command=='request':
+    if a.command=='request' and not (a.decision_for or a.routine_receipt):
         if reviewer:
             # The receipt right moves to a standing id now, as one more event (old readers understand a handover):
             # the requesting window may close before the submission arrives (measured: most receipts after a
@@ -4263,5 +4336,7 @@ def main():
 if __name__=='__main__':
     bc.utf8_stdio()
     try: main()
+    except decisions.JoinedDecision as existing:
+        print(f'joined {existing.request_id}')
     except (ValueError,OSError,subprocess.SubprocessError) as ex:
         print('ERROR: '+str(ex),file=sys.stderr); sys.exit(1)

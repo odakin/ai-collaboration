@@ -270,11 +270,13 @@ def pickup_references(state, last_id):
     return list(dict.fromkeys([subject["event_id"], last_id]))
 
 
-def validate_post(cfg, events, same, event, now, pickup_prefix, held, last_id):
+def validate_post(cfg, events, same, event, now, pickup_prefix, held, last_id, *, reviewing_source=False):
     if not cfg.get("review_routes") or event.get("source_policy") != "ordinary":
         return
     roles = catalog(cfg, event["project"]["key"])
-    kind, who = event["kind"], event["actor"]
+    # Referring a submitted parent requires its review authority, including its
+    # bound pickup where configured. This function only validates authority.
+    kind, who = ("accept" if reviewing_source else event["kind"]), event["actor"]
     mark = kind == "note" and (event.get("summary") or "").startswith(pickup_prefix)
     if kind in {"request", "handover"}:
         target = event["assignee"] if kind == "request" else event["target"]
