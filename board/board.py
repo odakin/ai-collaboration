@@ -1408,7 +1408,7 @@ def self_review_line(a, events):
     if not self_review(accepting_native(a),req): return ''
     why=' '.join((getattr(a,'self_review',None) or '').split())
     if SEPARATE_REVIEWER_LINE in (req.get('details') or '').splitlines() and not why:
-        raise ValueError('依頼を出した窓はこの依頼を受け取らない (依頼に '+SEPARATE_REVIEWER_LINE+' = 別の検収係の窓が受け取る。'
+        raise ValueError('依頼を出した窓はこの依頼を受け取らない (依頼に '+SEPARATE_REVIEWER_LINE+' = 別の検収所が受け取る。'
                          ' CONTRACT.md#separate-reviewer)。 受け取りは検収役の窓で。 検収役の窓が落ちていて自分で受け取るなら'
                          " --self-review '<落ちている理由と、 起こし直した検収役の窓>' を足す")
     if why and len(why)<8:
@@ -1634,7 +1634,7 @@ def edit_approval_details(a, events, cfg, ev):
     if cfg.get('audience')!='owner' or a.policy!='ordinary':
         raise ValueError('approve-edit は owner の掲示板の ordinary の投稿だけ (共同研究の掲示板の規則は委任の外)')
     if a.agent!='claude':
-        problems.append('承認を書くのは Claude の検収係の窓 (守りの道具が会話記録で書いた session を確かめる)')
+        problems.append('承認を書くのは Claude の検収所 (守りの道具が会話記録で書いた session を確かめる)')
     native=(os.environ.get('CLAUDE_CODE_SESSION_ID') or '').strip()
     if not _NATIVE_FULL.fullmatch(native):
         problems.append('CLAUDE_CODE_SESSION_ID (この窓の native session id) が無い = 書いた窓を記録できない')
@@ -1662,12 +1662,12 @@ def edit_approval_details(a, events, cfg, ev):
     first=first_role_of_window(events,native)
     if first and not same_role(first[0],a.session):
         problems.append(f'この窓は掲示板に最初に {first[0]} の役で書いた ({first[1]}) = {a.session} の役で起こした窓でない。'
-                        ' 承認は、 その役で起こしてその役で依頼を引き受けた検収係の窓が書く')
+                        ' 承認は、 その役で起こしてその役で依頼を引き受けた検収所が書く')
     req8=_native8(req['actor'])
     if not req8:
         problems.append('依頼を出した窓の native session が依頼に無い = 承認を書く窓と別だと確かめられない (本人に聞く)')
     elif native and native[:8]==req8:
-        problems.append('依頼を出した窓 (指揮役) は守られた file の承認を代わらない = 検収係の窓が落ちていれば本人に聞く')
+        problems.append('依頼を出した窓 (指揮役) は守られた file の承認を代わらない = 検収所が落ちていれば本人に聞く')
     claim=st.get('claim') or {}
     if native and native[:8]==_native8(claim.get('actor') or {}):
         problems.append('依頼を引き受けた worker の窓では承認を書かない')
@@ -2632,7 +2632,7 @@ def dialogue_gate(dialogue, surface, worktree, codex=False):
     if not dialogue: return
     if codex: raise ValueError('--dialogue は Claude の役割への依頼だけ (Codex の対話係の起動文はこの印を読まない)。'
                                ' Codex の対話係は印を外して出し、 渡し先と完了条件は依頼書 (spec) に書く。 印が無いと掲示板は'
-                               '写しと組版の係を先に立てない = 依頼元が係を自分で立ててから対話係に係の id を知らせる'
+                               '書記係を先に立てない = 依頼元が係を自分で立ててから対話係に係の id を知らせる'
                                ' (立て方 = claude-config multi-session-coordination.md#research-dialogue-setup。 実測: 断られた'
                                '指揮所が印だけ外して出し直し、 係を立てずに file と Git の仕事を自分の窓でした)')
     if worktree: raise ValueError('--dialogue と --worktree は一緒に使わない (対話係の窓は repo の file を書かない)')

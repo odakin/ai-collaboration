@@ -4099,7 +4099,7 @@ class EditApprovalUnit(unittest.TestCase):
 
     def test_refusals(self):
         self.refused('owner の掲示板',cfg={'audience':'collaborators'})
-        self.refused('Claude の検収係',agent='codex')
+        self.refused('Claude の検収所',agent='codex')
         self.refused('CLAUDE_CODE_SESSION_ID',native='')
         self.refused('検収役',session='claude-session-001')                           # the requester, after the reviewer handover
         self.refused('worker の役',session='role-example-fix')
