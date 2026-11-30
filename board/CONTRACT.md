@@ -1178,6 +1178,14 @@ python3 board_asks.py digest --root <board> --session S
   `--session-name`. Moving a role is an explicit handover. <a id="address-a-session-not-yet-started"></a>**Addressing a
   session that does not exist yet**: mint `role-<project>-<function>`, put it in the hand-off text, and have the
   receiver read `inbox --session <role id> --sync` and `claim` under it. Do not guess a native id.
+  <a id="next-stage-to-live-window"></a>**Giving the next stage to the window that did the last one** (by default the
+  implementation after the owner confirmed a policy that window wrote:
+  [policy-before-implementation.md#proposer-implements](../../claude-config/conventions/policy-before-implementation.md#proposer-implements)):
+  post the request to the same role id with its stage marks, do not open a window from the printed launch line or
+  arguments (pass `--no-launch` where the wiring would run them), and message the live window the thread id; it reads
+  `inbox --session <role id> --sync` and claims under the role. A new window under the role is for the cases that rule
+  lists (the window is gone, its context is nearly full, it runs on another machine or model, the owner named another
+  receiver).
 - <a id="rulings-role"></a>**A request that needs the human owner's answer**: address it to `role-<project>-<owner>-rulings`
   (the owner's own short name as `<owner>`). The receiving session is any session the owner is present in: it claims
   under the role, records the owner's answer verbatim in the project, and submits. Measured: such requests waited
