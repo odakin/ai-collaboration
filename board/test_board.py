@@ -163,6 +163,7 @@ class CodexCounterpart(unittest.TestCase):
         self.assertEqual(shlex.split(argv[-1].split('`')[1]),
                          ['python3',str((board.ENGINE/'board.py').resolve()),'show','--root',str(root.resolve()),
                           '--agent','codex','--session',self.TID,'--request',r['event_id'],'--sync'])
+        self.assertIn('今回の依頼の Git 担当',argv[-1])
         n=event('note',1,agent='claude',reply=r)
         note=board.counterpart_note(('claude','claude-session-001'),n,[r],root=root)
         self.assertIn(r['event_id'],note)
@@ -2659,14 +2660,15 @@ class CodexLaunchCLI(Transport):
                            'AGENT_BOARD_CODEX_EFFORT':'xhigh','CODEX_HOME':str(self.base/'no-codex-home')})
         calls=lambda: log.read_text().splitlines() if log.exists() else []
         try:
-            out=cli('request',*base,'--thread','2026-01-01-codex-a','--to','codex','--to-session','role-qproj-table').stdout
+            out=cli('request',*base,'--thread','2026-01-01-codex-a','--to','codex','--to-session','role-qproj-table',
+                    '--launch-writable-root',str(src/'.git')).stdout
             self.assertIn('Codex アプリに出る形で起こす',out); self.assertIn('起動した: Codex thread 01bbbbbb',out)
             rid=rid_of(out); argv=json.loads(calls()[-1])
             self.assertEqual(argv[0],'start')
             for flag,val in (('--model','gpt-fixture'),('--effort','xhigh'),('--host',board.this_host())):
                 self.assertEqual(argv[argv.index(flag)+1],val)
-            self.assertIn('--network',argv); self.assertEqual(argv.count('--writable-root'),3)   # a board worker posts: cache, checkout, its git dir
-            self.assertTrue(any(v.endswith('.git') for v in (argv[i+1] for i,x in enumerate(argv) if x=='--writable-root')))
+            self.assertIn('--network',argv); self.assertEqual(argv.count('--writable-root'),4)
+            self.assertIn(str(src/'.git'),argv)   # the named work repo Git dir plus the board's own roots
             # the app runs the thread with its own sandbox (no network): the board's commands run outside it by a Codex rule
             self.assertEqual(argv[argv.index('--allow-board-engine')+1],str((board.ENGINE/'board.py').resolve()))
             self.assertEqual(argv[argv.index('--name')+1],'表の崩れを直す · gpt-fixture xhigh')   # no --title: the summary's first clause
@@ -2676,9 +2678,10 @@ class CodexLaunchCLI(Transport):
             self.assertIn('Run each board command on its own',hand)
             self.assertIn('no `$` expansion',hand)   # measured: a claim with ${CODEX_THREAD_ID:0:8} stayed in the sandbox
             self.assertNotIn('chars of $CODEX_THREAD_ID>',hand)
+            self.assertIn('follow the Git delivery instructions for this request',hand)
             # --title names the thread (measured: it was ignored for a Codex role) and travels in details for `launch`
             outt=cli('request',*base,'--thread','2026-01-01-codex-t','--to','codex','--to-session','role-qproj-titled',
-                     '--title','表の崩れの修正 (第 2 版)').stdout
+                     '--title','表の崩れの修正 (第 2 版)','--launch-writable-root',str(src/'.git')).stdout
             argt=json.loads(calls()[-1]); self.assertEqual(argt[argt.index('--name')+1],'表の崩れの修正 (第 2 版) · gpt-fixture xhigh')
             with board.snapshot(self.root,fresh=True) as snap: est=board.read(snap)
             self.assertEqual(board.parse_codex_details(next(e for e in est if e['event_id']==rid_of(outt))['details'])['title'],'表の崩れの修正 (第 2 版)')
@@ -2690,21 +2693,24 @@ class CodexLaunchCLI(Transport):
             p=cli('launch','--root',str(self.root),'--agent','claude','--session','claude-win-9','--request',rid,ok=False)
             self.assertNotEqual(p.returncode,0); self.assertIn('起動済み',p.stderr); self.assertEqual(len(calls()),1)
             # printed only (--no-launch), then started by `launch` on this machine, once
-            out1=cli('request',*base,'--thread','2026-01-01-codex-b','--to','codex','--to-session','role-qproj-later','--no-launch').stdout
+            out1=cli('request',*base,'--thread','2026-01-01-codex-b','--to','codex','--to-session','role-qproj-later','--no-launch',
+                     '--git-delivery','requester').stdout
             self.assertIn('Codex アプリに出る形で起こす',out1); self.assertNotIn('起動した',out1); self.assertEqual(len(calls()),1)
             out1b=cli('launch','--root',str(self.root),'--agent','claude','--session','claude-win-9','--request',rid_of(out1)).stdout
             self.assertIn('起動した: Codex thread',out1b); self.assertEqual(len(calls()),2)
             self.assertIn('起動済み',cli('launch','--root',str(self.root),'--agent','claude','--session','claude-win-9','--request',rid_of(out1),ok=False).stderr)
             # a request for another machine is not started here, and `launch` here refuses it
-            out2=cli('request',*base,'--thread','2026-01-01-codex-c','--to','codex','--to-session','role-qproj-other','--launch-host','fixture-other-mac').stdout
+            out2=cli('request',*base,'--thread','2026-01-01-codex-c','--to','codex','--to-session','role-qproj-other','--launch-host','fixture-other-mac',
+                     '--launch-writable-root',str(src/'.git')).stdout
             self.assertIn('ここでは起こさない',out2); self.assertNotIn('起動した',out2); self.assertEqual(len(calls()),2)
             p=cli('launch','--root',str(self.root),'--agent','claude','--session','claude-win-9','--request',rid_of(out2),ok=False)
             self.assertNotEqual(p.returncode,0); self.assertIn('fixture-other-mac',p.stderr); self.assertEqual(len(calls()),2)
+            self.assertNotIn(' --prompt-file ',out2)
             # the headless `codex exec` only with a reason, and never started by the board
             p=cli('request',*base,'--thread','2026-01-01-codex-d','--to','codex','--to-session','role-qproj-third','--surface','background',ok=False)
             self.assertNotEqual(p.returncode,0); self.assertIn('--headless-reason',p.stderr)
             out3=cli('request',*base,'--thread','2026-01-01-codex-e','--to','codex','--to-session','role-qproj-fourth','--surface','background',
-                     '--headless-reason','fixture: この機械に Codex アプリが無い').stdout
+                     '--headless-reason','fixture: この機械に Codex アプリが無い','--git-delivery','read-only').stdout
             self.assertIn('CODEX_EXEC_REASON=',out3); self.assertIn(' exec ',out3); self.assertEqual(len(calls()),2)
             parent = '01000000-0000-7000-8000-000000000001'
             small = [*base]
@@ -2737,27 +2743,134 @@ class CodexLaunchCLI(Transport):
             os.environ.update({k:v for k,v in wiring.items() if v is not None})
 
     def test_launch_reports_each_protected_git_directory(self):
+        from unittest.mock import patch
         worktree=self.base/'worker copy'
         board.run(self.root,'worktree','add','-q','--detach','--no-checkout',str(worktree))
         git_dir,common_dir=board.run(worktree,'rev-parse','--path-format=absolute',
                                      '--git-dir','--git-common-dir').stdout.decode().splitlines()
-        settings={'cwd':str(worktree),'host':board.this_host(),'writable-root':[common_dir]}
-        argv,_,handoff=board.codex_plan(self.root,'role-example-worker','20260101T000000Z-codex-11',
-                                       None,settings)
+        rid='20260101T000000Z-codex-11'
+        settings={'cwd':str(worktree),'host':board.this_host()}
+        def plan(roots, **fields):
+            return board.codex_plan(self.root,'role-example-worker',rid,None,
+                                    dict(settings,**{'writable-root':roots},**fields),
+                                    project='fixture-project',policy='ordinary')
+        for given,missing in ((common_dir,git_dir),(git_dir,common_dir)):
+            with self.subTest(missing=missing):
+                with self.assertRaisesRegex(ValueError, 'Git delivery worker') as error:
+                    plan([given])
+                self.assertIn(missing,str(error.exception))
+                self.assertIsNone(board.launch_record(self.root,rid))
+        argv,_,handoff=plan([git_dir,common_dir])
         text=handoff.read_text(encoding='utf-8')
-        self.assertIn('Git delivery: requester',text)
-        self.assertIn(git_dir,text)
-        self.assertNotIn(git_dir,argv)
+        self.assertIn(git_dir,argv)
+        self.assertIn(common_dir,argv)
         self.assertIn('wait for the command to finish and print `posted <event-id>`',text)
         self.assertIn('check that the same claim is active',text)
-        settings['writable-root'].append(git_dir)
-        argv,_,handoff=board.codex_plan(self.root,'role-example-worker','20260101T000000Z-codex-12',
-                                       None,settings)
-        self.assertIn('the request names the Git directories',handoff.read_text(encoding='utf-8'))
-        self.assertIn(git_dir,argv)
-        self.assertEqual(board.codex_git_delivery_status(dict(settings,host='unrelated-fixture-host')),'')
-        workspace_settings=dict(settings,cwd=str(self.base),**{'writable-root':[]})
-        self.assertIn(common_dir,board.codex_git_delivery_status(workspace_settings,self.root))
+        argv,_,_=plan([],**{'git-delivery':'requester'})
+        self.assertNotIn(git_dir,argv)
+        with patch.object(board,'git_worktree',side_effect=AssertionError('read-only must skip Git discovery')):
+            plan([],**{'git-delivery':'read-only'})
+        subdir=worktree/'subdir'
+        subdir.mkdir()
+        with self.assertRaisesRegex(ValueError,r'missing write roots for worktree'):
+            board.codex_git_launch_check(self.root,dict(settings,cwd=str(subdir),**{'writable-root':[git_dir,common_dir]}),
+                                         'fixture-project','ordinary')
+
+    def test_git_preflight_checks_effective_writes(self):
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        worktree=self.base/'worker-copy'
+        board.run(self.root,'worktree','add','-q','--detach','--no-checkout',str(worktree))
+        _,git_dir,common_dir=board.git_worktree(worktree)
+        with redirect_stdout(io.StringIO()) as report:
+            board.git_preflight(worktree)
+        self.assertIn('live git ls-remote',report.getvalue())
+        create=board.tempfile.NamedTemporaryFile
+        def restricted(*args, dir=None, **kwargs):
+            if dir in (git_dir,common_dir):
+                raise PermissionError(13,'fixture write denied')
+            return create(*args,dir=dir,**kwargs)
+        with patch.object(board.tempfile,'NamedTemporaryFile',side_effect=restricted):
+            with self.assertRaisesRegex(ValueError,'fixture write denied') as error:
+                board.git_preflight(worktree)
+        self.assertIn(str(git_dir),str(error.exception))
+        self.assertIn(str(common_dir),str(error.exception))
+
+    def test_remote_host_runs_launch_check_before_invoking_launcher(self):
+        import os, sys
+        src=self.base/'fixture-project'
+        subprocess.run(['git','init','-q',str(src)],check=True)
+        git_dir=str(src.resolve()/'.git')
+        stub=self.base/'launch-fixture.py'
+        log=self.base/'launch-argv.json'
+        stub.write_text('import json,sys\nfrom pathlib import Path\n'
+                        f'Path({str(log)!r}).write_text(json.dumps(sys.argv[1:]))\n'
+                        'print(json.dumps({"thread_id":"01bbbbbb-0000-7000-8000-000000000002",'
+                        '"host":"fixture-worker-host","model":"gpt-fixture","effort":"xhigh"}))\n')
+        shim=self.base/'sitecustomize.py'
+        shim.write_text('import os,socket\nsocket.gethostname=lambda: os.environ["FIXTURE_BOARD_HOST"]\n')
+        env=dict(os.environ,PYTHONPATH=str(self.base),AGENT_BOARD_LAUNCH_DEFAULT='1',
+                 AGENT_BOARD_CODEX_LAUNCHER=str(stub),AGENT_BOARD_CODEX_MODEL='gpt-fixture',
+                 AGENT_BOARD_CODEX_EFFORT='xhigh')
+        def cli(command,*args,host='fixture-requester-host'):
+            return subprocess.run([sys.executable,str(board.ENGINE/'board.py'),command,'--root',str(self.root),
+                                   '--agent','claude','--session','fixture-parent',*args],
+                                  env=dict(env,FIXTURE_BOARD_HOST=host),capture_output=True,text=True)
+        for suffix,roots in (('missing',[]),('granted',['--launch-writable-root',git_dir])):
+            with self.subTest(case=suffix):
+                request=cli('request','--project',src.name,'--policy','ordinary','--source',str(src),
+                            '--thread','2026-01-01-launch-'+suffix,'--to','codex','--to-session','role-fixture-'+suffix,
+                            '--summary','Update the fixture document','--acceptance','Remote commit contains the edit',
+                            '--launch-host','fixture-worker-host','--launch-cwd',str(src),*roots)
+                self.assertEqual(request.returncode,0,request.stderr)
+                rid=next(l.split('=')[1] for l in request.stdout.splitlines() if l.startswith('event_id='))
+                self.assertFalse(log.exists())
+                early_record=board.launch_record(self.root,rid)
+                result=cli('launch','--request',rid,host='fixture-worker-host')
+                if roots:
+                    self.assertEqual(result.returncode,0,result.stderr)
+                    self.assertIn(git_dir,json.loads(log.read_text()))
+                else:
+                    self.assertNotEqual(result.returncode,0)
+                    self.assertIn('Git delivery worker: missing write roots',result.stderr)
+                    self.assertIn(git_dir,result.stderr)
+                    self.assertFalse(log.exists())
+                    self.assertIsNone(board.launch_record(self.root,rid))
+                self.assertIsNone(early_record)
+
+    def test_native_window_uses_the_current_request_git_delivery(self):
+        import sys
+        script=board.ENGINE/'board.py'
+        native='01aaaaaa-0000-7000-8000-000000000005'
+        src=self.base/'qproj'
+        subprocess.run(['git','init','-q',str(src)],check=True)
+        def cli(command,agent,session,*args):
+            p=subprocess.run([sys.executable,str(script),command,'--root',str(self.root),'--agent',agent,
+                              '--session',session,*args],capture_output=True,text=True)
+            self.assertEqual(p.returncode,0,p.stderr)
+            return p.stdout
+        requests=[('previous','requester',['--git-delivery','requester']),
+                  ('new-document','worker',['--stage','policy']),
+                  ('inspect','read-only',['--git-delivery','read-only'])]
+        for topic,mode,flags in requests:
+            with self.subTest(topic=topic):
+                report=cli('request','claude','fixture-parent','--to','codex','--to-session',native,
+                           '--source',str(src),'--project',src.name,'--policy','ordinary','--thread','2026-01-01-'+topic,
+                           '--summary','Create a new policy draft' if topic=='new-document' else 'Check fixture',
+                           '--acceptance','Result delivered',*flags)
+                rid=next(l.split('=')[1] for l in report.splitlines() if l.startswith('event_id='))
+                show_args=['--request',rid,'--sync']
+                raw=cli('show','codex',native,*show_args,'--json')
+                self.assertEqual(json.loads(raw).get('git_delivery'),mode)
+                if topic=='new-document':
+                    cli('claim','codex',native,'--request',rid,'--source',str(src),'--project',src.name,
+                        '--policy','ordinary','--summary','Claim current assignment')
+                    show=cli('show','codex',native,*show_args)
+                    self.assertIn('Git delivery for this request: worker',show)
+                    self.assertIn('git-preflight --source <actual worktree root>',show)
+                    self.assertIn('live `git ls-remote`',show)
+                    self.assertNotIn('The requester explicitly owns commit and push',show)
 
     def test_launch_writable_root_request_to_argv(self):
         """--launch-writable-root: an unattended Codex thread cannot be given a writable dir once it runs (measured: a
@@ -2782,6 +2895,7 @@ class CodexLaunchCLI(Transport):
         if not src.exists(): subprocess.run(['git','init','-q','-b','main',str(src)],check=True)
         base=['--root',str(self.root),'--agent','claude','--session','claude-win-9','--source',str(src),'--policy','ordinary',
               '--project','qproj','--summary','別の作業場所に表を書き出す。 仕様 = 参照','--acceptance','書き出した表']
+        read_only=['--git-delivery','read-only']
         launch=['launch','--root',str(self.root),'--agent','claude','--session','claude-win-9']
         wiring={k:os.environ.pop(k,None) for k in self.KEYS}
         log=self.base/'stub-argv.jsonl'; stub=self.base/'codex-launch-stub.py'
@@ -2795,7 +2909,7 @@ class CodexLaunchCLI(Transport):
         sb1=self.base/'sandbox one'; sb2=self.base/'out'; sb3=self.base/'gone'
         for d in (sb1,sb2,sb3): d.mkdir()
         try:
-            out=cli('request',*base,'--thread','2026-01-01-wr-a','--to','codex','--to-session','role-qproj-wr','--no-launch',
+            out=cli('request',*base,*read_only,'--thread','2026-01-01-wr-a','--to','codex','--to-session','role-qproj-wr','--no-launch',
                     '--launch-writable-root',str(sb1),'--launch-writable-root',str(sb2),'--launch-writable-root',str(sb1)).stdout
             rid=rid_of(out); self.assertEqual(calls(),[]); self.assertIn('作業 dir の外に書く dir',out)
             det=details(rid)
@@ -2806,7 +2920,7 @@ class CodexLaunchCLI(Transport):
             roots=roots_of(json.loads(calls()[-1]))
             self.assertEqual(len(roots),5); self.assertEqual(roots[3:],[str(sb1),str(sb2)])   # the board's cache, checkout, git dir, then the request's
             # a dir removed before the launch stops `launch --request` before the launcher runs
-            out=cli('request',*base,'--thread','2026-01-01-wr-b','--to','codex','--to-session','role-qproj-wr2','--no-launch',
+            out=cli('request',*base,*read_only,'--thread','2026-01-01-wr-b','--to','codex','--to-session','role-qproj-wr2','--no-launch',
                     '--launch-writable-root',str(sb3)).stdout
             sb3.rmdir(); p=cli(*launch,'--request',rid_of(out),ok=False)
             self.assertNotEqual(p.returncode,0); self.assertIn('dir が無い',p.stderr); self.assertEqual(len(calls()),1)
@@ -2820,12 +2934,12 @@ class CodexLaunchCLI(Transport):
             self.assertNotEqual(cli(*launch,'--request',rid,'--launch-writable-root',str(sb1),ok=False).returncode,0)   # request only
             self.assertEqual(n_events(),before); self.assertEqual(len(calls()),1)
             # another machine starts it: not checked here, `~` kept in the request for that machine's home
-            out=cli('request',*base,'--thread','2026-01-01-wr-e','--to','codex','--to-session','role-qproj-wr5','--launch-host','fixture-other-mac',
+            out=cli('request',*base,*read_only,'--thread','2026-01-01-wr-e','--to','codex','--to-session','role-qproj-wr5','--launch-host','fixture-other-mac',
                     '--launch-writable-root','~/board-fixture-not-here').stdout
-            self.assertIn('その launch が起こす前に確かめる',out); self.assertEqual(len(calls()),1)
+            self.assertIn('作業場所と Git ディレクトリを照合して起動する',out); self.assertEqual(len(calls()),1)
             self.assertEqual(board.parse_codex_details(details(rid_of(out)))['writable-root'],['~/board-fixture-not-here'])
             # the headless line names the same dirs
-            out=cli('request',*base,'--thread','2026-01-01-wr-f','--to','codex','--to-session','role-qproj-wr6','--surface','background',
+            out=cli('request',*base,*read_only,'--thread','2026-01-01-wr-f','--to','codex','--to-session','role-qproj-wr6','--surface','background',
                     '--headless-reason','fixture: この機械に Codex アプリが無い','--launch-writable-root',str(sb1)).stdout
             self.assertIn('sandbox_workspace_write.writable_roots='+json.dumps([os.path.realpath(sb1)],ensure_ascii=False),out)
             # `~` is expanded on the machine that starts the worker (in process: HOME points into the fixture)

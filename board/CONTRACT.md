@@ -243,9 +243,10 @@ since the launch; whether the app or the owner switched it is not settled). Bein
 takes a queued message as the thread's next turn (measured). On an owner board with the launch default the request
 starts the worker at once; `--no-launch` prints the line only. **Which machine**: the request's `details` carry
 `launch-host`, `launch-model`, `launch-effort`, `launch-cwd`, `launch-writable-root` (one line per directory),
-`launch-surface` and `launch-title` lines (`--launch-host <name>`; default = the requester's machine), so every machine
+`launch-surface`, `launch-title` and any explicit `launch-git-delivery` lines (`--launch-host <name>`; default = the requester's machine), so every machine
 reads them and `launch --request <id>` starts the worker with the same values. A request for another machine is not started here: a session on that machine runs
-`launch --request <id>`, which reads the board again and refuses when the request names another machine, when a launch
+`launch --request <id>`, which reads the board again and checks [Git delivery and write roots](#codex-git-delivery) on that machine before
+invoking the launcher. It refuses when the request names another machine, when a launch
 note (`起動した: Codex thread …`) is already on the request, or when the work is claimed. Every launch posts that note,
 so a session that reads the board learns that the worker runs before it would start a second one (measured: a session
 on one machine started a worker its owner meant to start from the other). **Headless** (`--surface background
@@ -267,6 +268,35 @@ falls back to the app's network default), so literature goes into the sandbox be
 writer (`--writer daemon`) shows no progress in the app and takes `--daemon-reason`; without a reason the launcher does
 not start it. `codex resume <thread id>` attaches a terminal view to a daemon run, and the app can open and continue it
 some 40–60 seconds after its turn ends (measured).
+
+### <a id="codex-git-delivery"></a>Git delivery for each Codex assignment
+
+For an ordinary repository change, the worker verifies the change, commits and pushes it, then submits the commit and
+the live remote head for the requester's review. This is the default for an ordinary request to a Codex role or to a
+full Codex thread ID. Use `request --git-delivery requester` when the requester explicitly takes commit and push for
+that assignment. The worker then prepares and verifies the files and reports their location and pending delivery.
+Use `request --git-delivery read-only` for work that leaves project files untouched. A new policy draft or review
+note written to the repository is a repository change. A same-turn `--surface agent` check is read-only by design.
+
+On the launch host, the board checks that `--launch-cwd` or a declared writable root covers the project's worktree.
+With the default workspace as the working directory, it checks the named project checkout. Set `--launch-cwd` to
+the checkout used for a separate Git worktree. Worker-owned delivery also requires each distinct directory from
+`git rev-parse --path-format=absolute --git-dir --git-common-dir` to be explicitly named with `--launch-writable-root`.
+A linked worktree normally needs two roots. If anything is missing, the launch stops before invoking the launcher
+and names the worktree or Git directories that the requester must supply in a corrected request. An already posted
+request remains visible. Read-only work skips Git-directory discovery. Requester-owned delivery checks worktree
+coverage for preparation of the files.
+
+Before a worker starts or resumes, `show --request <id> --sync` reports the current ordinary assignment's delivery
+mode, including an assignment to an existing thread. Use that request's mode even if the original handoff in the
+thread gave a different one. In the worker's executing sandbox, run `board.py git-preflight --source <worktree-root>`
+to verify actual writes to the worktree and Git directories. Run a live `git ls-remote` against the intended remote
+and branch. The probe writes and removes temporary files. Live remote access and a successful eventual push are
+separate checks. A local head or tracking ref, even when it matches a prior remote observation, does not verify
+access. If a prerequisite fails, post a blocker with the missing path or the remote error before editing. The
+requester can then correct the assignment. Assigning a new request to an existing window leaves its sandbox grants
+as they were. The worker checks that window's actual access against the new request, which has its own delivery mode.
+Use an updated board engine on both hosts. `--sync` refreshes the request history.
 
 <a id="codex-worker-wrap-readiness"></a>**A separate wrap turn.** A direct owner request to wrap this thread, or a
 verified wrap handoff, uses the applicable wrap skill's model and effort. For an ordinary request, use
@@ -393,10 +423,7 @@ project, thread, person, result or path in a commit subject or branch name.
   `handover --project <key> --thread <thread> --request <id> --role reviewer --to <agent> --to-session <reviewer>
   --summary '…'`, and if the request went to a role with no live window, start it with `launch --request <id>`.
 
-- A Codex worker's launch compares the work repository's absolute Git directory and common Git directory with
-  the roots explicitly named in the request. A missing root assigns Git delivery to the requester. The worker
-  can save its deliverables in the worktree and report the pending Git delivery in its submission. The
-  launch check records the requested roots. Effective access still depends on the executing turn.
+- Codex workers check [Git delivery for the current request](#codex-git-delivery) before starting project work.
 - A fresh `show --request <id> --sync` verifies the claim or submission against the board. On an owner board,
   the requester or designated reviewer running it on the posting host can also see the kinds and event IDs
   of ordinary attempts saved locally and missing from the synchronized board. JSON output includes

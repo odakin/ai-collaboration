@@ -21,6 +21,7 @@
 - **本人への問いの言い直し** — key の無い問いは `ask --label <印> --reword '<何を変えたか>'` で同じ印のまま言い直し、 名指す相手の無い言い直しは断る ([契約](board/CONTRACT.md#owner-asks))。 次 = 実際の窓で、 言い直した問いへの「送って」 が 1 回で結ばれるかを見る (試験では確かめた)。
 - **本人への問いの「何の話か」 と前の記録** — `ask` の `--about`・`--prior-term` / `--prior`・設定の `ask_prior_search` ([契約](board/CONTRACT.md#owner-asks))。 次 = 実際の問いで、 作業側の語の断りが言い換えを強いすぎないか・知らせが当たりすぎないかを、 台帳の問いで見る。
 - **Codex の worker に作業 dir の外の書き込み dir を渡す** — `--launch-writable-root <dir>` ([契約](board/CONTRACT.md#codex-worker-launch))、 app の turn からは実機で確かめた。 次 = headless の行の `-c sandbox_workspace_write.writable_roots=[…]` は実機ではまだ走らせていない。 次の実アプリでの worker 起動時に、 起動文と同期照会 ([契約](board/CONTRACT.md#posting-rules)) を確認する。
+- **Codex の依頼ごとの Git 配送** — [起動と着手の契約](board/CONTRACT.md#codex-git-delivery)・[回帰試験](board/test_board.py)。 次 = 別ホストのアプリ起動と既存窓への新しい割り当てを、実際の実行環境で照合する。
 
 ## 現在地：検証の再利用道具 (次に使うときの入口)
 

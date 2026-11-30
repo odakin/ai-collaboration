@@ -837,7 +837,8 @@ def codex_queue_note(session, events, thread_key, lead='次に動く', *, messag
             command=shlex.join(['python3',str((ENGINE/'board.py').resolve()),'show','--root',str(Path(root).resolve()),
                                 '--agent','codex','--session',tid,'--request',request,'--sync'])
             if not any(c in command for c in '`\r\n'):
-                msg=f"掲示板 {thread_key}: 割当を同期して読む。まず単独で実行: `{command}`"
+                msg=(f"掲示板 {thread_key}: 割当を同期して読む。まず単独で実行: `{command}`\n"
+                     "今回の依頼の Git 担当と着手前の確認をこの表示から読む。以前の依頼や起動文の例外は引き継がない。")
         command=ct.queue_hint(tid,msg)
         if root is not None and (Path(root)/bc.CONFIG).is_file() and bc.load(root).get('codex_model_policy'):
             command=shlex.join(['python3',str(codex_launcher()),'queue','--thread',tid,
@@ -895,7 +896,7 @@ def counterpart_note(me, ev, events, *, root=None):
         if w.get('agent')=='codex':
             req=wf.get('request')
             request=(req['event_id'] if req and req['source_policy']=='ordinary' and not wf['errors']
-                     and wf['status']=='requested' and same_session(w,wf['assigned_to']) else None)
+                     and wf['status'] in {'requested','working','stale','revision'} and same_session(w,wf['assigned_to']) else None)
             return codex_queue_note(w.get('session_id'),same+[ev],thread_key,lead,root=root,request=request)
         addr=live_address(w.get('agent'),w.get('session_id'),same+[ev])
         if not addr: return None
@@ -1936,6 +1937,8 @@ def event_from(a, events, *, ack_receipt=None):
         ev['assignee']={'agent':a.to,'session_id':a.to_session}
         ev['acceptance']='Confirm completion in source.' if restricted else a.acceptance
         if not restricted and is_codex_role_request(a): ev['details']=codex_details(codex_fields(a))   # every machine reads where and how it starts
+        if not restricted and getattr(a,'git_delivery',None):
+            ev['details']='\n'.join(x for x in (ev.get('details'),f'launch-git-delivery: {a.git_delivery}') if x)
         if not restricted:
             # a quote or a policy file says implement, a reason says exempt (the flag itself may be left out)
             if not getattr(a,'stage',None) and (getattr(a,'policy_quote',None) or getattr(a,'policy_ref',None)): a.stage='implement'
@@ -2885,7 +2888,7 @@ def codex_fields(a):
     is resolved to its newest listed version here when this machine starts the worker (resolve_codex_model)."""
     if getattr(a,'_codex_fields',None): return a._codex_fields
     dm,de=codex_defaults()
-    cwd=a.launch_cwd or str(bc.workspace(a.root))
+    cwd=os.path.abspath(os.path.expanduser(a.launch_cwd or str(bc.workspace(a.root))))
     host=a.launch_host or this_host()
     governed=getattr(a,'_codex_model_policy',False)
     f={'host':host,
@@ -2916,6 +2919,7 @@ def home_tilde(path):
 
 
 CODEX_LIST_KEYS=frozenset({'writable-root'})   # `details` keys that may repeat: one line per value, read back as a list
+GIT_DELIVERY_MODES=('worker','requester','read-only')
 
 
 def codex_details(f):
@@ -2956,27 +2960,84 @@ def normalize_writable_roots(roots, check_exists=True):
     return out
 
 
-def codex_git_delivery_status(f, source=None):
-    """Compare the work repository's Git paths with the roots explicitly requested for it."""
-    if not same_host(f.get('host'),this_host()):
-        return ''
-    args=('rev-parse','--path-format=absolute','--git-dir','--git-common-dir')
-    result=run(os.path.expanduser(f['cwd']),*args,check=False)
-    if result.returncode and source:
-        result=run(source,*args,check=False)
-    if result.returncode:
-        return ''
-    git_dirs=dict.fromkeys(os.path.realpath(path) for path in os.fsdecode(result.stdout).splitlines() if path)
-    roots={os.path.realpath(os.path.expanduser(path)) for path in f.get('writable-root',[])}
-    missing=[path for path in git_dirs if path not in roots]
+def git_delivery_mode(fields):
+    mode=fields.get('git-delivery','read-only' if fields.get('surface')=='agent' else 'worker')
+    if mode not in GIT_DELIVERY_MODES:
+        raise ValueError(f'Unknown Git delivery mode {mode!r}. Ask the requester to correct this request.')
+    return mode
+
+
+def git_delivery_handoff(mode):
+    lead=f'Git delivery for this request: {mode}. '
+    if mode=='read-only':
+        return lead+'Keep the project checkout read-only. If the spec asks for a repository file, stop and ask the requester to reconcile the assignment.'
+    if mode=='requester':
+        return (lead+'The requester explicitly owns commit and push for this request. Verify worktree write access in this turn, '
+                'then prepare and verify the named files and report their location and pending delivery.')
+    preflight=shlex.quote(str((ENGINE/'board.py').resolve()))
+    return (lead+'The worker verifies, commits and pushes, and the requester reviews. Before editing, run '
+            f'`python3 {preflight} git-preflight --source <actual worktree root>` in the executing sandbox and '
+            'check the destination with a live `git ls-remote`. A matching local or cached head cannot verify access. '
+            'If the checks fail, stop before editing and send the requester a blocker with the missing paths or remote error.')
+
+
+def git_worktree(path):
+    result=run(path,'rev-parse','--path-format=absolute','--show-toplevel','--git-dir','--git-common-dir',check=False)
+    paths=os.fsdecode(result.stdout).splitlines()
+    if result.returncode or len(paths)!=3 or not all(os.path.isabs(p) for p in paths):
+        raise ValueError(f'Cannot resolve the worktree and Git directories at {path}.')
+    return tuple(Path(p).resolve() for p in paths)
+
+
+def codex_git_launch_check(root, fields, project, policy):
+    """Validate the request's declared write roots on the host that would launch it."""
+    if policy!='ordinary' or not same_host(fields['host'],this_host()):
+        return
+    mode=git_delivery_mode(fields)
+    if mode=='read-only':
+        return
+    workspace=touch_base(root).resolve()
+    cwd=Path(fields['cwd']).expanduser().resolve()
+    if not cwd.is_dir():
+        raise ValueError(f'Git delivery {mode}: launch directory is missing on this host: {cwd}')
+    checkout=workspace/project if cwd==workspace else cwd
+    try:
+        worktree,*git_dirs=git_worktree(checkout)
+        if cwd==workspace and worktree!=Path(checkout).resolve():
+            raise ValueError(f'{checkout} does not name a Git worktree root.')
+    except ValueError as exc:
+        raise ValueError(f'Git delivery {mode}: {exc} Requester: name the worktree with --launch-cwd.') from exc
+    roots={Path(p).expanduser().resolve() for p in fields.get('writable-root',[])}
+    missing=[]
+    if not any(worktree.is_relative_to(p) for p in roots|{cwd}):
+        missing.append(f'worktree {shlex.quote(str(worktree))}')
+    if mode=='worker':
+        missing.extend(f'Git directory {shlex.quote(str(p))}' for p in dict.fromkeys(git_dirs) if p not in roots)
     if missing:
-        return ('Git delivery: requester. Protected Git directories missing from --launch-writable-root: '
-                + ', '.join(shlex.quote(path) for path in missing)
-                + '. Save files in the worktree and name the pending Git delivery in the submission.')
-    return 'Git delivery: the request names the Git directories. Check write and remote access in the executing turn before using Git.'
+        raise ValueError(f'Git delivery {mode}: missing write roots for '+', '.join(missing)
+                         +'. Requester: name these directories with --launch-writable-root and submit a corrected request.')
 
 
-def codex_handoff_text(root, role, request_id, spec, f, project=None, policy=None, source=None, *, git_status=''):
+def git_preflight(source):
+    """Probe actual local writes in the executing turn without changing tracked files or Git refs."""
+    worktree,*git_dirs=git_worktree(source)
+    if worktree!=source.resolve():
+        raise ValueError(f'--source must be the actual worktree root: {worktree}')
+    failures=[]
+    for path in dict.fromkeys((worktree,*git_dirs)):
+        try:
+            with tempfile.NamedTemporaryFile(dir=path,prefix='.board-git-preflight-') as probe:
+                probe.write(b'write check\n')
+                probe.flush()
+        except OSError as exc:
+            failures.append(f'{path}: {exc.strerror or exc}')
+    if failures:
+        raise ValueError('Git delivery worker: cannot write '+', '.join(failures))
+    print('Writable in this turn: '+', '.join(str(p) for p in dict.fromkeys((worktree,*git_dirs))))
+    print('Check the destination with a live git ls-remote before editing.')
+
+
+def codex_handoff_text(root, role, request_id, spec, f, project=None, policy=None, source=None):
     """What a Codex worker thread starts from: the Codex counterpart of handoff_text. Step 0 reads this thread's own
     model and effort from Codex's local record (the launcher pins them; a text pasted into a window opened by hand runs
     on whatever that window has). The Codex app runs the thread, so the owner may watch it and talk to it there, but the
@@ -3010,9 +3071,12 @@ def codex_handoff_text(root, role, request_id, spec, f, project=None, policy=Non
           +ready+" If readiness cannot be verified or other work is still open, say what is pending and stop."
           " Then apply the wrap skill’s model and effort from the applicable instructions,"
           " and verify them in this turn before performing the wrap. A return to assigned work uses step 0 again.\n") if m else ''
+    delivery=("\n   Before starting or resuming work, follow the Git delivery instructions for this request from that synced `show`. "
+              "For a later assignment in this window, read its own synced `show` and check this turn's access again. "
+              "A Git exception from a prior assignment does not carry over."
+              if policy=='ordinary' else '')
     return (f"You are the board worker for role `{role}`, request `{request_id}`, spec `{spec or '(the request itself)'}`; execute it yourself.{run}\n"
             +hold+wrap+
-            (git_status+'\n' if git_status else '')+
             f"1. `python3 {eng} inbox --root {root} --agent codex --session {role} --sync`; if the request is not visible, do not read the spec — say so in one line and stop.\n"
             f"2. `python3 {eng} claim --root {root} --agent codex --session {role} --request {request_id}{scope}{src}{claim_tail}`"
             +('' if restricted else " (read the thread id first with a separate `echo $CODEX_THREAD_ID`)")
@@ -3021,7 +3085,7 @@ def codex_handoff_text(root, role, request_id, spec, f, project=None, policy=Non
             " If the claim is unconfirmed, stop before step 3 and report the request and any saved event ID to the requester"
             " in this window. For an ordinary request on an owner board, the requester or reviewer can also find that ID"
             " via a synced show on the posting host."
-            " The requester can coordinate an approved retry with the original identity.\n"
+            " The requester can coordinate an approved retry with the original identity."+delivery+"\n"
             f"3. {POLICY_FIRST_HANDOFF}; when done, `submit` with the same --root, --agent, --session, --request{scope}{src},{submit_tail}"
             +('' if restricted else " Write every `submit` and `note` summary in plain words: do not use labels made up during the work (option letters, item"
             " or finding numbers); if you keep one, say what it refers to right after it.")
@@ -3047,10 +3111,8 @@ def codex_plan(root, role, request_id, spec, f, project=None, policy=None, title
     Codex rule (the app's sandbox has no network); network on for the daemon fallback (approval never: it runs
     unattended, so the dirs outside cwd it writes, the request's --launch-writable-root, are named here, at the start).
     The thread's name = the request's --title (else the summary's first clause) and the model."""
-    git_source=source or (touch_base(root)/project if project and policy=='ordinary' else None)
-    git_status=codex_git_delivery_status(f,git_source)
-    if git_status: print(git_status,file=sys.stderr)
-    text=codex_handoff_text(root,role,request_id,spec,f,project=project,policy=policy,source=source,git_status=git_status)
+    codex_git_launch_check(root,f,project,policy)
+    text=codex_handoff_text(root,role,request_id,spec,f,project=project,policy=policy,source=source)
     hpath=write_outbox(root,request_id+'.handoff.txt',text)
     model_policy=({'work':f['work'],'mode':f['model-mode'],'selector':f['model-selector']} if f.get('model-mode') else None)
     rec=write_launch_record(root,request_id,role=role,spec=spec,model=f.get('model'),effort=f.get('effort'),surface='codex-app',
@@ -3101,6 +3163,8 @@ def codex_announce(a, ev, audience):
     fields=codex_fields(a)
     f=fields if fields['surface']=='agent' and not fields.get('model-mode') else codex_launch_fields(fields)
     rid=ev['event_id']; spec=handoff_spec(a)
+    if a.git_delivery:
+        f=dict(f,**{'git-delivery':a.git_delivery})
     if f['surface']=='agent':
         import hashlib
         prompt = (
@@ -3116,15 +3180,12 @@ def codex_announce(a, ev, audience):
                             handoff_sha256=hashlib.sha256(prompt.encode('utf-8')).hexdigest())
         print(f'→ 同じターンで使い切る Codex の小さな照合。親の spawn_agent の message に {hpath} の全文を渡す。')
         return None
+    if not same_host(f['host'],this_host()):
+        print(f'→ 起動する機械 = {f["host"]} (この機械 {this_host()} ではない) = ここでは起こさない。 {f["host"]} の session が'
+              f' board.py launch --request {rid} で作業場所と Git ディレクトリを照合して起動する。')
+        return None
     if f['surface']=='background':
-        git_status=codex_git_delivery_status(f,a.source)
-        if git_status: print(git_status,file=sys.stderr)
-        text=codex_handoff_text(a.root,a.to_session,rid,spec,f,project=a.project,policy=a.policy,source=a.source,git_status=git_status)
-        hpath=write_outbox(a.root,rid+'.handoff.txt',text)
-        write_launch_record(a.root,rid,role=a.to_session,spec=spec,model=f.get('model'),effort=f.get('effort'),surface='background',
-                            launch_host=f['host'],cwd=f['cwd'],headless_reason=f.get('headless-reason'))
-        print('→ 受け手を headless の codex exec で起こす (理由 = '+f.get('headless-reason','')+')。 Codex アプリのどこにも出ない。'
-              ' 依頼元の shell でそのまま (理由は CODEX_EXEC_REASON で起動の検査に渡る):\n  '+codex_headless_line(a.root,rid,f,hpath))
+        codex_background_plan(a.root,a.to_session,rid,spec,f,a.project,a.policy,a.source)
         return None
     argv,line,hpath=codex_plan(a.root,a.to_session,rid,spec,f,project=a.project,policy=a.policy,source=a.source,
                                title=f.get('title') or summary_title(ev.get('summary'),a.policy,title_fallback(a.root)) or None)
@@ -3132,13 +3193,18 @@ def codex_announce(a, ev, audience):
     print('→ 受け手を Codex アプリに出る形で起こす (thread を作って起動文を予約し、 アプリに開かせる = アプリが走らせる。'
           f' model {f.get("model") or "既定"} / effort {f.get("effort") or "既定"} / cwd {f["cwd"]}{extra} / 機械 {f["host"]} を固定):\n  {line}')
     print(f'  (hand-off 文 = {hpath}。 進行はアプリに出て、 その窓から話しかけられる)')
-    if not same_host(f['host'],this_host()):
-        print(f'→ 起動する機械 = {f["host"]} (この機械 {this_host()} ではない) = ここでは起こさない。 {f["host"]} の session が'
-              f' board.py launch --request {rid} で起こす (掲示板の details に機械・model・effort・cwd がある)'
-              +('。 作業 dir の外に書く dir がその機械に在るかは、 その launch が起こす前に確かめる' if f.get('writable-root') else ''))
-        return None
     a._codex_launch=True
     return argv,dict(os.environ)
+
+
+def codex_background_plan(root, role, request_id, spec, fields, project, policy, source):
+    codex_git_launch_check(root,fields,project,policy)
+    text=codex_handoff_text(root,role,request_id,spec,fields,project=project,policy=policy,source=source)
+    hpath=write_outbox(root,request_id+'.handoff.txt',text)
+    write_launch_record(root,request_id,role=role,spec=spec,model=fields.get('model'),effort=fields.get('effort'),
+                        surface='background',launch_host=fields['host'],cwd=fields['cwd'],headless_reason=fields.get('headless-reason'))
+    print('→ 受け手を headless の codex exec で起こす (理由 = '+fields.get('headless-reason','')+')。 Codex アプリのどこにも出ない。'
+          ' 依頼元の shell でそのまま (理由は CODEX_EXEC_REASON で起動の検査に渡る):\n  '+codex_headless_line(root,request_id,fields,hpath))
 
 
 def codex_launched(events, request_id):
@@ -3248,8 +3314,6 @@ def cmd_launch(a):
         raise ValueError(f"この依頼の起動する機械 = {f['host']} (この機械 = {this_host()})。 {f['host']} の session が起こす")
     if f.get('surface')=='agent':
         raise ValueError('この依頼は親の同じターンで使う小さな照合。 launch で別窓を開かない')
-    if f.get('surface')=='background':
-        raise ValueError('この依頼は headless の codex exec を選んでいる (理由 = '+f.get('headless-reason','')+') = 依頼元の shell が起こす')
     if f.get('writable-root'): normalize_writable_roots(f['writable-root'])   # this machine starts it: each root must be a dir here
     a.policy=req['source_policy']; a.project=req['project']['key']
     if bc.load(a.root).get('codex_model_policy'):
@@ -3257,6 +3321,9 @@ def cmd_launch(a):
         f.update(codex_resume_intent(f,a.codex_work,a.expect_model,a.model_quote))
     f=codex_launch_fields(f)
     spec=handoff_spec(a,req,launch_record(a.root,a.request))
+    if f.get('surface')=='background':
+        codex_background_plan(a.root,asg['session_id'],a.request,spec,f,a.project,a.policy,a.source)
+        return
     argv,line,_=codex_plan(a.root,asg['session_id'],a.request,spec,f,project=a.project,policy=a.policy,source=getattr(a,'source',None),
                            title=f.get('title') or summary_title(req.get('summary'),a.policy,title_fallback(a.root)) or None)
     print('→ 起こす: '+line)
@@ -3624,9 +3691,20 @@ def inbox_show(a, root, *, board_name=None, collect=None):
                  or (a.include_closed and v['closed'] and v.get('workflow') and view.participated(v,me))}
         for p, why in view.history_warnings(events):
             print(f'ℹ️ history {p.name}: {why}', file=sys.stderr if a.json else sys.stdout)
+        def delivery(thread):
+            w=thread.get('workflow') or {}
+            if (a.agent!='codex' or not same_session(me,w.get('assignee')) or w.get('errors')
+                or w.get('status') not in {'requested','working','revision','stale','blocked'}):
+                return None
+            req=next((e for e in thread['live'] if e['event_id']==w['request_id']),None)
+            if req and req['source_policy']=='ordinary':
+                return git_delivery_mode(parse_codex_details(req.get('details')))
+            return None
         def outcome(pk, tid, thread):
             row = view.workflow_row(pk, tid, thread, reader=me)
             row['actionable'] = row['actionable'] and routes.sees(routes.catalog(cfg, pk), row.get('waiting_on'), me)
+            mode=delivery(thread)
+            if mode: row['git_delivery']=mode
             return row
         tag=(lambda row: dict(row,board=board_name)) if board_name else (lambda row: row)
         if a.command == 'show':
@@ -3675,6 +3753,8 @@ def inbox_show(a, root, *, board_name=None, collect=None):
                 print(f"{pk}/{tid} [{w['label']}] request={w['request_id']}")
                 print(w.get('title') or '')
                 print('\n'.join(view.handoff_lines(w, notes='all')))
+                mode=delivery(t)
+                if mode: print(git_delivery_handoff(mode))
                 for item in pending:
                     print(f"同期時点で未配送（この機械の outbox）: {item['kind']} {item['event_id']}")
                 for err in w.get('errors',[]): print('🔴 '+err)
@@ -3705,7 +3785,7 @@ def inbox_show(a, root, *, board_name=None, collect=None):
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('command',choices=sorted(KINDS|{'inbox','show','retry','sessions','watch','touch','untouch','touching','boards','init','launch','pickup','approve-edit','edit-approvals','codex-reconcile'}))
+    ap.add_argument('command',choices=sorted(KINDS|{'inbox','show','retry','sessions','watch','touch','untouch','touching','boards','init','launch','pickup','approve-edit','edit-approvals','codex-reconcile','git-preflight'}))
     ap.add_argument('--root',type=Path,help='the board directory (holds board.json and events/)')
     ap.add_argument('--direction-digest', help='digest of the existing, case-specific direction scope')
     ap.add_argument('--routine-receipt', metavar='PROFILE', help='use the registered ordinary receipt window')
@@ -3793,6 +3873,8 @@ def main():
                     ' each), so `launch --request <id>` on another machine starts it the same way. Must be a directory on the'
                     ' machine that starts the worker; `/`, the home directory and its parents are refused. A repository\'s `.git`'
                     ' stays read-only unless its git dir is named too')
+    ap.add_argument('--git-delivery',choices=GIT_DELIVERY_MODES,help='ordinary request to Codex: worker (default for repo changes),'
+                    ' requester (explicitly takes commit and push for this request), or read-only (no repo writes)')
     ap.add_argument('--headless-reason',help='request to a Codex role with --surface background: why a headless `codex exec` (listed nowhere in the Codex app) instead of the app-visible launch')
     ap.add_argument('--detach',action='store_true',help='request / launch to a role with --surface desktop: detach the worker from the requester once its model is right (default: it stays the requester\'s child, listed under it)')
     ap.add_argument('--worktree',action='store_true',help='request / launch to a Claude role: the worker works in a git worktree of its own'
@@ -3827,6 +3909,12 @@ def main():
     ap.add_argument('--date-to',help='edit-approvals: last day (YYYY-MM-DD, UTC)')
     ap.add_argument('--wait',action='store_true',help='touching --path: return only when no earlier session holds the paths (background)')
     a=ap.parse_args()
+    if a.command=='git-preflight':
+        if not a.source: ap.error('git-preflight needs --source <actual worktree root>')
+        git_preflight(a.source.expanduser()); return
+    if a.git_delivery and (a.command!='request' or a.to!='codex' or
+                           (a.surface=='agent' and a.git_delivery!='read-only')):
+        ap.error('--git-delivery is for ordinary requests to Codex; --surface agent only supports read-only')
     if a.routine_receipt:
         ordinary_request = a.command == 'request' and a.no_launch and not a.launch and not a.decision_for
         reviewer_transfer = a.command == 'handover' and a.role == 'reviewer'
@@ -4099,6 +4187,8 @@ def main():
         # 足りない方だけを挙げる (= 両方を挙げると、 自動で決まる --source に誤った値を渡して詰まる)
         missing=[f for f,v in (('--source',a.source),('--policy',a.policy)) if not v]
         ap.error('posting requires '+' and '.join(missing))
+    if a.git_delivery and a.policy!='ordinary':
+        ap.error('--git-delivery is for ordinary requests; record restricted work in its private spec')
     touch_cmd=a.command if a.command in {'touch','untouch'} else None
     if a.command=='handover':
         # CONTRACT: a handover replies to the request itself, so either flag names it (measured: --reply-to alone was refused
