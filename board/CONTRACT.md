@@ -272,8 +272,12 @@ some 40–60 seconds after its turn ends (measured).
 verified wrap handoff, uses the applicable wrap skill's model and effort. For an ordinary request, use
 `show --sync --wrap-ready --agent codex`
 with the same `--root`, `--session` and `--request` as the worker's handoff. This read returns a readiness verdict
-without request materials. It requires formal acceptance, matches the claimant to the current `CODEX_THREAD_ID`, and
-checks for other open requests linked to that role or thread on the same board. A Codex role claim uses the full native
+without request materials. It matches the claimant to the current `CODEX_THREAD_ID`. Formal acceptance of the
+assignment is sufficient when no work remains with the worker. On an owner board, a verified transfer of that
+worker's assignment and its independently accepted handoff can discharge the old claim while the successor's case
+continues. A transferred review remains visible under the new reviewer. The check uses the same individual receipts
+as the parent's closing check and checks other duties on this board. Missing or inconsistent handoff evidence
+retains the original hold. A Codex role claim uses the full native
 thread id in its session name. An older short label must resolve uniquely or match the requester's full launch record.
 An unknown thread, pending review, open
 related work or failed synchronization stops this path. Confirm remaining closing conditions and check the prescribed

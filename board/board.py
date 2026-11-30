@@ -3544,7 +3544,7 @@ def pending_delivery(board_root, snapshot_root, events, project, thread, workflo
     return result
 
 
-def wrap_ready_error(workflow, other_workflows, role, native_id, resolve_prefix):
+def wrap_ready_error(workflow, other_workflows, role, native_id, resolve_prefix, *, released=None):
     """Check board state for an explicit Codex wrap. This does not classify prompts or choose a model."""
     if role['agent'] != 'codex' or not re.fullmatch(CODEX_NATIVE_ID,native_id):
         return '締めの確認に、この Codex thread の完全な ID が要ります。'
@@ -3579,14 +3579,25 @@ def wrap_ready_error(workflow, other_workflows, role, native_id, resolve_prefix)
                 return launched
         return label   # Incomplete proof for closing the assignment, still a potential match for an open request.
 
-    if workflow.get('errors') or workflow.get('status') != 'accepted':
-        return '元の依頼の正式受領を確認できません。'
-    if not same_session(role, workflow.get('assigned_to')) or claim_thread(workflow) != native_id:
-        return '元の依頼の引き受けを、この Codex thread と照合できません。'
+    from board_wrap_settlement import scope
+    released = released or {}
+    former = released.get(scope(workflow), {}).get('old_claim')
+    if workflow.get('errors'):
+        return '元の依頼の履歴に不整合があります。'
+    if workflow.get('status') == 'accepted' and not former:
+        if not same_session(role, workflow.get('assigned_to')) or claim_thread(workflow) != native_id:
+            return '元の依頼の引き受けを、この Codex thread と照合できません。'
+    elif (not former or not same_session(former['actor'], role)
+          or claim_thread(dict(workflow, claim=former)) != native_id):
+        return '元の依頼の正式受領または旧担当からの個別の引継ぎ受領を確認できません。'
     native = {'agent':'codex', 'session_id':native_id}
     for w in other_workflows:
         open_work = w.get('errors') or w.get('status') not in {'accepted','abandoned'}
         if not open_work:
+            continue
+        if (not w.get('errors') and scope(w) in released and
+                not any(same_session(addr, current) for addr in (role, native)
+                        for current in (w.get('waiting_on'), w.get('reviewer')))):
             continue
         other_claim = claim_thread(w)
         belongs_here = other_claim in {native_id,native_id[:8]}
@@ -3641,9 +3652,19 @@ def inbox_show(a, root, *, board_name=None, collect=None):
                 assignment = reduce_workflow(t['events'],now)
                 others = (reduce_workflow(entry['events'],now) for entry in all_threads.values()
                           if entry is not t and (entry.get('workflow') or {}).get('request'))
-                why = wrap_ready_error(assignment, others, me, os.environ.get('CODEX_THREAD_ID', ''), resolve_prefix)
+                from board_wrap_settlement import verified_handoffs
+                invalid_keys = {key for issue in events.invalid for key in issue.keys}
+                if (pk, tid) in invalid_keys:
+                    raise ValueError('締めの対象の依頼の履歴を確認できません。')
+                native_id = os.environ.get('CODEX_THREAD_ID', '')
+                released = verified_handoffs(all_threads, now, native_id, audience=cfg['audience'],
+                                             damaged=any(issue.unscoped for issue in events.invalid), invalid_keys=invalid_keys)
+                why = wrap_ready_error(assignment, others, me, native_id, resolve_prefix, released=released)
                 if why: raise ValueError(why)
-                print('✅ 元の依頼の正式受領と、この掲示板に残る担当を照合しました。')
+                if assignment['status'] == 'accepted':
+                    print('✅ 元の依頼の正式受領と、この掲示板に残る担当を照合しました。')
+                else:
+                    print('✅ 元案件の旧担当からの正式移管、個別の受領、この掲示板に残る担当を照合しました。')
                 return
             pending=pending_delivery(board_root,root,events,pk,tid,w,me) if a.sync else []
             if a.json:
