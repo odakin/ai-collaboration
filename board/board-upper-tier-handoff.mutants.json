@@ -1,0 +1,33 @@
+{
+ "_comment": "board.py の上位の model の worker の hand-off の段落 (Claude の Fable、 Codex の Astra にだけ足す) と、 上位の worker を勧める知らせの文が effort を下げさせない直しを、 直した箇所を 1 つずつ外した版で試験がそれぞれ落とすか (unittest の FAIL 行で読む)",
+ "target": "board.py",
+ "run": "python3 test_board.py -v UpperTierHandoff",
+ "fail_marker": "FAIL: ",
+ "pass_marker": "test_",
+ "mutants": [
+  {"name": "Claude の hand-off に段落を足さない",
+   "pairs": [["               +upper_tier_handoff(model,reason=reason))", "               )"]],
+   "expect_fail": ["test_claude_upper_tier_only"],
+   "expect_pass": ["test_codex_astra_only"]},
+  {"name": "Codex の hand-off に段落を足さない",
+   "pairs": [["            +upper_tier_handoff(codex_family_word=fam or '')\n", ""]],
+   "expect_fail": ["test_codex_astra_only"],
+   "expect_pass": ["test_claude_upper_tier_only"]},
+  {"name": "Claude はどの model にも段落を足す",
+   "pairs": [["    else: upper=bool(model) and model_tier(model)=='fable'", "    else: upper=bool(model)"]],
+   "expect_fail": ["test_claude_upper_tier_only"],
+   "expect_pass": ["test_codex_astra_only"]},
+  {"name": "Codex はどの系統にも段落を足す",
+   "pairs": [["    if codex_family_word is not None: upper=codex_family_word.lower()=='astra'", "    if codex_family_word is not None: upper=True"]],
+   "expect_fail": ["test_codex_astra_only"],
+   "expect_pass": ["test_claude_upper_tier_only"]},
+  {"name": "研究の対話係の窓にも段落を足す",
+   "pairs": [["        step3=dialogue_step_three(scope,src,submit_tail,desk)", "        step3=dialogue_step_three(scope,src,submit_tail,desk)+upper_tier_handoff(model,reason=reason)"]],
+   "expect_fail": ["test_dialogue_window_keeps_its_own_step"],
+   "expect_pass": ["test_claude_upper_tier_only"]},
+  {"name": "上位の worker を勧める知らせが effort も一段下げさせる (前の文に戻す)",
+   "pairs": [["なら --expect-model を一段下げ、 max なら --effort を既定の xhigh に戻して出し直す'", "なら --expect-model / --effort を一段下げて出し直す'"]],
+   "expect_fail": ["test_premium_note_keeps_the_effort_baseline"],
+   "expect_pass": ["test_claude_upper_tier_only"]}
+ ]
+}

@@ -1241,7 +1241,14 @@ python3 board_asks.py digest --root <board> --session S
   record, the arguments and the hand-off text, and the launch check refused the corrected `start_session` arguments).
   The same value goes to the launch record, the `start_session` arguments, the CLI `--effort`, the hand-off text and
   the title on every surface; a request for a worker of a given model and effort is written
-  `--expect-model <model> --effort <effort>`. <a id="claude-model-floor"></a>A tier word (`opus`, `fable`) is passed as
+  `--expect-model <model> --effort <effort>`. <a id="upper-tier-handoff"></a>A worker asked for on the upper tier (a
+  Claude model of the Fable tier, Mythos counting as Fable; a Codex Astra) gets one more paragraph in step 3 of its
+  hand-off: it does only the work that needs that model, posts a split of the spec's work into upper-tier and lower-tier
+  items right after its claim, writes each lower-tier item as a work package in a `note` for the requester (the file
+  and place, what to change, the check that shows it done, what not to touch), and lists in its submit any lower-tier
+  item it did itself (claude-config `conventions/multi-session-coordination.md#upper-tier-scope-handback`). The board
+  decides by the model's family only and never judges the work from its words; the requester's `--reason`, when
+  given, names the upper-tier work. <a id="claude-model-floor"></a>A tier word (`opus`, `fable`) is passed as
   it is to `start_session` and the CLI, which resolve it to the newest version (measured: a desktop worker started with
   "opus" ran claude-opus-5-5), and the hand-off's step 0 checks the newest version of that tier this machine's Claude
   CLIs list (claude-config `scripts/lib/model_versions.py`, the same as `session-model.py best-model --family <tier>`)

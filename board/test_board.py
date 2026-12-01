@@ -4973,4 +4973,53 @@ class SessionWatchClone(SessionWatch):
         else: os.environ['AGENT_BOARD_TRANSPORT']=self._saved
 
 
+class UpperTierHandoff(unittest.TestCase):
+    """A worker on the upper model tier (Claude Fable, Mythos counting as Fable; Codex Astra) gets the work-package
+    paragraph in step 3 of its hand-off (claude-config multi-session-coordination.md#upper-tier-scope-handback); the
+    other models' hand-offs and a research dialogue window's do not, and the policy line stays first in step 3."""
+    RID='20990101T000000Z-claude-000001'
+    MARK='This window runs on the upper model tier'
+
+    def claude(self, model, **kw):
+        return board.handoff_text(Path('/fixture/board'),'role-fixture-worker',self.RID,'fixture/spec.md',model,'xhigh',
+                                  surface='desktop',project='fixture',policy='ordinary',**kw)
+
+    def codex(self, model, **fields):
+        return board.codex_handoff_text(Path('/fixture/board'),'role-fixture-worker','20990101T000000Z-codex-000001',None,
+                                        dict({'model':model,'effort':'xhigh'},**fields))
+
+    def test_claude_upper_tier_only(self):
+        for m in ('claude-fable-5-2','claude-mythos-1'):
+            step3=self.claude(m).split('\n3. ',1)[1]
+            self.assertIn(self.MARK,step3,m); self.assertIn('#upper-tier-scope-handback',step3)
+            self.assertTrue(step3.startswith('If the spec asks for an implementation'),step3[:80])
+            self.assertIn('send the requester one line that you wrote it',step3)
+            self.assertIn('the check that shows it done with its command and passing value',step3)
+        for m in ('claude-opus-5-5','fixture-model'):
+            self.assertNotIn(self.MARK,self.claude(m),m)
+        self.assertIn('as the reason above names it',self.claude('claude-fable-5-2',reason='the worker derives the curve'))
+        self.assertNotIn('as the reason above names it',self.claude('claude-fable-5-2'))
+
+    def test_dialogue_window_keeps_its_own_step(self):
+        self.assertNotIn(self.MARK,self.claude('claude-fable-5-2',dialogue=True))
+
+    def test_codex_astra_only(self):
+        step3=self.codex('gpt-6.2-astra').split('\n3. ',1)[1]
+        self.assertIn(self.MARK,step3); self.assertIn('(the requester reads the board)',step3)
+        self.assertNotIn('SendMessage',step3)
+        self.assertTrue(step3.startswith('If the spec asks for an implementation'),step3[:80])
+        self.assertIn(self.MARK,self.codex('gpt-6.2-astra',**{'model-selector':'astra','model-mode':'latest'}))
+        for m in ('gpt-6.2-sol','fixture-model'):
+            self.assertNotIn(self.MARK,self.codex(m),m)
+
+    def test_premium_note_keeps_the_effort_baseline(self):
+        top=board.premium_note('claude-fable-5-2','xhigh',None)
+        self.assertNotIn('--expect-model / --effort を一段下げ',top)
+        self.assertIn('#upper-tier-scope-handback',top)
+        mx=board.premium_note('claude-opus-5-5','max','the worker derives the curve')
+        self.assertIn('max なら --effort を既定の xhigh に戻して',mx)
+        self.assertNotIn('#upper-tier-scope-handback',mx)
+        self.assertEqual(board.premium_note('claude-opus-5-5','xhigh',None),'')
+
+
 if __name__=='__main__': unittest.main()

@@ -1083,6 +1083,34 @@ POLICY_FIRST_HANDOFF=("If the spec asks for an implementation (making or changin
     " confirming words verbatim, or the file holding the confirmed policy) nor a reason the work needs no policy stage,"
     " submit only the policy and stop, saying so in the submit (claude-config conventions/policy-before-implementation.md"
     "#delegating). Otherwise do the work the spec asks for")
+# The upper-tier promise (claude-config conventions/multi-session-coordination.md#upper-tier-scope-handback): a worker
+# started on the model kept for work only it can do (Claude's Fable, Mythos counting as Fable; Codex's Astra) does that
+# work and hands the rest back as work packages, so the lower tier runs it in parallel and the upper window's turns go
+# to the content. It is written into every such hand-off, so a requester who forgot it in the spec still reaches the
+# worker; the board decides by the model's family only and never judges the work from its words (the requester's
+# --reason, when given, names the upper-tier work and already stands in the hand-off's first line).
+UPPER_TIER_SCOPE_REF="claude-config conventions/multi-session-coordination.md#upper-tier-scope-handback"
+
+
+def upper_tier_handoff(model=None, *, codex_family_word=None, reason=None):
+    """The upper-tier paragraph for a hand-off, or '' for any other model. Claude: model_tier(model) == 'fable'. Codex:
+    the family word is 'astra'. The work package names what a worker that never saw the upper window's conversation
+    needs to act on it."""
+    if codex_family_word is not None: upper=codex_family_word.lower()=='astra'
+    else: upper=bool(model) and model_tier(model)=='fable'
+    if not upper: return ''
+    tell=(" (the requester reads the board)" if codex_family_word is not None
+          else " and send the requester one line that you wrote it (SendMessage: the board is no push)")
+    return (" This window runs on the upper model tier: do only the work that needs this model, the content you decide"
+            " yourself (derivations, how formulas and numbers are handled, the criteria a check compares against, the cause"
+            " when a result disagrees)"+(", as the reason above names it for this request" if reason else '')+"."
+            " Right after your claim, post a `note` that splits the spec's work item by item into upper-tier and lower-tier"
+            " work; when unsure, put an item on the lower tier. Do not do a lower-tier item yourself (a rewrite once the"
+            " content is decided, a rename, documentation beyond your own deliverable, running a check, publishing or pushing):"
+            " write each one as a work package in a `note` (the file and place, what to change citing the values decided"
+            " here, the check that shows it done with its command and passing value, and what not to touch; readable"
+            " without this conversation)"+tell+". In the submit, list any lower-tier item you did yourself ("
+            +UPPER_TIER_SCOPE_REF+").")
 
 
 def policy_stage_details(a):
@@ -2168,7 +2196,8 @@ def handoff_text(root, role, request_id, spec, model, effort, surface='backgroun
         tree=dialogue_scope(desk); ask=DIALOGUE_ASK if surface=='desktop' else ''
         step3=dialogue_step_three(scope,src,submit_tail,desk)
     else:
-        step3=f"{POLICY_FIRST_HANDOFF}; when done, `submit` with the same --root, --session, --request{scope}{src},{submit_tail}"
+        step3=(f"{POLICY_FIRST_HANDOFF}; when done, `submit` with the same --root, --session, --request{scope}{src},{submit_tail}"
+               +upper_tier_handoff(model,reason=reason))
     return (f"You are the board worker for role `{role}`, request `{request_id}`, spec `{spec or '(the request itself)'}`; execute it yourself.{run}{tree}\n"
             +hold+
             f"1. `python3 {eng} inbox --root {root} --agent claude --session {role} --sync`; if the request is not visible, do not read the spec — ask the requester or `watch`.\n"
@@ -3087,6 +3116,7 @@ def codex_handoff_text(root, role, request_id, spec, f, project=None, policy=Non
             " via a synced show on the posting host."
             " The requester can coordinate an approved retry with the original identity."+delivery+"\n"
             f"3. {POLICY_FIRST_HANDOFF}; when done, `submit` with the same --root, --agent, --session, --request{scope}{src},{submit_tail}"
+            +upper_tier_handoff(codex_family_word=fam or '')
             +('' if restricted else " Write every `submit` and `note` summary in plain words: do not use labels made up during the work (option letters, item"
             " or finding numbers); if you keep one, say what it refers to right after it.")
             +" Verify the submission with `posted <event-id>` and a synced show of the same request."
@@ -3376,7 +3406,10 @@ def premium_note(model, effort, reason):
     if not (top or mx): return ''
     what=' と '.join(x for x in (('Fable' if top else ''),('max' if mx else '')) if x)
     ask=(' worker 自身が物理の中身 (導出・議論の正否・どう述べるか) を決めて生み出す仕事か。 与えられた文や基準に照らして読む仕事'
-         ' (文面の決まった直し・規則や道具の直し・検品) なら --expect-model / --effort を一段下げて出し直す。')
+         ' (文面の決まった直し・規則や道具の直し・検品) なら --expect-model を一段下げ、 max なら --effort を既定の xhigh に戻して出し直す'
+         ' (effort は xhigh より下げない = claude-config multi-session-coordination.md#effort-baseline-xhigh)。')
+    if top: ask+=(' Fable の worker は下位でできる件を作業書で返してくる'
+                  ' (claude-config multi-session-coordination.md#upper-tier-scope-handback) = 受けたら下位の worker に出す。')
     if reason:
         return (f"ℹ️ {what} の worker の理由 =「{' '.join(reason.split())}」。 起こす前にもう一度問う:"+ask
                 + " 理由が「… を worker が判断する」 の形だけなら、 依頼書で何が決まっていないかを書き直す")
