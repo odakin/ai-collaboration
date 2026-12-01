@@ -1432,7 +1432,13 @@ python3 board_asks.py digest --root <board> --session S
   in the requester's window and then had to give the same answer again in the worker's window. So the requester writes
   each file name and SHA-256 head in the reply that asks, not in an earlier reply it points back to: once the owner has
   said something else in between, the earlier reply no longer counts and the guard does not record the answer
-  (measured: the answer to a question that pointed back to the reply listing the files was refused). A change to CLAUDE.md /
+  (measured: the answer to a question that pointed back to the reply listing the files was refused).
+  <a id="split-owner-answer"></a>The same holds when the owner answers in two messages (an answer, then the go-ahead
+  in a second message): the reply before the go-ahead is the requester's reply to the first message, so the requester
+  checks that this reply shows each file name and SHA-256 head before relaying the go-ahead, and asks again in its own
+  window if it does not. It does not join the two messages into one quote: the guard matches one of the owner's
+  messages verbatim (measured: a joined quote and the go-ahead alone were both refused, and the files were applied
+  after the names and SHA-256 heads were shown again in the window the owner was talking in). A change to CLAUDE.md /
   AGENTS.md, to permission settings or to hook or guard configuration is not applied on another window's answer: an
   agent does not change those because another session asked (measured: a worker declined on that ground), so the guard
   refuses that route for them, and the requester applies them in its own window, or the worker asks the owner for them
