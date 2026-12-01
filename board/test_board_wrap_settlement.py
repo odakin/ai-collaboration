@@ -90,6 +90,165 @@ class Cases(unittest.TestCase):
         self.ta['references']=['another-handoff']
         self.assertIsNotNone(self.check(self.original,OLD))
 
+    def standing_retirement(self, review_pickup=None):
+        self.history={}
+        role='role-example-desk'
+        # A separate case records the incoming tracker and the independent receipt of that handoff.
+        tracking=self.request('handoff',PARENT,NEW)
+        tc=self.claim(tracking,NEW,NEW)
+        pickup=self.add('note',tracking,DESK)
+        ts=self.add('submit',tracking,NEW,reply_to=tc['event_id'],deliverables=['tracking table'],
+                    references=[pickup['event_id']])
+        ta=self.add('accept',tracking,PARENT,reply_to=ts['event_id'],references=[pickup['event_id']])
+        ticket=self.request('reviewer-standing-fixture',PARENT,role)
+        claim=self.claim(ticket,role,OLD)
+        sub=self.add('submit',ticket,role,label=OLD,reply_to=claim['event_id'],deliverables=['review record'],
+                     references=[pickup['event_id'],ta['event_id']])
+        done=self.add('accept',ticket,PARENT,reply_to=sub['event_id'],references=[pickup['event_id']])
+        job=self.request('pending-other-work',PARENT,NEW)
+        transition=self.add('handover',job,PARENT,handover_role='reviewer',target=addr(role),reply_to=job['event_id'])
+        if review_pickup:
+            assigned=self.claim(job,NEW,NEW)
+            transition=self.add('submit',job,NEW,reply_to=assigned['event_id'],deliverables=['output'])
+            self.add('note',job,OLD,summary='引き受けた: review')
+            if review_pickup=='reviewed':
+                transition=self.add('revise',job,role,label=OLD,reply_to=transition['event_id'])
+        refs=['standing-role-retirement/v1',OLD,claim['event_id'],sub['event_id'],done['event_id'],
+              pickup['event_id'],ta['event_id'],'example/'+job['event_id']+'/'+transition['event_id']]
+        marker=self.add('note',ticket,DESK,reply_to=done['event_id'],references=refs)
+        return ticket,job,role,marker
+
+    def test_retired_role_tracks_only_the_acknowledged_assignment_generation(self):
+        standing,job,role,marker=self.standing_retirement()
+        self.assertIsNone(self.check(standing,role))
+        self.assertIsNotNone(self.check(standing,role,audience='collaborators'))
+        self.assertIsNotNone(self.check(standing,role,damaged=True))
+        self.claim(job,NEW,NEW)
+        self.assertIsNotNone(self.check(standing,role))
+
+    def test_retired_role_keeps_unverified_handoffs_and_native_duties(self):
+        for defect in ('missing successor','other host','incorrect scope','wrong receipt','wrong standing claim',
+                       'new native duty','other role task','new standing claim','retraction'):
+            with self.subTest(defect=defect):
+                standing,job,role,marker=self.standing_retirement()
+                if defect=='missing successor':self.history['example',standing['thread_id']]['events'].remove(marker)
+                elif defect=='other host':marker['actor']['instance']='codex@elsewhere'
+                elif defect=='incorrect scope':marker['references'][-1]=marker['references'][-1].replace('example/','elsewhere/')
+                elif defect=='wrong receipt':marker['references'][6]=marker['event_id']
+                elif defect=='wrong standing claim':marker['references'][2]='wrong-claim'
+                elif defect=='new native duty':self.request('new-native',DESK,OLD)
+                elif defect=='other role task':self.request('unlisted-role',PARENT,role)
+                elif defect=='new standing claim':
+                    new=self.request('next-reviewer-standing-fixture',PARENT,role)
+                    self.claim(new,role,OLD)
+                else:self.add('note',standing,DESK,reply_to=marker['event_id'])
+                self.assertIsNotNone(self.check(standing,role))
+
+    def test_retirement_scope_does_not_release_native_assignee_or_issue_originator(self):
+        for side in ('assignee','requester'):
+            with self.subTest(side=side):
+                standing,job,role,_=self.standing_retirement()
+                if side=='assignee':
+                    job['assignee']=addr(OLD)
+                else:
+                    job['actor'].update(addr(OLD),task=OLD)
+                    self.history['example',job['thread_id']]['events'][1]['actor'].update(addr(OLD),task=OLD)
+                self.assertIsNotNone(self.check(standing,role))
+
+    def test_only_a_finished_review_pickup_can_be_retired(self):
+        import runpy
+        standing,job,role,_=self.standing_retirement(review_pickup='pending')
+        self.assertIsNotNone(self.check(standing,role))
+        standing,job,role,_=self.standing_retirement(review_pickup='reviewed')
+        self.assertIsNone(self.check(standing,role))
+        public=Path(__file__).resolve().parents[2]
+        checker=runpy.run_path(str(public/'claude-config/scripts/codex-thread-close.py'))
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/'board.json').write_text('{"audience":"owner"}')
+            entries=[dict(root=root,dir=root/'events'/project/topic,events=value['events'])
+                     for (project,topic),value in self.history.items()]
+            row=next(r for r in checker['board_links'](OLD,entries,True)['requests'] if r['request']==job['event_id'])
+            self.assertEqual(row['status'],'revision')
+            self.assertEqual(row['retired_standing_role']['tracker'],DESK)
+
+    def disposition_fixture(self):
+        self.counter = 1
+        anchor, _, role, marker = self.standing_retirement()
+        for e in self.history['example',anchor['thread_id']]['events']:
+            if e['kind'] in ('request', 'accept'):
+                e['actor'].update(addr(NEW), task=NEW)
+        operations = self.history['example','handoff']['events']
+        accepted = operations[-1]
+        foreign = '10000000-2222-4333-8444-000000000001'
+        def claude(e, sid):
+            e['actor'].update(agent='claude', session_id=sid, task=sid, instance='claude@fixture')
+            return e
+        desk = claude(self.request('other-reviewer-standing-fixture', foreign, role), foreign)
+        desk['assignee']['agent']='claude'
+        claim = claude(self.claim(desk, role, role), role)
+        work = self.request('design-in-progress', PARENT, NEW)
+        move = self.add('handover', work, PARENT, handover_role='reviewer',
+                        target={'agent':'claude','session_id':role}, reply_to=work['event_id'])
+        assigned = self.claim(work, NEW, NEW)
+        old_ticket = self.request('unclaimed-delivery', PARENT, DESK)
+        future = self.add('handover', old_ticket, PARENT, handover_role='reviewer', target=addr(role),
+                          reply_to=old_ticket['event_id'])
+        previous = claude(self.add('note', old_ticket, foreign, summary='引き受けた: 次の宛先を追跡'), foreign)
+        tracked = claude(self.add('note', old_ticket, foreign), foreign)
+        question=self.add('note', desk, NEW, reply_to=claim['event_id'])
+        observed=claude(self.add('note',desk,role, reply_to=question['event_id'],references=[move['event_id']]),role)
+        def entry(req, generation, mode, source):
+            return '/'.join(('example',req['event_id'],generation['event_id'],mode,source['event_id']))
+        record = self.add('note', operations[0], NEW, reply_to=accepted['event_id'], references=[
+            'standing-role-retirement/v1/dispositions',OLD,marker['event_id'],
+            entry(desk,claim,'other-standing-claim',observed),
+            entry(work,assigned,'other-review-desk',observed),
+            entry(old_ticket,future,'tracked-question',tracked)])
+        return anchor, role, dict(record=record, claim=claim, previous=previous, observed=observed,
+                                  desk=desk, move=move, work=work, old_ticket=old_ticket, tracked=tracked)
+
+    def test_existing_foreign_duties_and_tracked_question_remain_open(self):
+        anchor, role, rows = self.disposition_fixture()
+        before=json.dumps(list(self.history.values()),sort_keys=True)
+        self.assertIsNone(self.check(anchor,role))
+        self.assertEqual(before,json.dumps(list(self.history.values()),sort_keys=True))
+        self.assertIsNotNone(self.check(anchor,role,damaged=True))
+        self.assertIsNotNone(self.check(anchor,role,audience='collaborators'))
+
+    def test_case_dispositions_keep_uncertain_or_reassigned_work(self):
+        for failure in ('different coordinator','unverified generation','unrelated witness','wrong host',
+                        'no previous custody','expired lease','different reviewer','new work','new note',
+                        'withdrawal','duplicate disposition','new reviewer reservation'):
+            with self.subTest(failure=failure):
+                anchor, role, r = self.disposition_fixture()
+                if failure=='different coordinator':
+                    r['record']['actor'].update(addr(PARENT),task=PARENT)
+                elif failure=='unverified generation':
+                    r['record']['references'][3]=r['record']['references'][3].replace(r['claim']['event_id'],'absent')
+                elif failure=='unrelated witness':
+                    r['record']['references'][4]=r['record']['references'][4].replace(r['observed']['event_id'],r['tracked']['event_id'])
+                elif failure=='wrong host':
+                    r['old_ticket']['actor']['instance']='codex@other'
+                elif failure=='no previous custody':
+                    r['previous']['summary']='mentioned in a status report'
+                elif failure=='expired lease':
+                    r['claim']['lease_until']=board.view.iso_z(NOW-dt.timedelta(seconds=1))
+                elif failure=='different reviewer':
+                    r['observed']['references']=[]
+                elif failure=='new work':
+                    self.request('new-native-work',DESK,OLD)
+                elif failure=='new note':
+                    self.add('note',r['old_ticket'],DESK,reply_to=r['tracked']['event_id'])
+                elif failure=='withdrawal':
+                    self.add('note',self.history['example','handoff']['events'][0],NEW,reply_to=r['record']['event_id'])
+                elif failure=='duplicate disposition':
+                    self.add('note',self.history['example','handoff']['events'][0],NEW,
+                             reply_to=r['record']['reply_to'],references=r['record']['references'])
+                else:
+                    self.add('note',r['work'],OLD,summary='引き受けた: pending review')
+                self.assertIsNotNone(self.check(anchor,role))
+
     def corrected_pair(self):
         self.history={}
         anchor=self.request('received',PARENT,OLD)
@@ -305,7 +464,65 @@ class Cases(unittest.TestCase):
                         env=env,text=True,capture_output=True)
                 self.assertEqual(result.returncode,0,result.stderr)
                 self.assertIn('✅',result.stdout)
+            # Save an actual, not-yet-published request for this native window on the posting host.
+            unpublished = self.request('local-only-work', PARENT, OLD)
+            outbox = board.outbox_dir(root)
+            outbox.mkdir(parents=True,exist_ok=True)
+            local = outbox / (unpublished['event_id']+'.json')
+            local.write_text(json.dumps(unpublished))
+            blocked=subprocess.run([sys.executable,'-B',str(board.ENGINE/'board.py'),'show','--root',str(root),
+                    '--agent','codex','--session',OLD,'--request',self.original['event_id'],'--sync','--wrap-ready'],
+                    env=env,text=True,capture_output=True)
+            self.assertNotEqual(blocked.returncode,0)
+            self.assertIn(unpublished['event_id'],blocked.stderr)
+            self.assertTrue(local.is_file())
             self.assertEqual(before,git('ls-remote','origin','refs/heads/main'))
             self.assertEqual('',git('status','--porcelain'))
+
+    def test_outbox_distinguishes_actors_and_published_content(self):
+        from board_local_outbox import pending_for_window
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);outbox=root/'.local/outbox';outbox.mkdir(parents=True)
+            history=[e for item in self.history.values() for e in item['events']]
+            source=self.offer.copy()
+            path=outbox/(source['event_id']+'.json')
+            path.write_text(json.dumps(source))
+            self.assertEqual(pending_for_window(root,history,OLD),[])
+            source=dict(source, summary='different content under a published ID')
+            path.write_text(json.dumps(source))
+            self.assertEqual(pending_for_window(root,history,OLD),[source['event_id']])
+            source['actor']=dict(source['actor'],agent='claude')
+            path.write_text(json.dumps(source))
+            self.assertEqual(pending_for_window(root,history,OLD),[])
+            next_job=self.request('role-reassigned',PARENT,ROLE)
+            other_claim=self.claim(next_job,ROLE,NEW)
+            other_offer=self.add('submit',next_job,ROLE,label='workflow',reply_to=other_claim['event_id'],deliverables=['out'])
+            (outbox/(other_offer['event_id']+'.json')).write_text(json.dumps(other_offer))
+            self.assertEqual(pending_for_window(root,[*history,next_job,other_claim],OLD),[])
+            self.assertEqual(pending_for_window(root,[*history,next_job,other_claim],NEW),[other_offer['event_id']])
+            path.write_text('{')
+            with self.assertRaises(ValueError):pending_for_window(root,history,OLD)
+
+    def test_outbox_replacement_needs_exact_failed_bytes_author_and_accepted_chain(self):
+        from board_local_outbox import confirmed_replacement, REPLACED
+        import hashlib
+        target=self.request('superseded',PARENT,ROLE)
+        c=self.claim(target,ROLE,OLD)
+        old=self.add('submit',target,ROLE,label=OLD,reply_to=c['event_id'],deliverables=['report'])
+        history=self.history['example','superseded']['events']
+        history.remove(old)
+        deliver=self.add('submit',target,ROLE,label=OLD,reply_to=c['event_id'],deliverables=['report'])
+        self.add('revise',target,PARENT,reply_to=deliver['event_id'])
+        final=self.add('submit',target,ROLE,label=OLD,reply_to=c['event_id'],deliverables=['report','appendix'])
+        receipt=self.add('accept',target,PARENT,reply_to=final['event_id'])
+        raw=json.dumps(old).encode()
+        refs=[REPLACED,old['event_id'],hashlib.sha256(raw).hexdigest(),deliver['event_id'],
+              final['event_id'],receipt['event_id']]
+        note=self.add('note',target,OLD,reply_to=receipt['event_id'],references=refs)
+        self.assertTrue(confirmed_replacement(old,raw,history,OLD,board.reduce_workflow))
+        self.assertFalse(confirmed_replacement(old,raw+b' ',history,OLD,board.reduce_workflow))
+        self.assertFalse(confirmed_replacement(old,raw,history[:-1],OLD,board.reduce_workflow))
+        note['actor'].update(addr(PARENT))
+        self.assertFalse(confirmed_replacement(old,raw,history,OLD,board.reduce_workflow))
 
 if __name__=='__main__':unittest.main()

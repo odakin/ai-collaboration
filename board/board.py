@@ -3580,10 +3580,8 @@ def thread_id_arg(thread, project):
 
 def outbox_dir(root):
     """Where an attempted post is kept for `retry`: never inside a tracked tree."""
-    root=Path(root)
-    if not bc.subdir(root) and (root/'.local').is_dir(): return root/'.local/outbox'  # a whole-repo board with its ignored .local/
-    common=Path(run(root,'rev-parse','--path-format=absolute','--git-common-dir').stdout.decode().strip())
-    return common/'board-outbox'/(bc.subdir(root).replace('/','_') or 'root')
+    from board_local_outbox import directory
+    return directory(root)
 
 
 def cmd_boards(a):
@@ -3710,6 +3708,9 @@ def wrap_ready_error(workflow, other_workflows, role, native_id, resolve_prefix,
             continue
         # A never-claimed duplicate has no worker or reviewer handoff of its own.
         correction = released.get(scope(w), {})
+        if (not w.get('errors') and correction.get('retired_native') == native_id
+                and correction.get('retired_role') == role):
+            continue  # The scoped successor tracks the role; direct native work is excluded from this proof.
         if (not w.get('errors') and w.get('status') == 'requested' and not w.get('claim')
                 and correction.get('corrected_unclaimed')):
             continue
@@ -3796,6 +3797,11 @@ def inbox_show(a, root, *, board_name=None, collect=None):
                 if (pk, tid) in invalid_keys:
                     raise ValueError('締めの対象の依頼の履歴を確認できません。')
                 native_id = os.environ.get('CODEX_THREAD_ID', '')
+                if cfg['audience'] == 'owner' and re.fullmatch(CODEX_NATIVE_ID, native_id):
+                    from board_local_outbox import pending_for_window
+                    pending = pending_for_window(board_root, events, native_id, reduce_workflow)
+                    if pending:
+                        raise ValueError('この窓に関係する掲示板投稿が、この機械の送信箱に未配送で残っています: ' + ', '.join(pending))
                 released = verified_handoffs(all_threads, now, native_id, audience=cfg['audience'],
                                              damaged=any(issue.unscoped for issue in events.invalid), invalid_keys=invalid_keys)
                 why = wrap_ready_error(assignment, others, me, native_id, resolve_prefix, released=released)

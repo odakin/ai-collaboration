@@ -166,4 +166,7 @@ def verified_handoffs(threads, now, native, *, audience, damaged, invalid_keys=(
             claim = reduce_workflow(events[:cut], now)['claim']
             if claim:
                 released[key] = {'receipt': proof['receipt'], 'old_claim': claim}
+    if not corrections_for and hasattr(evidence,'retired_role_scopes'):
+        for key, retirement in evidence.retired_role_scopes(states,native).items():
+            released.setdefault(key, retirement)
     return released
