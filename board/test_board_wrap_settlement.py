@@ -90,6 +90,92 @@ class Cases(unittest.TestCase):
         self.ta['references']=['another-handoff']
         self.assertIsNotNone(self.check(self.original,OLD))
 
+    def replacement_history(self, *, open_question=False):
+        self.history = {}
+        old = self.request('old-implementation', PARENT, ROLE)
+        self.add('handover',old,PARENT,handover_role='reviewer',target=addr(DESK),reply_to=old['event_id'])
+        claimant = self.claim(old,ROLE,OLD)
+        draft = self.add('submit',old,ROLE,reply_to=claimant['event_id'],deliverables=['draft'])
+        self.add('revise',old,DESK,reply_to=draft['event_id'])
+        new = self.request('replacement',PARENT,NEW,[old['event_id']])
+        self.add('handover',new,PARENT,handover_role='reviewer',target=addr(DESK),reply_to=new['event_id'])
+        pickup = self.claim(new,NEW,NEW)
+        if open_question:
+            self.add('blocker',old,ROLE,reply_to=claimant['event_id'])
+        release = self.add('release',old,ROLE,reply_to=claimant['event_id'],references=[new['event_id']])
+        offer = self.add('submit',new,NEW,reply_to=pickup['event_id'],deliverables=['delivered'])
+        receipt = self.add('accept',new,DESK,reply_to=offer['event_id'])
+        end = self.add('abandoned',old,DESK,references=[new['event_id'],receipt['event_id']])
+        return old, new, release, receipt, end
+
+    def test_released_worker_can_wrap_after_named_replacement_is_accepted(self):
+        old,new,release,receipt,end = self.replacement_history()
+        self.assertIsNone(self.check(old,ROLE))
+        # Older terminals cite full IDs in their summary. All formal links must still match.
+        end['summary'] = 'Replacement ('+new['event_id']+'), accepted ('+receipt['event_id']+').'
+        end['references'] = []
+        self.assertIsNone(self.check(old,ROLE))
+        self.assertIsNotNone(self.check(old,ROLE,NEW))
+        self.assertIsNotNone(self.check(old,'role-example-unrelated'))
+        self.assertIsNotNone(self.check(old,ROLE,audience='collaborators'))
+        self.assertIsNotNone(self.check(old,ROLE,damaged=True))
+        self.request('another-real-job',PARENT,OLD)
+        self.assertIsNotNone(self.check(old,ROLE))
+
+    def test_replacement_requires_reciprocal_release_and_latest_independent_receipt(self):
+        for missing in ('back-reference','release reference','ambiguous release','receipt ID','old receipt',
+                        'unaccepted','wrong host','short identity','other reviewer','damaged source'):
+            with self.subTest(missing=missing):
+                old,new,release,receipt,end = self.replacement_history()
+                successor = self.history['example',new['thread_id']]['events']
+                if missing == 'back-reference':
+                    new['references'] = []
+                elif missing == 'release reference':
+                    release['references'] = []
+                elif missing == 'ambiguous release':
+                    release['references'].append('other')
+                elif missing == 'receipt ID':
+                    end['references'] = [new['event_id']]
+                elif missing == 'old receipt':
+                    end['references'] = [new['event_id'], 'earlier-receipt']
+                elif missing == 'unaccepted':
+                    successor.remove(receipt)
+                elif missing == 'wrong host':
+                    for e in successor:
+                        if e['kind'] in ('claim','submit'):
+                            e['actor']['instance']='codex@elsewhere'
+                elif missing == 'short identity':
+                    old_claim = next(e for e in self.history['example',old['thread_id']]['events'] if e['kind']=='claim')
+                    old_claim['actor']['task']=OLD[:8]
+                elif missing == 'other reviewer':
+                    handoff=next(e for e in successor if e['kind']=='handover')
+                    handoff['target']=addr(PARENT)
+                    receipt['actor'].update(addr(PARENT))
+                else:
+                    release['request_id']='wrong'
+                    proof=settlement.verified_handoffs(self.history,NOW,OLD,audience='owner',damaged=False,
+                                                       invalid_keys={('example',old['thread_id'])})
+                    self.assertFalse(proof)
+                    continue
+                self.assertIsNotNone(self.check(old,ROLE))
+
+    def test_withdrawal_cannot_silently_clear_open_question_at_release(self):
+        old, *_ = self.replacement_history(open_question=True)
+        self.assertIsNotNone(self.check(old,ROLE))
+
+    def test_explicit_conflicting_native_does_not_inherit_a_roles_claim(self):
+        for kind, label in [('release', NEW), ('release', NEW[:8]), ('release', 'worker '+NEW),
+                            ('claim', OLD+' '+NEW), ('submit', NEW)]:
+            with self.subTest(kind=kind, label=label):
+                old, *_ = self.replacement_history()
+                records = self.history['example',old['thread_id']]['events']
+                next(e for e in records if e['kind']==kind)['actor']['task']=label
+                self.assertIsNotNone(self.check(old,ROLE))
+        old, new, *_ = self.replacement_history()
+        successor = self.history['example',new['thread_id']]['events']
+        next(e for e in successor if e['kind']=='submit')['actor']['task']=OLD
+        self.assertIsNotNone(self.check(old,ROLE))
+
     def test_missing_or_renewed_obligations_still_block(self):
         with patch.object(settlement,'companion',side_effect=ImportError):
             self.assertIsNotNone(self.check(self.delegated,ROLE))
