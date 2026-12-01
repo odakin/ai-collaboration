@@ -106,7 +106,7 @@ python3 scripts/check-edit-intent.py --selftest
 
 検査項目 (1 つでも落ちたら FAILED、 exit 1):
 
-1. frontmatter の必須 key (`repo` / `file` / `base` / `head` / `ledgers`) と、 base / head が git に実在すること。
+1. frontmatter の必須 key (`repo` / `file` / `base` / `head` / `ledgers`) と、 base / head が git に実在すること。 base / head は commit hash で書く (`--scaffold` にも hash を渡す) = `HEAD~1` / `HEAD` のような相対の名は、 記録を原稿と別の commit にした時点で指す先が動き、 差分 0 hunk で落ちる (実測)。
 2. **hunk 被覆** — 対応表の hunk が 1..N を重複なく被覆する。 N は同じ diff コマンドで再計算する。
 3. **位置** — 列があれば実 diff の `@@` と一致する。
 4. **種類** の語彙 (実装 / 裁量 / 削除 のみ)。

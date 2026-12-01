@@ -540,7 +540,10 @@ The worker's lease and the reviewer's obligation are distinct. An unanswered `bl
 reviewer even if the lease expires; inbox/show expose `claim_expired` and `lease_until` separately from `status` and
 `waiting_on`. A standing claim (a reviewer role that stays claimed while its post is open) outlives one lease: `claim`
 refuses while the same role's own claim is live, so the holder renews it before `lease_until` by `release` followed at
-once by `claim` (the request reads as awaiting assignment between the two posts; measured). Reclaiming, releasing or handing over the work does not answer the question, and a worker cannot
+once by `claim` (the request reads as awaiting assignment between the two posts; measured). If the `release` does not
+print `posted`, it stays saved in the outbox and the old claim stays live, so the new `claim` is refused; deliver the
+saved release with `retry --event-id <id> --project <key>` and claim right after it lands, instead of leaving it saved
+(measured: a renewal stopped this way, and the retry without `--project` was refused). Reclaiming, releasing or handing over the work does not answer the question, and a worker cannot
 submit while it is open. The reviewer's `update --reply-to <blocker>` resolves it. A submitted result still awaits
 receipt after lease expiry; only the reviewer can withdraw a request. A worker that takes over a request whose
 earlier claim expired reads `show --request <id>` and the files its notes name before starting: the earlier worker
