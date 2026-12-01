@@ -2797,6 +2797,50 @@ class CodexLaunchCLI(Transport):
         self.assertIn(str(git_dir),str(error.exception))
         self.assertIn(str(common_dir),str(error.exception))
 
+    def test_git_preflight_leaves_checkout_ready_for_delivery(self):
+        original_head = board.run(self.root, 'rev-parse', 'HEAD').stdout.strip()
+        worktree, git_dir, common_dir = board.git_worktree(self.root)
+        result = subprocess.run(
+            [_sys.executable, str(board.ENGINE / 'board.py'), 'git-preflight', '--source', str(self.root)],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Writable in this turn:', result.stdout)
+        self.assertEqual(board.run(self.root, 'status', '--porcelain').stdout, b'')
+        self.assertEqual(board.run(self.root, 'rev-parse', 'HEAD').stdout.strip(), original_head)
+        for path in (worktree, git_dir, common_dir):
+            self.assertFalse(list(path.glob('.board-git-preflight-*')), str(path))
+
+        (self.root / 'result.txt').write_text('Verified fixture result\n', encoding='utf-8')
+        board.run(self.root, 'add', 'result.txt')
+        board.run(self.root, 'commit', '-q', '-m', 'Deliver fixture result')
+        board.run(self.root, 'push', 'origin', 'main')
+        delivered_head = board.run(self.root, 'rev-parse', 'HEAD').stdout.strip()
+        remote_head = board.run(self.root, 'ls-remote', '--exit-code', 'origin', 'refs/heads/main').stdout.split()[0]
+        self.assertNotEqual(delivered_head, original_head)
+        self.assertEqual(remote_head, delivered_head)
+
+    @unittest.skipUnless(_os.name == 'posix', 'requires POSIX file modes')
+    def test_git_preflight_reports_both_os_denied_git_dirs(self):
+        import stat
+
+        worktree = self.base / 'read-only-git-worker'
+        board.run(self.root, 'worktree', 'add', '-q', '--detach', '--no-checkout', str(worktree))
+        _, git_dir, common_dir = board.git_worktree(worktree)
+        original_modes = {path: stat.S_IMODE(path.stat().st_mode) for path in (git_dir, common_dir)}
+        try:
+            for path, mode in original_modes.items():
+                path.chmod(mode & ~0o222)
+            if any(_os.access(path, _os.W_OK) for path in original_modes):
+                self.skipTest('the filesystem still allows Git directory writes')
+            with self.assertRaisesRegex(ValueError, 'Git delivery worker: cannot write') as error:
+                board.git_preflight(worktree)
+            self.assertIn(str(git_dir), str(error.exception))
+            self.assertIn(str(common_dir), str(error.exception))
+        finally:
+            for path, mode in original_modes.items():
+                path.chmod(mode)
+
     def test_remote_host_runs_launch_check_before_invoking_launcher(self):
         import os, sys
         src=self.base/'fixture-project'
