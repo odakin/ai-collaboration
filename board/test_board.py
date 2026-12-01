@@ -1424,6 +1424,22 @@ class Transport(unittest.TestCase):
             board.run(root, 'add', str(p)); board.run(root, 'commit', '-q', '-m', 'Add event')
             board.run(root, 'push', 'origin', 'HEAD:main')
 
+    def test_historical_malformed_reviewer_does_not_revoke_assignees_claim(self):
+        req, _, _ = chain()
+        board.post(self.root,req)
+        legacy = event('handover',1,agent='claude',reply=req)
+        legacy.update(request_id=req['event_id'], handover_role='reviewer',
+                      target={'agent':'codex','session_id':'codex:00000001-1111-4222-8333-000000000001'})
+        self.import_record(legacy)
+        pickup = event('claim',2)
+        pickup['request_id'] = req['event_id']
+        self.assertEqual(board.post(self.root,pickup),pickup['event_id'])
+        with board.snapshot(self.root) as checkout:
+            state = reduce_workflow(board.read(checkout),NOW+dt.timedelta(seconds=3))
+            self.assertFalse(state['errors'])
+            self.assertEqual(state['status'],'working')
+            self.assertEqual(state['reviewer'],legacy['target'])
+
     def test_unrelated_corruption_does_not_block_full_receipt_cycle(self):
         bad = event('request', 50, thread='damaged-thread')
         self.import_record(bad, corrupt_json=True)
@@ -1499,7 +1515,10 @@ class CollaboratorBoards(unittest.TestCase):
                 '--acceptance', 'Return the sum', '--no-launch')
         before = board.run(self.owner, 'ls-remote', 'origin', 'refs/heads/main').stdout
         for explicit, default, error in [('worker', '', 'must differ'), (None, 'worker', 'must differ'),
-                                         ('invalid id', '', 'reviewer')]:
+                                         ('invalid id', '', 'reviewer'),
+                                         ('codex:00000001-1111-4222-8333-000000000001', '', 'bare full native'),
+                                         ('CoDeX:00000001-1111-4222-8333-000000000001', '', 'bare full native'),
+                                         (None, 'claude:00000002-1111-4222-8333-000000000002', 'bare full native')]:
             flags = ('--reviewer', explicit) if explicit else ()
             for mode in [('--preview',), ()]:
                 with self.subTest(flags=flags, default=default, mode=mode), patch.dict(os.environ, {board.DEFAULT_REVIEWER_ENV: default}):

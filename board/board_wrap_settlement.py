@@ -97,7 +97,7 @@ def accepted_successor(events, state, native, by_request, now, pattern):
     return {'old_claim': old, 'receipt': receipt['event_id']}
 
 
-def verified_handoffs(threads, now, native, *, audience, damaged, invalid_keys=()):
+def verified_handoffs(threads, now, native, *, audience, damaged, invalid_keys=(), corrections_for=None):
     if audience != 'owner' or damaged:
         return {}
     try:
@@ -135,8 +135,17 @@ def verified_handoffs(threads, now, native, *, audience, damaged, invalid_keys=(
 
     released = {}
     by_request = {(project, rid): state for (project, _, rid), (_, state) in states.items()}
+    by_project_id = {(project, rid): entry for (project, _, rid), entry in states.items()}
     for key, (events, state) in states.items():
         records = cases.get(key[0], ())
+        if state['status'] == 'requested' and hasattr(evidence, 'corrected_unclaimed_request'):
+            duplicate = evidence.corrected_unclaimed_request(
+                events, state, native, lambda rid: by_project_id.get((key[0], rid)), corrections_for or 'codex')
+            if duplicate:
+                released[key] = dict(duplicate, old_claim=None, corrected_unclaimed=True)
+                continue
+        if corrections_for:
+            continue
         if state['status'] == 'abandoned':
             proof = accepted_successor(events, state, native, by_request, now, evidence.NATIVE)
             if proof:

@@ -624,6 +624,8 @@ def _validate_post(dest, event, cfg, ack_receipt=None):
         if {k:v for k,v in existing.items() if not k.startswith('_')} != event:
             raise ValueError('event_id already exists with different content')
         return events,same,existing
+    for field in ('assignee','target','initial_reviewer'):
+        validate_native_address((event.get(field) or {}).get('session_id'))
     receipts.validate_post(cfg, events, same, event, view.now_utc())
     if event['kind'] == 'accept':
         decisions.require_answers(events, same, event)
@@ -3538,12 +3540,23 @@ def run_request_desk(a, cfg, argv=None):
     return got
 
 
+def prefixed_native_address(value):
+    return isinstance(value,str) and bool(re.fullmatch(r'(?:codex|claude|other|human):'+CODEX_NATIVE_ID,
+                                                       value, flags=re.IGNORECASE | re.ASCII))
+
+
+def validate_native_address(value):
+    if prefixed_native_address(value):
+        raise ValueError('session ID must be the bare full native ID; specify the product separately')
+
+
 def reviewer_for(a, cfg):
     """The reviewer session id of a request: --reviewer, else the environment default (owner boards, ordinary
     posts; `<project>` expands to the project key), else None (the requester stays the reviewer)."""
     r=(getattr(a,'reviewer',None) or '').strip()
     if not r and a.policy=='ordinary' and cfg.get('audience')=='owner':
         r=(os.environ.get(DEFAULT_REVIEWER_ENV) or '').strip().replace('<project>',a.project or '')
+    validate_native_address(r)
     if cfg.get('review_routes') and a.policy == 'ordinary':
         if not r and a.agent in routes.PRODUCTS:
             r = cfg['review_routes']['owner'][a.agent].replace('<project>', a.project or '')
@@ -3695,6 +3708,11 @@ def wrap_ready_error(workflow, other_workflows, role, native_id, resolve_prefix,
         open_work = w.get('errors') or w.get('status') not in {'accepted','abandoned'}
         if not open_work:
             continue
+        # A never-claimed duplicate has no worker or reviewer handoff of its own.
+        correction = released.get(scope(w), {})
+        if (not w.get('errors') and w.get('status') == 'requested' and not w.get('claim')
+                and correction.get('corrected_unclaimed')):
+            continue
         if (not w.get('errors') and scope(w) in released and
                 not any(same_session(addr, current) for addr in (role, native)
                         for current in (w.get('waiting_on'), w.get('reviewer')))):
@@ -3722,6 +3740,16 @@ def inbox_show(a, root, *, board_name=None, collect=None):
         cfg=bc.load(root)
         threads={k:v for k,v in all_threads.items() if routes.sees(routes.catalog(cfg, k[0]), (v.get('workflow') or {}).get('waiting_on'), me) or (v.get('workflow') or {}).get('errors')
                  or (a.include_closed and v['closed'] and v.get('workflow') and view.participated(v,me))}
+        if (a.command=='inbox' and not a.include_closed and cfg['audience']=='owner'
+                and re.fullmatch(CODEX_NATIVE_ID,a.session) and any(
+                    prefixed_native_address(((t.get('workflow') or {}).get('reviewer') or {}).get('session_id'))
+                    for t in threads.values())):
+            from board_wrap_settlement import verified_handoffs
+            proofs = verified_handoffs(all_threads,now,a.session,audience=cfg['audience'],
+                                       damaged=any(issue.unscoped for issue in events.invalid),
+                                       invalid_keys={k for issue in events.invalid for k in issue.keys},corrections_for=a.agent)
+            threads = {k:t for k,t in threads.items() if not proofs.get(
+                (k[0],k[1],(t.get('workflow') or {}).get('request_id')),{}).get('corrected_unclaimed')}
         for p, why in view.history_warnings(events):
             print(f'ℹ️ history {p.name}: {why}', file=sys.stderr if a.json else sys.stdout)
         def delivery(thread):
@@ -4332,6 +4360,7 @@ def main():
             print(f"ℹ️ {ev['project']['key']} には共同研究者も読む掲示板がある ({str(b['root']).replace(str(Path.home()),'~')})。"
                   f" 共同研究者に見せる話なら --board {b['name']} で投稿する (この投稿は owner だけが読む)",file=sys.stderr)
     if a.command in {'request','handover'}:
+        validate_native_address(a.to_session)
         # The addressed session's model can only be matched to the work before sending (switching later costs
         # the context and cache); a title tag is a recommendation, so read the transcript instead.
         note=target_model_note(a.to_session,a.expect_model,a.to,a.effort)

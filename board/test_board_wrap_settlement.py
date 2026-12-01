@@ -90,6 +90,78 @@ class Cases(unittest.TestCase):
         self.ta['references']=['another-handoff']
         self.assertIsNotNone(self.check(self.original,OLD))
 
+    def corrected_pair(self):
+        self.history={}
+        anchor=self.request('received',PARENT,OLD)
+        c=self.claim(anchor,OLD,OLD)
+        s=self.add('submit',anchor,OLD,reply_to=c['event_id'],deliverables=['finished'])
+        self.add('accept',anchor,PARENT,reply_to=s['event_id'])
+        old=self.request('wrong',PARENT,OLD)
+        self.add('handover',old,PARENT,handover_role='reviewer',target=addr('codex:'+DESK),reply_to=old['event_id'])
+        new=self.request('corrected',PARENT,OLD,[old['event_id']])
+        self.add('handover',new,PARENT,handover_role='reviewer',target=addr(DESK),reply_to=new['event_id'])
+        self.add('note',old,PARENT,references=[new['event_id']])
+        c=self.claim(new,OLD,OLD)
+        s=self.add('submit',new,OLD,reply_to=c['event_id'],deliverables=['result'])
+        result=self.add('accept',new,DESK,reply_to=s['event_id'])
+        note=self.add('note',old,PARENT,reply_to=old['event_id'],
+                      references=['review-address-correction/v1',new['event_id'],result['event_id']])
+        return anchor,old,new,note,result
+
+    def test_corrected_unclaimed_ticket_keeps_history_and_actual_review_rights(self):
+        anchor,old,new,_,_=self.corrected_pair()
+        self.assertIsNone(self.check(anchor,OLD))
+        self.assertIsNotNone(self.check(old,OLD))  # an unclaimed duplicate is never a worker's original accepted assignment
+        self.assertIsNotNone(self.check(anchor,OLD,damaged=True))
+        self.assertIsNotNone(self.check(anchor,OLD,audience='collaborators'))
+        self.request('unrelated-duty',PARENT,OLD)
+        self.assertIsNotNone(self.check(anchor,OLD))
+
+    def test_corrected_ticket_needs_same_scope_reciprocal_links_and_verified_receipt(self):
+        for fault in ('claimed','extra legacy note','different work','other product','missing request link',
+                      'missing correction link','other machine','wrong label','no acceptance','extra assignment',
+                      'reference only','wrong receipt','unconfirmed scope','unbound issuer confirmation'):
+            with self.subTest(fault=fault):
+                anchor,old,new,note,receipt=self.corrected_pair()
+                if fault=='claimed':
+                    self.claim(old,OLD,OLD)
+                elif fault=='extra legacy note':
+                    self.add('note',old,PARENT,summary='reconsidered')
+                elif fault=='different work':
+                    new['acceptance']='additional work'
+                elif fault=='other product':
+                    self.history['example','wrong']['events'][1]['target']=addr('claude:'+DESK)
+                elif fault=='missing request link':
+                    new['references']=[]
+                elif fault=='missing correction link':
+                    note['references']=[]
+                elif fault=='other machine':
+                    receipt['actor']['instance']='codex@elsewhere'
+                elif fault=='wrong label':
+                    receipt['actor']['task']=OLD
+                elif fault=='no acceptance':
+                    self.history['example','corrected']['events'].remove(receipt)
+                elif fault=='reference only':
+                    self.history['example','wrong']['events'].remove(note)
+                    self.history['example','wrong']['events'][-1]['summary']='Keep both runs as independent repetitions.'
+                elif fault=='wrong receipt':
+                    note['references'][-1]='some-other-receipt'
+                elif fault=='unconfirmed scope':
+                    new['touches']=['extra/file']
+                elif fault=='unbound issuer confirmation':
+                    note.pop('reply_to')
+                else:
+                    self.request('additional',PARENT,OLD)
+                self.assertIsNotNone(self.check(anchor,OLD))
+
+    def test_reject_product_prefix_on_new_addresses_without_loosening_identity(self):
+        for product in ('codex','claude','CoDeX','CLAUDE'):
+            with self.assertRaisesRegex(ValueError,'bare full native'):
+                board.validate_native_address(product+':'+DESK)
+        board.validate_native_address(DESK)
+        board.validate_native_address('role-example-reviewer')
+        self.assertFalse(board.same_session(addr('codex:'+DESK),addr(DESK)))
+
     def replacement_history(self, *, open_question=False):
         self.history = {}
         old = self.request('old-implementation', PARENT, ROLE)
