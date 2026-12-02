@@ -7,8 +7,7 @@ import os
 import re
 import socket
 import stat
-
-from board_workflow import reduce_workflow, same_session
+from board_workflow import reduce_workflow, same_session, timestamp
 
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 PRODUCTS = ("claude", "codex")
@@ -263,6 +262,125 @@ def standing_window(events, roles, product, instance, now, legacy=False, pins=No
     if len(seats) != 1:
         raise ValueError("expected one active standing review assignment on this host")
     return seats[0]
+
+
+def chronological(events):
+    """Board events in the order every reader of a board thread uses (creation time, then event id).
+
+    The reductions below read a history in this order whatever order the caller passed it in.
+    """
+    return sorted(events, key=lambda e: (timestamp(e["created_at"]), e.get("event_id") or ""))
+
+
+def retired_alias(events, request, target, now, *, closed=None):
+    """Is this a new review directed to the alias of a retired standing window on this host?
+
+    Existing assignments keep their history. A role string or an acceptance alone does
+    not establish which native window held the earlier standing assignment.
+
+    closed(product, native) says whether that retired window is closed for good on this
+    host (True), still open (False) or unknown (None). Only True ends the alias: a closed
+    window has no closure left that a new duty on its role could hold up.
+    """
+    role = target.get("session_id", "")
+    sender = request["actor"]
+    product = target.get("agent")
+    if ("decision" in request or "receipt_profile" in request
+            or not role.startswith(("role-", "resident-")) or not product or not sender.get("instance", "").startswith(sender["agent"] + "@")
+            or not UUID.fullmatch(sender.get("session_id", ""))
+            or "review-separate: yes" not in (request.get("details") or "").splitlines()):
+        return False
+    host = sender["instance"].partition("@")[2]
+    project = request["project"]["key"]
+    seats = {}
+    for e in events:
+        if e.get("project", {}).get("key") != project or "-reviewer-standing-" not in e.get("thread_id", ""):
+            continue
+        seats.setdefault(e.get("request_id"), []).append(e)
+    for history in seats.values():
+        state = reduce_workflow(chronological(history), now)
+        seat, claim, offer, receipt = (state.get(k) or {} for k in ("request","claim","submission","review"))
+        old = (seat.get("assignee") or {}).get("agent")
+        if (state["errors"] or state["status"] != "accepted" or not old
+                or seat.get("source_policy") != "ordinary"
+                or seat["assignee"] != {"agent": old, "session_id": role}
+                or state["assigned_to"] != seat["assignee"] or seat["actor"].get("agent") != old
+                or seat["actor"].get("instance") != old + "@" + host or not UUID.fullmatch(seat["actor"]["session_id"])):
+            continue
+        holder = claim.get("actor") or {}
+        if (native(holder) and native(offer.get("actor") or {}) == native(holder)
+                and all(e.get("actor", {}).get("session_id") == role and e["actor"].get("agent") == old
+                        and e["actor"].get("instance") == old + "@" + host for e in (claim,offer))
+                and offer.get("reply_to") == claim.get("event_id")
+                and receipt.get("reply_to") == offer.get("event_id")
+                and not same_session(receipt["actor"], holder)
+                and (receipt["actor"].get("agent") != old or native(receipt["actor"]))
+                and native(receipt["actor"]) != native(holder)
+                and timestamp(receipt["created_at"]) <= timestamp(request["created_at"])
+                and not (closed and closed(old, native(holder)) is True)):
+            return True
+    return False
+
+
+def new_review_receiver(cfg, events, request, target, now, *, explicit, closed=None):
+    if (cfg["audience"] != "owner" or request.get("source_policy") != "ordinary"
+            or not retired_alias(events, request, target, now, closed=closed)):
+        return target, []
+    # Never promise a permanent role when only the identity of its current holder is known.
+    message = ("retired shared reviewer: its retired window is not yet closed on this host; "
+               "choose a distinct authorized native reviewer with --reviewer and --reviewer-agent")
+    if explicit:
+        raise ValueError(message)
+    product = target["agent"]
+    instance = product + "@" + request["actor"]["instance"].partition("@")[2]
+    local = chronological(e for e in events if e["project"]["key"] == request["project"]["key"])
+    seats = list(standing_assignments(local, {target["session_id"]: ("desk", product)}, product, instance, now))
+    if len(seats) != 1:
+        raise ValueError(message)
+    seat, state, _, _ = seats[0]
+    if not same_session(seat["actor"], request["actor"]) or not state["claim"]:
+        raise ValueError(message)
+    claim = state["claim"]["event_id"]
+    history = [e for e in local if e.get("request_id") == seat["event_id"]]
+    receipts = [e for e in history if binding_tag(e) == BIND_RECEIPT and e.get("reply_to") == claim]
+    if len(receipts) != 1 or len(receipts[0]["references"]) != 3:
+        raise ValueError(message)
+    receiver = receipts[0]["references"][1]
+    try:
+        confirmation = binding_chain(state, history, receiver)
+    except ValueError as exc:
+        raise ValueError(message) from exc
+    assignee = request["assignee"]
+    if (not UUID.fullmatch(assignee["session_id"]) or receiver in {assignee["session_id"],request["actor"]["session_id"]}):
+        raise ValueError(message)
+    return {"agent":product, "session_id":receiver}, [STANDING_RECEIVER, target["session_id"], claim, confirmation]
+
+
+STANDING_RECEIVER = "standing-review-receiver/v1"
+
+
+def validate_receiver_handover(cfg, events, same, event, now, *, closed=None):
+    if (cfg["audience"] != "owner" or event.get("source_policy") != "ordinary"
+            or event["kind"] != "handover" or event.get("handover_role") != "reviewer"):
+        return
+    target = event["target"]
+    refs = event.get("references") or []
+    pinned = refs[:1] == [STANDING_RECEIVER]
+    if not pinned and not target["session_id"].startswith(("role-", "resident-")):
+        return
+    request = next((e for e in same if e["kind"] == "request" and e["event_id"] == event["request_id"]), None)
+    if request is None:
+        raise ValueError("missing request for reviewer handover")
+    if not pinned:
+        if retired_alias(events, request, target, now, closed=closed):
+            raise ValueError("retired shared reviewer: hand over to the authorized product and full native ID")
+        return
+    if len(refs) != 4 or not UUID.fullmatch(target["session_id"]):
+        raise ValueError("invalid standing reviewer reference")
+    expected, binding = new_review_receiver(cfg, events, request,
+                      {"agent":target["agent"], "session_id":refs[1]}, now, explicit=False, closed=closed)
+    if target != expected or refs != binding:
+        raise ValueError("standing reviewer changed; resolve the receiver on this request before launching")
 
 
 def pickup_references(state, last_id):

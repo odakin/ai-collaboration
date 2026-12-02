@@ -216,6 +216,22 @@ class Cases(unittest.TestCase):
         self.assertIsNotNone(self.check(anchor,role,damaged=True))
         self.assertIsNotNone(self.check(anchor,role,audience='collaborators'))
 
+    def test_disposition_reads_other_topics_and_earlier_objections_before_retiring(self):
+        anchor,role,rows=self.disposition_fixture()
+        op=self.history['example','handoff']['events'][0]
+        record=rows['record']
+        report=self.add('note',op,NEW,reply_to=record['event_id'])
+        third=self.add('note',op,DESK,reply_to=report['event_id'])
+        self.add('note',op,NEW,reply_to=report['event_id'],references=[
+            'standing-role-retirement/v1/readback',OLD,record['event_id'],report['event_id']])
+        self.assertIsNotNone(self.check(anchor,role))
+        self.history['example','handoff']['events'].remove(third)
+        self.assertIsNone(self.check(anchor,role))
+        # A note-only topic has no reduced workflow, but it can carry a signed withdrawal on this board.
+        self.make('note','standalone-note',NEW,references=[
+            'standing-role-retirement/v1/withdraw',OLD,record['event_id']])
+        self.assertIsNotNone(self.check(anchor,role))
+
     def test_case_dispositions_keep_uncertain_or_reassigned_work(self):
         for failure in ('different coordinator','unverified generation','unrelated witness','wrong host',
                         'no previous custody','expired lease','different reviewer','new work','new note',

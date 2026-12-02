@@ -1,0 +1,45 @@
+{
+  "_comment": "退役した検収所の共有の役を新しい独立の検収が使う境い目の直し (retired_alias が席の履歴を時刻順に読む・閉じた (archive した) 退役の窓の役を返す) が、 直した箇所を 1 つずつ外した版で試験に落ちるか (unittest の -v の行で読む)",
+  "target": "board_review_routes.py",
+  "run": "python3 -B -m unittest -v test_board_retired_reviewer",
+  "fail_marker": "FAIL: ",
+  "pass_marker": "test_",
+  "mutants": [
+    {
+      "name": "席の履歴を時刻順に並べずに読む (渡された順のまま)",
+      "pairs": [
+        [
+          "state = reduce_workflow(chronological(history), now)",
+          "state = reduce_workflow(history, now)"
+        ],
+        [
+          "local = chronological(e for e in events if e[\"project\"][\"key\"] == request[\"project\"][\"key\"])",
+          "local = [e for e in events if e[\"project\"][\"key\"] == request[\"project\"][\"key\"]]"
+        ]
+      ],
+      "expect_fail": [
+        "test_event_order_does_not_change_the_answer"
+      ],
+      "expect_pass": [
+        "test_closed_retired_window_returns_its_role_to_ordinary_use",
+        "test_unique_current_desk_becomes_product_and_native_on_this_ticket_only"
+      ]
+    },
+    {
+      "name": "退役した窓が閉じた (archive した) かを見ない",
+      "pairs": [
+        [
+          "                and timestamp(receipt[\"created_at\"]) <= timestamp(request[\"created_at\"])\n                and not (closed and closed(old, native(holder)) is True)):",
+          "                and timestamp(receipt[\"created_at\"]) <= timestamp(request[\"created_at\"])):"
+        ]
+      ],
+      "expect_fail": [
+        "test_closed_retired_window_returns_its_role_to_ordinary_use"
+      ],
+      "expect_pass": [
+        "test_event_order_does_not_change_the_answer",
+        "test_separate_review_never_lands_with_its_own_requester"
+      ]
+    }
+  ]
+}

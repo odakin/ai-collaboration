@@ -467,6 +467,31 @@ agent: a session on one reads such a request with the agent it was addressed to,
 role by the other vendor as a protocol error until it updates (a collaborator's engine updates at session start
 when the project wires it: [#boards-and-audiences](#boards-and-audiences)).
 
+<a id="review-after-retirement"></a>**New independent reviews after a standing desk retires.**
+On an owner board, ordinary separate-review requests can outlive the native window that once held a shared role.
+When a previous window has completed a standing assignment under the same review role on the same host and project,
+and that window is not yet closed, the issuer resolves a new request's default reviewer to the current product's
+verified native window. The engine reads "closed" from the posting machine's own record of the old window: a Codex
+thread the local thread store marks archived. A window it cannot read (another product, no record, an unreadable
+store) counts as not closed, so the shared role stays refused for it. Once the old window is closed, its closure
+can no longer be held up by a new duty on the role, and the role receives new requests as before (measured: with no
+such limit, every default chore review on one host was refused after its retired window had been archived).
+Automatic selection requires one active desk and matching offer and receipt records from its conductor and
+native holder for that exact claim. Products without this binding use an explicitly authorized native receiver.
+The reviewer must differ from the requester and the worker: a request marked `review-separate: yes` whose
+submission would land with its requesting window is refused before anything is posted, whether that comes from no
+reviewer, from `--reviewer` naming the requester (alone or with `--reviewer-agent`) or from the requester's own full
+native ID ([#separate-reviewer](#separate-reviewer)). If its standing claim is ambiguous, expired or held
+by the worker, the issuer selects a distinct authorized recipient before publishing the request.
+Use `--reviewer-agent PRODUCT --reviewer FULL_ID` for an explicitly named receiver and `--to-session FULL_ID` for
+the worker. The current operations coordinator handles an unresolved destination.
+
+The ordinary workflow publishes the request followed by its reviewer handover before issuing the launch.
+A receiver selected from a standing claim is checked again against that claim on delivery and retry.
+If a handover fails after the request is published, inspect the original request and complete its reviewer handover.
+A fresh request would duplicate the work. The closure decision continues to honor native assignments, pending
+submissions and the posting host's outbox. An incidental mention of a retired window in prose confers no duty.
+
 | Command | Who | Result |
 |---|---|---|
 | `request` | requester | assignee + completion conditions; waits in their inbox |
@@ -785,7 +810,10 @@ receive. An ordinary `accept` of such a request from the window that made it (th
 with or without the review form. While the reviewer's window is down, the requesting window may accept with
 `--self-review '<why the reviewer cannot take it, and the reviewer window started again>'`; the reason is written as
 `review-self: yes (<reason>)`. `revise` is not refused. The mark is read from the request, not from the accepting
-window's environment, so it holds for a window that lost the wiring. Measured: a conductor accepted its own requests
+window's environment, so it holds for a window that lost the wiring. A marked request whose reviewer would be the
+requesting window itself (no reviewer, `--reviewer` with the requester's own session, or the requester's full native
+ID) is refused before it is posted, since nobody else could receive it (measured: `--reviewer` with the requester's
+own ID posted such a request). Measured: a conductor accepted its own requests
 while its reviewer was not raised, under a default that told the requester to receive; the warning on such an accept
 never fired (the session-name check above).
 

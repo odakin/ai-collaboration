@@ -626,6 +626,7 @@ def _validate_post(dest, event, cfg, ack_receipt=None):
         return events,same,existing
     for field in ('assignee','target','initial_reviewer'):
         validate_native_address((event.get(field) or {}).get('session_id'))
+    routes.validate_receiver_handover(cfg,events,same,event,view.now_utc(),closed=retired_window_closed)
     receipts.validate_post(cfg, events, same, event, view.now_utc())
     if event['kind'] == 'accept':
         decisions.require_answers(events, same, event)
@@ -1560,6 +1561,29 @@ def _native8(actor):
     if _NATIVE_FULL.fullmatch(sid): return sid[:8]
     head=str((actor or {}).get('task') or '').split(' ')[0]
     return head[:8] if re.fullmatch(r'[0-9a-f]{8}[0-9a-f-]*',head) else ''
+
+
+def requester_receives(reviewer, reviewer_agent, actor):
+    """Whether a request's submission would land with its requesting window: no reviewer (the requester stays the
+    reviewer, also what `--reviewer <own session>` resolves to), the requester's own address, or a full native id of
+    the requester's product whose first 8 characters are the requester's native prefix (a requester posting under a
+    role id with its native in --session-name). Read as in self_review, so the accept refusal and this agree."""
+    if not reviewer: return True
+    if same_session({'agent':reviewer_agent,'session_id':reviewer},actor): return True
+    n8=_native8(actor)
+    return bool(n8 and reviewer_agent==(actor or {}).get('agent') and _NATIVE_FULL.fullmatch(reviewer) and reviewer[:8]==n8)
+
+
+def retired_window_closed(product, native):
+    """routes.retired_alias's reader: True when this machine's own record says the native window is archived, False when
+    it says the window is still there, None when it cannot tell (not a full id, no record, unreadable, or a product with
+    no reader here). Only Codex threads are read (claude-config scripts/lib/codex_threads.py, the local state database);
+    anything but True keeps the old window's role retired, so an unreadable record never lets new work through to it."""
+    if product!='codex' or not _NATIVE_FULL.fullmatch(native or ''): return None
+    try: rows=[r for r in _codex_threads().thread_rows(ids=[native]) if r.get('id')==native]
+    except Exception: return None
+    if len(rows)!=1 or 'archived' not in rows[0]: return None
+    return bool(rows[0]['archived'])
 
 
 DELEGATION_CMD_ENV='AGENT_BOARD_DELEGATION_CMD'   # a JSON argv in place of board.json's delegation_roles command (tests)
@@ -3956,6 +3980,8 @@ def main():
     ap.add_argument('--subagent-ok',action='store_true',help='claim: the requester or the owner accepted a subagent (Agent tool) for a request launched for a desktop window')
     ap.add_argument('--reviewer',help='request: the session that receives the submission (default: the requester; env '
                     f'{DEFAULT_REVIEWER_ENV} with <project> on an owner board). A role id outlives this session; posted as a reviewer handover right after the request')
+    ap.add_argument('--reviewer-agent',choices=('claude','codex','other'),
+                    help='ordinary request: product of the independent full native ID supplied with --reviewer')
     ap.add_argument('--max-minutes',type=float,default=240,help='watch: give up after this long (exit 3)')
     ap.add_argument('--since',help='watch --request: treat events after this event id as new (resume after a restart)')
     ap.add_argument('--quiet-kind',action='append',default=[],choices=sorted(KINDS),
@@ -3976,6 +4002,10 @@ def main():
     ap.add_argument('--date-to',help='edit-approvals: last day (YYYY-MM-DD, UTC)')
     ap.add_argument('--wait',action='store_true',help='touching --path: return only when no earlier session holds the paths (background)')
     a=ap.parse_args()
+    if a.reviewer_agent and (a.command!='request' or a.policy!='ordinary' or a.routine_receipt or a.decision_for
+                             or not routes.UUID.fullmatch(a.reviewer or '') or a.reviewer in (a.to_session,a.session)
+                             or not routes.UUID.fullmatch(a.to_session or '')):
+        ap.error('--reviewer-agent requires an ordinary request with a distinct full native --reviewer and --to-session')
     if a.command=='git-preflight':
         if not a.source: ap.error('git-preflight needs --source <actual worktree root>')
         git_preflight(a.source.expanduser()); return
@@ -4232,6 +4262,8 @@ def main():
         inbox_show(a,a.root); return
     # ---- posting
     cfg=bc.load(a.root)
+    if a.reviewer_agent and cfg['audience'] != 'owner':
+        raise ValueError('--reviewer-agent is for an ordinary owner-board request')
     if is_codex_role_request(a) and cfg.get('codex_model_policy'):
         a._codex_model_policy=True
         codex_fields(a)  # reject a mismatched family before posting or raising a reviewer
@@ -4388,9 +4420,24 @@ def main():
     probs=errors(ev,schema)
     if a.command=='request':
         reviewer=(ev['initial_reviewer']['session_id'] if ev.get('initial_reviewer') else reviewer_for(a,cfg))
+        reviewer_agent=a.reviewer_agent or a.agent
+        reviewer_binding=[]
+        if a.reviewer_agent and (not reviewer or reviewer == ev['actor']['session_id']):
+            raise ValueError('a separate native reviewer is required')
+        if reviewer and not ev.get('initial_reviewer') and not a.routine_receipt and not a.decision_for:
+            target,reviewer_binding=routes.new_review_receiver(cfg,events,ev,{'agent':reviewer_agent,'session_id':reviewer},
+                                                               view.now_utc(),explicit=bool(a.reviewer),
+                                                               closed=retired_window_closed)
+            reviewer,reviewer_agent=target['session_id'],target['agent']
+        if (not ev.get('initial_reviewer') and not a.routine_receipt and not a.decision_for
+                and SEPARATE_REVIEWER_LINE in (ev.get('details') or '').splitlines()
+                and requester_receives(reviewer,reviewer_agent,ev['actor'])):
+            # The mark bars the requesting window from accepting, so that window as its reviewer leaves nobody who can
+            # receive (CONTRACT.md#separate-reviewer). Same words as the initial-reviewer refusal above.
+            raise ValueError('a separate reviewer is required for this request')
         if reviewer:
             # Both preview and delivery must reject a bad handover target before saving or posting the request.
-            probs+=errors({'agent':a.agent,'session_id':reviewer},schema['properties']['target'],'reviewer')
+            probs+=errors({'agent':reviewer_agent,'session_id':reviewer},schema['properties']['target'],'reviewer')
     # A reviewer that may not approve a protected file, said once where the request's stage is known (reviewer_handover_notice)
     hrole,hdetails=None,None
     if a.command=='request' and reviewer:
@@ -4398,6 +4445,7 @@ def main():
     elif a.command=='handover' and a.role=='reviewer':
         req=next((e for e in events if e['event_id']==a.request and e['kind']=='request'),None)
         hrole,hdetails=a.to_session,(req or {}).get('details') or ''
+        routes.validate_receiver_handover(cfg,events,[req] if req else [],ev,view.now_utc(),closed=retired_window_closed)
     if hrole and cfg.get('audience')=='owner':
         note=reviewer_handover_notice(hrole,cfg,a.root,hdetails)
         if note: print(note,file=sys.stderr)
@@ -4414,7 +4462,8 @@ def main():
         if probs: raise ValueError('; '.join(probs))
         print(json.dumps(ev,ensure_ascii=False,indent=2))
         if a.command=='request':
-            print(f'提出を受け取る検収役 = {reviewer or a.session}', file=sys.stderr)
+            shown=f'{reviewer_agent}/{reviewer}' if a.reviewer_agent or reviewer_binding else reviewer or a.session
+            print(f'提出を受け取る検収役 = {shown}', file=sys.stderr)
         if a.decision_for or a.routine_receipt:
             return
         _OUTBOX['dry']=True
@@ -4470,8 +4519,8 @@ def main():
             # the requesting window may close before the submission arrives (measured: most receipts after a
             # window closed needed a hand-written handover first).
             import copy
-            h=copy.copy(a); h.command='handover'; h.request=ev['event_id']; h.reply_to=ev['event_id']; h.to=a.agent; h.to_session=reviewer
-            h.role='reviewer'; h.event_id=None; h.touch=None; h.deliverable=[]; h.reference=[]; h.acceptance=None
+            h=copy.copy(a); h.command='handover'; h.request=ev['event_id']; h.reply_to=ev['event_id']; h.to=reviewer_agent; h.to_session=reviewer
+            h.role='reviewer'; h.event_id=None; h.touch=None; h.deliverable=[]; h.reference=reviewer_binding; h.acceptance=None
             h.summary=None if a.policy=='encrypted-metadata-only' else (
                 f'検収役 = {reviewer} (依頼元 {a.session[:8]} とは別の窓 = 検収係が受け取る。 依頼元の窓は受け取らない = CONTRACT.md#separate-reviewer)'
                 if separate_reviewer() else
@@ -4479,7 +4528,14 @@ def main():
             hev=event_from(h,events+[ev])
             probs=errors(hev,schema)+[x for x in reduce_workflow(same+[ev,hev],view.now_utc())['errors'] if x.startswith(hev['event_id']+':')]
             if probs: raise ValueError('reviewer handover: '+'; '.join(probs))
-            print('posted '+post(a.root,hev)+f' (検収役 = {a.agent}/{reviewer}: 提出は inbox --session {reviewer} に載る。 受領は --session {reviewer} --session-name \'<native id 8 chars> (<model>)\' で accept / revise'
+            try:
+                reviewer_event=post(a.root,hev)
+            except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                if not (a.reviewer_agent or reviewer_binding):
+                    raise
+                raise ValueError(f"request {ev['event_id']} was published; reviewer handover {hev['event_id']} is unconfirmed. "
+                                 f"Inspect this request with show --sync. Recheck the receiver and finish its handover before launch. {exc}") from exc
+            print('posted '+reviewer_event+f' (検収役 = {reviewer_agent}/{reviewer}: 提出は inbox --session {reviewer} に載る。 受領は --session {reviewer} --session-name \'<native id 8 chars> (<model>)\' で accept / revise'
                   +(' = 検収役の窓が打つ。 この窓は受け取らない)' if separate_reviewer() else ')'))
         plan=announce_launch(a,ev,cfg['audience'])
         if plan and launch_now(a,cfg['audience']):

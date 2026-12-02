@@ -167,6 +167,9 @@ def verified_handoffs(threads, now, native, *, audience, damaged, invalid_keys=(
             if claim:
                 released[key] = {'receipt': proof['receipt'], 'old_claim': claim}
     if not corrections_for and hasattr(evidence,'retired_role_scopes'):
-        for key, retirement in evidence.retired_role_scopes(states,native).items():
+        options = {}
+        if getattr(evidence,'RETIREMENT_BOARD_READBACK',False):
+            options['board_events'] = [e for entry in threads.values() for e in entry['events']]
+        for key, retirement in evidence.retired_role_scopes(states,native,**options).items():
             released.setdefault(key, retirement)
     return released

@@ -1,0 +1,40 @@
+{
+  "_comment": "独立の検収の印のある依頼で検収役が依頼元の窓に戻る形を投稿の前に断る直しと、 退役した窓の閉じた状態を手元の Codex の記録から読む口が、 1 つずつ外した版で試験に落ちるか (board.py の 3 か所の読み手の配線は、 隣に claude-config が在る元の場所で回す CLI の試験だけが見張る = この写しでは飛ぶ)",
+  "target": "board.py",
+  "run": "python3 -B -m unittest -v test_board_retired_reviewer",
+  "fail_marker": "FAIL: ",
+  "pass_marker": "test_",
+  "mutants": [
+    {
+      "name": "依頼元に戻る検収役を断らない",
+      "pairs": [
+        [
+          "            # receive (CONTRACT.md#separate-reviewer). Same words as the initial-reviewer refusal above.\n            raise ValueError('a separate reviewer is required for this request')",
+          "            # receive (CONTRACT.md#separate-reviewer). Same words as the initial-reviewer refusal above.\n            pass"
+        ]
+      ],
+      "expect_fail": [
+        "test_separate_review_never_lands_with_its_own_requester"
+      ],
+      "expect_pass": [
+        "test_publication_and_preview_use_the_same_receiver_and_do_not_launch",
+        "test_reader_answers"
+      ]
+    },
+    {
+      "name": "手元の記録が archive と言っても閉じたと読まない",
+      "pairs": [
+        [
+          "    return bool(rows[0]['archived'])",
+          "    return None"
+        ]
+      ],
+      "expect_fail": [
+        "test_reader_answers"
+      ],
+      "expect_pass": [
+        "test_separate_review_never_lands_with_its_own_requester"
+      ]
+    }
+  ]
+}
