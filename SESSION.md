@@ -22,6 +22,7 @@
 - **本人への問いの「何の話か」 と前の記録** — `ask` の `--about`・`--prior-term` / `--prior`・設定の `ask_prior_search` ([契約](board/CONTRACT.md#owner-asks))。 次 = 実際の問いで、 作業側の語の断りが言い換えを強いすぎないか・知らせが当たりすぎないかを、 台帳の問いで見る。
 - **Codex の worker に作業 dir の外の書き込み dir を渡す** — `--launch-writable-root <dir>` ([契約](board/CONTRACT.md#codex-worker-launch))、 app の turn からは実機で確かめた。 次 = headless の行の `-c sandbox_workspace_write.writable_roots=[…]` は実機ではまだ走らせていない。 次の実アプリでの worker 起動時に、 起動文と同期照会 ([契約](board/CONTRACT.md#posting-rules)) を確認する。
 - **Codex の依頼ごとの Git 配送** — [起動と着手の契約](board/CONTRACT.md#codex-git-delivery)・[回帰試験](board/test_board.py)。 次 = 別ホストのアプリ起動と既存窓への新しい割り当てを、実際の実行環境で照合する。
+- **退役した検収所の共有の役と新しい独立の検収** — [契約](board/CONTRACT.md#review-after-retirement)・依頼元に戻る検収役の断り = [#separate-reviewer](board/CONTRACT.md#separate-reviewer)、 試験 = [board/test_board_retired_reviewer.py](board/test_board_retired_reviewer.py)。 退役扱いは、 退役した窓が投稿する機械の記録で閉じる (Codex の thread の archive) まで。 次 = 退役した窓が締めの途中にある間に既定の依頼が断られたとき、 結び付けの記録が無くても `--reviewer FULL_ID --reviewer-agent PRODUCT` で回るかを実際の依頼で見る。 ⚠️ main で `board/test_board.py` の `ModelAllow.test_owner_words_let_another_model_through` が落ちる (試験が待つ文と engine の `--model-quote` の文の食い違い。 このため `board/board-model-quote.mutants.json` も基準が赤く測れない) = 別の依頼で直す。
 
 ## 現在地：検証の再利用道具 (次に使うときの入口)
 
