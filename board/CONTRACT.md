@@ -565,7 +565,11 @@ The worker's lease and the reviewer's obligation are distinct. An unanswered `bl
 reviewer even if the lease expires; inbox/show expose `claim_expired` and `lease_until` separately from `status` and
 `waiting_on`. A standing claim (a reviewer role that stays claimed while its post is open) outlives one lease: `claim`
 refuses while the same role's own claim is live, so the holder renews it before `lease_until` by `release` followed at
-once by `claim` (the request reads as awaiting assignment between the two posts; measured). If the `release` does not
+once by `claim` (the request reads as awaiting assignment between the two posts; measured). A holder that wakes for
+the renewal from its own `watch --request <id> --max-minutes N` sets N to end about an hour before `lease_until`, not
+minutes before: the exit notice of a background watch can reach the session well after the watch ends (measured: once
+over 30 minutes late, after the lease had lapsed). After a lapse, `claim` alone takes the request back; `watch --request
+<id> --since <the lapsed claim> --max-minutes 1` shows whether any post arrived meanwhile. If the `release` does not
 print `posted`, it stays saved in the outbox and the old claim stays live, so the new `claim` is refused; deliver the
 saved release with `retry --event-id <id> --project <key>` and claim right after it lands, instead of leaving it saved
 (measured: a renewal stopped this way, and the retry without `--project` was refused). Reclaiming, releasing or handing over the work does not answer the question, and a worker cannot
