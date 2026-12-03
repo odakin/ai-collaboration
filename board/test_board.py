@@ -4027,6 +4027,116 @@ class AcceptReviewForm(EffortFlag):
         self.assertIn('review-self: yes',(last.get('details') or '').splitlines())
 
 
+class StandingRequest(EffortFlag):
+    """A standing request of an owner board's request desk (request --standing, CONTRACT.md#standing-request): only the
+    desk's tools post the mark; its reviewer handover says the requesting window receives the closing submission; that
+    window's accept or revise under its own address is posted under the reviewer's role id with the
+    review-standing-requester line. The exception holds nowhere else: a request without the mark, another window's own
+    address, the requester's address from another window."""
+    test_order = test_three_surfaces = test_refusals_and_live_note = None   # EffortFlag's tests run once, in EffortFlag
+    NATIVE='abcd1234-0000-4000-8000-000000000001'
+    OTHER='ffff0000-0000-4000-8000-000000000002'
+    REVIEWER='role-eproj-owner-review'
+
+    def setUp(self):
+        import os
+        super().setUp()
+        self.saved={k:os.environ.pop(k,None) for k in (board.REQUEST_DESK_ENV,board.SEPARATE_REVIEWER_ENV)}
+
+    def tearDown(self):
+        import os
+        for k,v in self.saved.items():
+            os.environ.pop(k,None)
+            if v is not None: os.environ[k]=v
+        super().tearDown()
+
+    def flow(self, thread, standing=True, separate=False):
+        """A request from the window NATIVE to a worker, its claim and submission; returns (request id, submission id,
+        the receipt's command line without --session)."""
+        import os
+        b=self.post_args(); b[b.index('--session')+1]=self.NATIVE
+        src=b[b.index('--source')+1]
+        os.environ[board.REQUEST_DESK_ENV]='0'
+        if separate: os.environ[board.SEPARATE_REVIEWER_ENV]='1'
+        try:
+            out=self.cli('request',*b,'--thread',thread,'--to','codex','--to-session','codex-w-9','--reviewer',self.REVIEWER,
+                         *(['--standing'] if standing else [])).stdout
+        finally:
+            os.environ.pop(board.REQUEST_DESK_ENV,None); os.environ.pop(board.SEPARATE_REVIEWER_ENV,None)
+        rid=self.rid(out)
+        w=['--root',str(self.root),'--agent','codex','--session','codex-w-9','--source',src,'--policy','ordinary']
+        cid=self.rid(self.cli('claim',*w,'--request',rid,'--summary','引き受ける').stdout)
+        sid=self.rid(self.cli('submit',*w,'--request',rid,'--reply-to',cid,'--summary','務めを締める','--deliverable','results/x.md').stdout)
+        base=['--root',str(self.root),'--agent','claude','--source',src,'--policy','ordinary','--request',rid,'--reply-to',sid]
+        return rid,sid,base,out
+
+    def events(self):
+        with board.snapshot(self.root,fresh=True) as snap: return board.read(snap)
+
+    def test_requester_receives_closing_submission(self):
+        rid,sid,base,out=self.flow('2026-01-01-st-a',separate=True)   # the separate-reviewer mark gives way to the standing one
+        evs=self.events()
+        req=next(e for e in evs if e['event_id']==rid)
+        d=(req.get('details') or '').splitlines()
+        self.assertIn(board.STANDING_LINE,d); self.assertNotIn(board.SEPARATE_REVIEWER_LINE,d)
+        hand=next(e for e in evs if e['kind']=='handover' and e.get('request_id')==rid)
+        self.assertIn('CONTRACT.md#standing-request',hand['summary']); self.assertIn('CONTRACT.md#standing-request',out)
+        p=self.cli('accept',*base,'--session',self.NATIVE,'--session-name','abcd1234 (opus)','--summary','締めを受け取る',
+                   '--reference','results/x.md')
+        self.assertIn('review-standing-requester',p.stderr)
+        acc=[e for e in self.events() if e['kind']=='accept' and e.get('request_id')==rid]
+        self.assertEqual(len(acc),1)
+        self.assertEqual(acc[0]['actor']['session_id'],self.REVIEWER)                      # passes the reviewer check on every reader
+        self.assertEqual(acc[0]['actor']['task'].split(' ')[0],'abcd1234')
+        d=(acc[0].get('details') or '').splitlines()
+        self.assertIn(board.STANDING_RECEIPT_PREFIX+'abcd1234',d); self.assertNotIn('review-self: yes',d)
+        st=board.reduce_workflow([e for e in self.events() if e.get('request_id')==rid],board.view.now_utc())
+        self.assertEqual(st['status'],'accepted')
+
+    def test_requester_revises_and_the_role_path_is_marked(self):
+        rid,sid,base,_=self.flow('2026-01-01-st-b')
+        self.cli('revise',*base,'--session',self.NATIVE,'--session-name','abcd1234 (opus)','--summary','一覧の file が無い')
+        rev=[e for e in self.events() if e['kind']=='revise' and e.get('request_id')==rid]
+        self.assertEqual(len(rev),1); self.assertEqual(rev[0]['actor']['session_id'],self.REVIEWER)
+        self.assertIn(board.STANDING_RECEIPT_PREFIX+'abcd1234',(rev[0].get('details') or '').splitlines())
+        # the requesting window posting under the reviewer's role id itself is marked the same way, without the warning
+        rid2,sid2,base2,_=self.flow('2026-01-01-st-c')
+        p=self.cli('accept',*base2,'--session',self.REVIEWER,'--session-name','abcd1234 (opus)','--summary','締めを受け取る',
+                   '--reference','results/x.md')
+        self.assertNotIn('⚠️ 受け取る窓が依頼を出した窓と同じ',p.stderr)
+        acc=next(e for e in self.events() if e['kind']=='accept' and e.get('request_id')==rid2)
+        self.assertIn(board.STANDING_RECEIPT_PREFIX+'abcd1234',(acc.get('details') or '').splitlines())
+
+    def test_exception_holds_nowhere_else(self):
+        # a request without the mark: the requesting window's own address is refused as before
+        rid,sid,base,_=self.flow('2026-01-01-st-d',standing=False)
+        req=next(e for e in self.events() if e['event_id']==rid)
+        self.assertNotIn(board.STANDING_LINE,(req.get('details') or ''))
+        p=self.cli('accept',*base,'--session',self.NATIVE,'--session-name','abcd1234 (opus)','--summary','受け取る',
+                   '--reference','results/x.md',ok=False)
+        self.assertNotEqual(p.returncode,0,p.stdout+p.stderr); self.assertIn('only designated reviewer',p.stderr)
+        # a standing request: another window's own address, the requester's address from another window, and another
+        # address that names the requesting window
+        rid2,sid2,base2,_=self.flow('2026-01-01-st-e')
+        for session,name in ((self.OTHER,'ffff0000 (opus)'),(self.NATIVE,'ffff0000 (opus)'),(self.OTHER,'abcd1234 (opus)')):
+            p=self.cli('accept',*base2,'--session',session,'--session-name',name,'--summary','受け取る',
+                       '--reference','results/x.md',ok=False)
+            self.assertNotEqual(p.returncode,0,p.stdout+p.stderr); self.assertIn('only designated reviewer',p.stderr)
+        self.assertEqual([e for e in self.events() if e['kind'] in ('accept','revise')],[])
+
+    def test_mark_only_from_the_request_desk(self):
+        import os
+        b=self.post_args(); b[b.index('--session')+1]=self.NATIVE
+        p=self.cli('request',*b,'--thread','2026-01-01-st-f','--to','codex','--to-session','codex-w-9','--standing',ok=False)
+        self.assertNotEqual(p.returncode,0); self.assertIn('request_desk',p.stderr)
+        os.environ[board.REQUEST_DESK_ENV]='0'
+        try:
+            p=self.cli('note',*b[:b.index('--project')],'--project','eproj','--thread','2026-01-01-st-f','--summary','x','--standing',ok=False)
+        finally: os.environ.pop(board.REQUEST_DESK_ENV,None)
+        self.assertNotEqual(p.returncode,0); self.assertIn('request_desk',p.stderr)
+        self.assertEqual([e for e in self.events() if e.get('thread_id')=='2026-01-01-st-f'],[])
+
+
 class RequestDesk(EffortFlag):
     """A board whose board.json names a request desk (CONTRACT.md#request-desk) runs it before a request is built, also
     when the engine is called directly: the desk gets the command line after `--`, the board directory and the mark that

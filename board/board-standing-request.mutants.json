@@ -1,0 +1,145 @@
+{
+ "_comment": "board.py の常駐の依頼 (request --standing) の試験が、 依頼元の窓の受け取りを検収役の id に移す段・印・例外の線 (印の無い依頼・依頼元でない住所・依頼元でない窓)・窓口の道具に限る段・別の検収係の印を出さない段を 1 つずつ外した版でそれぞれ落ちるか (unittest の FAIL 行で読む)",
+ "target": "board.py",
+ "run": "python3 test_board.py -v StandingRequest.test_requester_receives_closing_submission StandingRequest.test_requester_revises_and_the_role_path_is_marked StandingRequest.test_exception_holds_nowhere_else StandingRequest.test_mark_only_from_the_request_desk",
+ "fail_marker": "FAIL: ",
+ "pass_marker": "test_",
+ "mutants": [
+  {
+   "name": "依頼元の窓の自分の住所の受け取りを、 検収役の id に移さない",
+   "pairs": [
+    [
+     "            if standing_receipt: a.session,a.session_name=standing_receipt\n",
+     "            if False: a.session,a.session_name=standing_receipt\n"
+    ]
+   ],
+   "expect_fail": [
+    "test_requester_receives_closing_submission",
+    "test_requester_revises_and_the_role_path_is_marked"
+   ],
+   "expect_pass": [
+    "test_exception_holds_nowhere_else",
+    "test_mark_only_from_the_request_desk"
+   ]
+  },
+  {
+   "name": "受け取りに印を書かない",
+   "pairs": [
+    [
+     "    return STANDING_RECEIPT_PREFIX+native[:8]\n",
+     "    return ''\n"
+    ]
+   ],
+   "expect_fail": [
+    "test_requester_receives_closing_submission",
+    "test_requester_revises_and_the_role_path_is_marked"
+   ],
+   "expect_pass": [
+    "test_exception_holds_nowhere_else",
+    "test_mark_only_from_the_request_desk"
+   ]
+  },
+  {
+   "name": "検収役の id で受け取る依頼元の窓に、 印でなく自分で受け取る警告を出す",
+   "pairs": [
+    [
+     "    if standing_request(req): return standing_mark_line(a,events)",
+     "    if False: return standing_mark_line(a,events)"
+    ]
+   ],
+   "expect_fail": [
+    "test_requester_receives_closing_submission",
+    "test_requester_revises_and_the_role_path_is_marked"
+   ],
+   "expect_pass": [
+    "test_exception_holds_nowhere_else",
+    "test_mark_only_from_the_request_desk"
+   ]
+  },
+  {
+   "name": "印の無い依頼にも例外を当てる",
+   "pairs": [
+    [
+     "    if not standing_request(req) or not same_session({'agent':a.agent,'session_id':a.session},req['actor']): return None\n",
+     "    if not same_session({'agent':a.agent,'session_id':a.session},req['actor']): return None\n"
+    ]
+   ],
+   "expect_fail": [
+    "test_exception_holds_nowhere_else"
+   ],
+   "expect_pass": [
+    "test_requester_receives_closing_submission",
+    "test_requester_revises_and_the_role_path_is_marked",
+    "test_mark_only_from_the_request_desk"
+   ]
+  },
+  {
+   "name": "依頼元でない住所の投稿にも例外を当てる",
+   "pairs": [
+    [
+     "    if not standing_request(req) or not same_session({'agent':a.agent,'session_id':a.session},req['actor']): return None\n",
+     "    if not standing_request(req): return None\n"
+    ]
+   ],
+   "expect_fail": [
+    "test_exception_holds_nowhere_else"
+   ],
+   "expect_pass": [
+    "test_requester_receives_closing_submission",
+    "test_requester_revises_and_the_role_path_is_marked",
+    "test_mark_only_from_the_request_desk"
+   ]
+  },
+  {
+   "name": "依頼元でない窓 (session 名の頭) にも例外を当てる",
+   "pairs": [
+    [
+     "    native=accepting_native(a) or a.session\n    if not self_review(native,req): return None\n",
+     "    native=accepting_native(a) or a.session\n    if False: return None\n"
+    ]
+   ],
+   "expect_fail": [
+    "test_exception_holds_nowhere_else"
+   ],
+   "expect_pass": [
+    "test_requester_receives_closing_submission",
+    "test_requester_revises_and_the_role_path_is_marked",
+    "test_mark_only_from_the_request_desk"
+   ]
+  },
+  {
+   "name": "--standing を窓口の道具の外の request でも受ける",
+   "pairs": [
+    [
+     "\n                                        or os.environ.get(REQUEST_DESK_ENV,'').strip()!='0'):\n",
+     "):\n"
+    ]
+   ],
+   "expect_fail": [
+    "test_mark_only_from_the_request_desk"
+   ],
+   "expect_pass": [
+    "test_requester_receives_closing_submission",
+    "test_requester_revises_and_the_role_path_is_marked",
+    "test_exception_holds_nowhere_else"
+   ]
+  },
+  {
+   "name": "常駐の依頼にも別の検収係の印を書く",
+   "pairs": [
+    [
+     "            elif separate_reviewer():\n                ev['details']='\\n'.join(x for x in (ev.get('details'),SEPARATE_REVIEWER_LINE) if x)\n",
+     "            if separate_reviewer():\n                ev['details']='\\n'.join(x for x in (ev.get('details'),SEPARATE_REVIEWER_LINE) if x)\n"
+    ]
+   ],
+   "expect_fail": [
+    "test_requester_receives_closing_submission"
+   ],
+   "expect_pass": [
+    "test_requester_revises_and_the_role_path_is_marked",
+    "test_exception_holds_nowhere_else",
+    "test_mark_only_from_the_request_desk"
+   ]
+  }
+ ]
+}

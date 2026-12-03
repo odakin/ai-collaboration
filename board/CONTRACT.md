@@ -842,6 +842,28 @@ machine, and that board's `board.json` is written by others. This is where an ow
 belongs rather than in a forwarder in front of the engine: measured, a requester that called the engine directly
 skipped the forwarder's desk, and the requesting window stayed the reviewer of its own request.
 
+### <a id="standing-request"></a>A standing request of the desk (its requesting window receives the closing submission)
+
+A desk's tools may raise a standing request for the requesting window: a reviewer or scribe window that serves that
+window until it closes, keeps the request claimed meanwhile, and closes its work with one `submit` (the list of what it
+received or did). That submission is the requesting window's to receive, not another reviewer's. The tools post such a
+request with `request --standing`; the engine writes `standing-request: yes` into its `details` and, in place of
+`review-separate: yes`, nothing else (the separate-reviewer mark would bar the only window meant to receive). The engine
+refuses `--standing` anywhere but an ordinary `request` on an owner board posted with `AGENT_BOARD_REQUEST_DESK=0`, the
+mark the desk's own posts carry. The reviewer handover still moves the receipt right to the default role id, so the
+request can be closed after the requesting window is gone, and it says that the requesting window receives.
+
+An `accept` or `revise` of a marked request by the window that made it, under that window's own `--session` (its full
+native ID, with its native 8 characters heading `--session-name` or in its session environment), is posted under the
+request's current reviewer role id instead, with that native at the head of the session name: so the receipt passes
+the reviewer check on every reader, old ones too. Such a receipt, and the same window's receipt posted under the role
+id itself, carries `review-standing-requester: <native 8 characters>` in its `details` and no `review-self` warning,
+so these receipts can be counted. Nothing else changes: a request without the mark, an address that is not the
+requester's, or the requester's address from another window (another native in the session name or environment) is
+refused as before, with "only designated reviewer session can review". The reducer is the same. Measured: a requesting
+window posted the closing receipt under its own address and was refused; the default role id had no window, and the
+closing step kept the window open with one unreceived request.
+
 ### <a id="title-fallback"></a>The board's title fallback
 
 A board may list patterns in its `board.json`: `"title_fallback": {"patterns": ["<regex>", ...], "rule": "<where the

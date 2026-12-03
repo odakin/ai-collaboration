@@ -35,6 +35,8 @@ DEFAULT_REVIEWER_ENV='AGENT_BOARD_DEFAULT_REVIEWER'   # request: reviewer sessio
 SEPARATE_REVIEWER_ENV='AGENT_BOARD_REVIEWER_SEPARATE'  # request: `1` = the requesting window may not accept it (owner wiring for a window that has a separate reviewer); CONTRACT.md#separate-reviewer
 REQUEST_DESK_ENV='AGENT_BOARD_REQUEST_DESK'      # request: `0` = do not run the board's request desk (board.json request_desk); set for the desk's own posts; CONTRACT.md#request-desk
 SEPARATE_REVIEWER_LINE='review-separate: yes'          # written into such a request's details; accept reads it there, not in its own environment
+STANDING_LINE='standing-request: yes'                   # request --standing: a request desk's standing request, whose closing submission its requesting window receives; CONTRACT.md#standing-request
+STANDING_RECEIPT_PREFIX='review-standing-requester: '   # accept / revise of a standing request by its requesting window: that window's native 8 characters
 DIALOGUE_DESK_ENV='AGENT_BOARD_DIALOGUE_DESK'           # request --dialogue on an owner board: the role id of the requester's resident copy-and-typeset desk (set by the board's request desk); the dialogue window hands its decided items there (CONTRACT.md#dialogue-desk)
 DIALOGUE_DESK_PREFIX='dialogue-desk: '                  # the request's details line that carries that role id, so `launch --request` on any machine names the same desk
 DIALOGUE_LINE='worker-kind: dialogue'                  # request --dialogue: written into the request's details, so `launch --request` on any machine gives the research dialogue window its own hand-off (CONTRACT.md#dialogue-worker-handoff)
@@ -1457,6 +1459,7 @@ def self_review_line(a, events):
     reviewer cannot take it, and the reviewer window started again>'` says why (written into the line)."""
     req=next(e for e in events if e['event_id']==a.request and e['kind']=='request')
     if not self_review(accepting_native(a),req): return ''
+    if standing_request(req): return standing_mark_line(a,events)   # its requesting window receives it (CONTRACT.md#standing-request)
     why=' '.join((getattr(a,'self_review',None) or '').split())
     if SEPARATE_REVIEWER_LINE in (req.get('details') or '').splitlines() and not why:
         raise ValueError('依頼を出した窓はこの依頼を受け取らない (依頼に '+SEPARATE_REVIEWER_LINE+' = 別の検収所が受け取る。'
@@ -1466,6 +1469,38 @@ def self_review_line(a, events):
         raise ValueError("--self-review は検収役が受け取れない理由と起こし直した窓を書く (8 字以上)")
     print('⚠️ 受け取る窓が依頼を出した窓と同じ (この掲示板に検収係が居るなら、 検収係が受け取る)',file=sys.stderr)
     return 'review-self: yes'+(f' ({why[:200]})' if why else '')
+
+
+def standing_request(req):
+    """Whether a request carries STANDING_LINE (request --standing, CONTRACT.md#standing-request)."""
+    return STANDING_LINE in ((req or {}).get('details') or '').splitlines()
+
+
+def standing_mark_line(a, events):
+    """The mark of an accept or revise by which the requesting window receives its own standing request
+    (CONTRACT.md#standing-request), or '' for any other receipt."""
+    req=next((e for e in events if e['event_id']==a.request and e['kind']=='request'),None)
+    native=accepting_native(a)
+    if not standing_request(req) or not self_review(native,req): return ''
+    return STANDING_RECEIPT_PREFIX+native[:8]
+
+
+def standing_requester_address(a, events):
+    """An accept or revise of a standing request posted by the window that made it under that window's own address
+    (CONTRACT.md#standing-request): (session id, session name) to post under instead = the request's current reviewer
+    (a role id), with the requesting window's native 8 characters heading the session name. So the receipt passes the
+    reviewer check on every reader, old ones too. None when anything else holds: not a standing request, an address or
+    a window other than the requester's, a reviewer that is not a role id. Measured: the requesting window posted with
+    its own id and was refused as not the reviewer, and the closing step could not close the window."""
+    if a.command not in ('accept','revise') or a.policy!='ordinary' or not getattr(a,'request',None): return None
+    same=[e for e in events if e.get('request_id')==a.request]
+    req=next((e for e in same if e['kind']=='request'),None)
+    if not standing_request(req) or not same_session({'agent':a.agent,'session_id':a.session},req['actor']): return None
+    native=accepting_native(a) or a.session
+    if not self_review(native,req): return None
+    sid=str((reduce_workflow(same,view.now_utc()).get('reviewer') or {}).get('session_id') or '')
+    if not is_role(sid) or sid==a.session: return None
+    return sid,(a.session_name or '').strip() or native[:8]
 
 
 def review_form(a, events, cfg, ev):
@@ -1999,7 +2034,9 @@ def event_from(a, events, *, ack_receipt=None):
             elif not getattr(a,'stage',None) and getattr(a,'stage_reason',None): a.stage='exempt'
             if policy_stage_details(a):
                 ev['details']='\n'.join(x for x in (ev.get('details'),policy_stage_details(a)) if x)
-            if separate_reviewer():
+            if getattr(a,'standing',False):   # its requesting window receives its closing submission (CONTRACT.md#standing-request)
+                ev['details']='\n'.join(x for x in (ev.get('details'),STANDING_LINE) if x)
+            elif separate_reviewer():
                 ev['details']='\n'.join(x for x in (ev.get('details'),SEPARATE_REVIEWER_LINE) if x)
             if getattr(a,'dialogue',False):
                 desk=dialogue_desk_env()
@@ -3933,6 +3970,10 @@ def main():
                     ' first --reference in the hand-off. Must exist; written as an absolute path')
     ap.add_argument('--review-target',action='append',default=[],help='request: a file the receiver reviews blind; refused '
                     'unless it is a referee copy (no comment text, scripts/check-review-target.py). Added to the references')
+    ap.add_argument('--standing',action='store_true',help='request: a standing request of an owner board\'s request desk'
+                    ' (a reviewer or scribe that serves until the requesting window closes; its closing submission is received'
+                    ' by the requesting window under its own --session, with a review-standing-requester line). Only the desk\'s'
+                    f' tools post it (ordinary, {REQUEST_DESK_ENV}=0); written into the details (CONTRACT.md#standing-request)')
     ap.add_argument('--not-blind',action='store_true',help='request: reads like a review, but the receiver may read the '
                     'repository and its records (claude-config multi-session-coordination.md#review-handoff)')
     ap.add_argument('--stage',choices=POLICY_STAGES,help='request: the policy stage (claude-config'
@@ -4271,6 +4312,12 @@ def main():
     if a.command=='request' and a.to=='claude' and (a.to_session or '').startswith('role-'):
         check_effort_floor(cfg,launch_effort(a.effort),a.effort_quote)   # before the board is fetched or anything is written
         check_model_allow(cfg,launch_settings(a.expect_model,a.session,a.effort)[0],a.model_quote,a.agent,a.session)
+    if getattr(a,'standing',False) and (a.command!='request' or cfg['audience']!='owner' or a.policy!='ordinary'
+                                        or os.environ.get(REQUEST_DESK_ENV,'').strip()!='0'):
+        # The mark lets the requesting window receive the closing submission, so only the tools of an owner board's
+        # request desk write it: their posts carry REQUEST_DESK_ENV=0 (CONTRACT.md#standing-request).
+        raise ValueError('--standing は owner の掲示板の窓口 (request_desk) の道具が立てる常駐の依頼だけに付く'
+                         f' (ordinary の request で {REQUEST_DESK_ENV}=0 の呼び出し。 CONTRACT.md#standing-request)')
     if a.command=='request': run_request_desk(a,cfg)   # after the refusals above: a refused request raises nothing
     if cfg['audience']=='collaborators':
         # A board for one project's collaborators: its project and checkout are the defaults, and the only choice.
@@ -4320,6 +4367,7 @@ def main():
             receipt={}  # an exact event already on the board is still idempotent
         print('posted '+post(a.root,ev,ack_receipt=receipt)); return
     labels={}
+    own_address=(a.session,a.session_name); standing_receipt=None
     for attempt in range(2):
       # A post's own read is optimistic (no fetch when this machine fetched or pushed within OPTIMISTIC_S); an event
       # that cannot be built against that read (a request not there yet) is rebuilt after a fresh fetch.
@@ -4337,6 +4385,9 @@ def main():
                 a.summary=a.summary or ('手放す: '+(', '.join(released) or '(なし)'))[:1000]
             a.touch=new or [NONE_TOUCH]; a.command='note'
         try:
+            a.session,a.session_name=own_address
+            standing_receipt=standing_requester_address(a,events)
+            if standing_receipt: a.session,a.session_name=standing_receipt
             ack_receipt={}
             ev=event_from(a,events,ack_receipt=ack_receipt)
             if a.decision_for:
@@ -4371,11 +4422,17 @@ def main():
             elif ev['kind']=='accept' and a.policy=='ordinary':
                 selfl=self_review_line(a,events)   # the separate-reviewer refusal holds on a board without the form too
                 if selfl: ev['details']='\n'.join(x for x in (ev.get('details'),selfl) if x)
+            elif ev['kind']=='revise' and a.policy=='ordinary':
+                mark=standing_mark_line(a,events)
+                if mark: ev['details']='\n'.join(x for x in (ev.get('details'),mark) if x)[:4000]
             view.assert_writable(events, ev['project']['key'], ev['thread_id'], ev['event_id'])
         except ValueError:
             if attempt==0 and _REUSED: continue
             raise
       break
+    if standing_receipt:
+        print(f'ℹ️ 常駐の依頼の締めの提出を、 依頼元の窓 {standing_receipt[1].split(" ")[0][:8]} として受け取る = 検収役の id'
+              f' {standing_receipt[0]} で投稿し、 印 {STANDING_RECEIPT_PREFIX.strip()} を残す (CONTRACT.md#standing-request)',file=sys.stderr)
     spec_hint=[]
     if ev['kind']=='submit' and a.policy=='ordinary':
         # The spec and the files it links, changed after the request was posted (CONTRACT.md#submit-spec-changes): a
@@ -4522,6 +4579,8 @@ def main():
             h=copy.copy(a); h.command='handover'; h.request=ev['event_id']; h.reply_to=ev['event_id']; h.to=reviewer_agent; h.to_session=reviewer
             h.role='reviewer'; h.event_id=None; h.touch=None; h.deliverable=[]; h.reference=reviewer_binding; h.acceptance=None
             h.summary=None if a.policy=='encrypted-metadata-only' else (
+                f'検収役 = {reviewer} (常駐の依頼 = 締めの提出は依頼元 {a.session[:8]} の窓が自分の id で受け取る。 CONTRACT.md#standing-request)'
+                if getattr(a,'standing',False) else
                 f'検収役 = {reviewer} (依頼元 {a.session[:8]} とは別の窓 = 検収係が受け取る。 依頼元の窓は受け取らない = CONTRACT.md#separate-reviewer)'
                 if separate_reviewer() else
                 f'検収役 = {reviewer} (依頼元 {a.session[:8]} の window が閉じても受領できる id。 依頼元が生きていれば同じ id で受領する)')
@@ -4535,8 +4594,10 @@ def main():
                     raise
                 raise ValueError(f"request {ev['event_id']} was published; reviewer handover {hev['event_id']} is unconfirmed. "
                                  f"Inspect this request with show --sync. Recheck the receiver and finish its handover before launch. {exc}") from exc
-            print('posted '+reviewer_event+f' (検収役 = {reviewer_agent}/{reviewer}: 提出は inbox --session {reviewer} に載る。 受領は --session {reviewer} --session-name \'<native id 8 chars> (<model>)\' で accept / revise'
-                  +(' = 検収役の窓が打つ。 この窓は受け取らない)' if separate_reviewer() else ')'))
+            print('posted '+reviewer_event+(f' (検収役 = {reviewer_agent}/{reviewer}: 常駐の依頼 = 締めの提出はこの窓が自分の --session で accept / revise する。 CONTRACT.md#standing-request)'
+                  if getattr(a,'standing',False) else
+                  f' (検収役 = {reviewer_agent}/{reviewer}: 提出は inbox --session {reviewer} に載る。 受領は --session {reviewer} --session-name \'<native id 8 chars> (<model>)\' で accept / revise'
+                  +(' = 検収役の窓が打つ。 この窓は受け取らない)' if separate_reviewer() else ')')))
         plan=announce_launch(a,ev,cfg['audience'])
         if plan and launch_now(a,cfg['audience']):
             if getattr(a,'_codex_launch',False): run_codex_launch(a,ev['event_id'],*plan)
