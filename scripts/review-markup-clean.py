@@ -142,16 +142,23 @@ def _clean_segment(text, macros, colors, comment_macros, qa_prefixes, qa_to_comm
             counts["qa"] += 1
             continue
         repl = content
-        if (i == 0 or text[i - 1] == "\n") and repl.startswith("\n"):
-            repl = repl[1:]  # 行頭の \macro{ が単独行なら、その改行は落とす
+        cut = i
+        head_line_start = text.rfind("\n", 0, i) + 1
+        lead = len(repl) - len(repl.lstrip(" \t"))
+        if text[head_line_start:i].strip() == "" and repl[lead:lead + 1] == "\n":
+            # \macro{ が単独行 (字下げがあっても) なら、 その行ごと落とす (字下げの空白だけの行を残すと空行 = \par)
+            repl = repl[lead + 1:]
+            cut = head_line_start
         close_line_start = text.rfind("\n", 0, k) + 1
         close_alone = text[close_line_start:k].strip() == "" and (k + 1 == len(text) or text[k + 1] == "\n")
         if close_alone:
-            text = text[:i] + repl.rstrip("\n") + "\n" + text[k + 2:]
+            # 閉じ括弧が単独行 (字下げがあっても) なら、 中身の末尾の空白だけの行も落とす
+            body = repl.rstrip(" \t\n")
+            text = text[:cut] + body + "\n" + text[k + 2:]
         else:
-            text = text[:i] + repl + text[k + 1:]
+            text = text[:cut] + repl + text[k + 1:]
         counts["unwrap"] += 1
-        pos = i
+        pos = cut
 
 
 def clean(text: str, macro: str = "red", qa_prefixes: tuple[str, ...] = (), suppress_date: bool = False, *,
@@ -274,6 +281,13 @@ def _selftest() -> int:
     check("several macros", out10, "a b\n")
     out11, n11 = clean("{\\color{Blue}keep} {\\color{Orange}go}\n", colors=("Orange",), macros=())
     check("other colour untouched", (out11, n11["unwrap"]), ("{\\color{Blue}keep} go\n", 1))
+    # 字下げした単独行の頭・閉じ括弧 (caption の中など): 空白だけの行を残さない (残ると空行 = \par で caption が壊れる、 実測)
+    out11b, _ = clean("\\caption{\n    \\kn{\n    Text.\n    }\n  }\n", macros=("kn",))
+    check("indented head and close alone", out11b, "\\caption{\n    Text.\n  }\n")
+    out11c, _ = clean("\\caption{A.\n    \\kn{More and\n    }\n  }\n", macros=("kn",))
+    check("indented close alone", out11c, "\\caption{A.\n    More and\n  }\n")
+    out11d, _ = clean("a \\kn{b}\n  c\n", macros=("kn",))
+    check("indented text after inline wrapper untouched", out11d, "a b\n  c\n")
 
     # 注記の comment 化: 行全体 / 文中 (前後の文を巻き込まない) / 複数行
     out12, n12 = clean("\\CL{Please check this.}\n", macros=(), comment_macros=("CL",))
