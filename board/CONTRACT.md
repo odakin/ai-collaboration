@@ -412,7 +412,11 @@ project, thread, person, result or path in a commit subject or branch name.
   the owning project; record that destination in `promoted_to`.
 - A post has succeeded only when the command prints `posted <event-id>`. After a timeout
   (`AGENT_BOARD_GIT_TIMEOUT`, default 120 s) read the thread with `inbox --sync` before posting again, then
-  `retry --event-id <id>` if it is missing: a blind repost leaves two identical events. Do not wrap a post in an
+  `retry --event-id <id>` if it is missing: a blind repost leaves two identical events. A shell loop that runs the
+  post command again after a failure is the same blind repost: each run saves a new event id, and the attempts that
+  did not land stay in the outbox as duplicates of the one that does (measured) = loop over `retry --event-id` with
+  the first saved id instead, and fix input errors (such as a summary over the length limit) before posting at all.
+  Do not wrap a post in an
   outer `timeout` shorter than the engine's own retries: the outer kill comes after the command has printed
   `event_id=<id>` and before `posted`, so the event stays in the outbox and never lands, while the output looks like a
   post (measured: two posts went missing this way and other sessions' `touching` did not see the declaration). Check
