@@ -16,7 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from board_workflow import KINDS, COARSE, LABELS, reduce_workflow, same_session, is_role, address_label
+from board_workflow import KINDS, COARSE, LABELS, reduce_workflow, same_session, is_role, address_label, timestamp
 import board_config as bc
 import board_review_routes as routes
 import board_decisions as decisions
@@ -37,6 +37,8 @@ REQUEST_DESK_ENV='AGENT_BOARD_REQUEST_DESK'      # request: `0` = do not run the
 SEPARATE_REVIEWER_LINE='review-separate: yes'          # written into such a request's details; accept reads it there, not in its own environment
 STANDING_LINE='standing-request: yes'                   # request --standing: a request desk's standing request, whose closing submission its requesting window receives; CONTRACT.md#standing-request
 STANDING_RECEIPT_PREFIX='review-standing-requester: '   # accept / revise of a standing request by its requesting window: that window's native 8 characters
+REQUESTER_WITHDRAW_PREFIX='withdraw-by-requester: '     # abandoned by the window that made the request, while nothing waits on the reviewer: that window's native 8 characters (CONTRACT.md#requester-withdraw)
+REQUESTER_WITHDRAW_MIN_REASON=12                         # characters of --summary such a withdrawal needs (where the work went, or why it stops)
 DIALOGUE_DESK_ENV='AGENT_BOARD_DIALOGUE_DESK'           # request --dialogue on an owner board: the role id of the requester's resident copy-and-typeset desk (set by the board's request desk); the dialogue window hands its decided items there (CONTRACT.md#dialogue-desk)
 DIALOGUE_DESK_PREFIX='dialogue-desk: '                  # the request's details line that carries that role id, so `launch --request` on any machine names the same desk
 DIALOGUE_LINE='worker-kind: dialogue'                  # request --dialogue: written into the request's details, so `launch --request` on any machine gives the research dialogue window its own hand-off (CONTRACT.md#dialogue-worker-handoff)
@@ -1501,6 +1503,46 @@ def standing_requester_address(a, events):
     sid=str((reduce_workflow(same,view.now_utc()).get('reviewer') or {}).get('session_id') or '')
     if not is_role(sid) or sid==a.session: return None
     return sid,(a.session_name or '').strip() or native[:8]
+
+
+def requester_withdraw_address(a, events):
+    """An `abandoned` posted by the window that made the request, under that window's own address, of a request whose
+    reviewer is another session (CONTRACT.md#requester-withdraw): (session id, session name, native 8 characters) to
+    post under instead = the request's current reviewer role id, with the requesting window's native heading the session
+    name, so the withdrawal passes the reviewer check on every reader, old ones too. A withdrawal receives nothing, so it
+    stays out of the reviewer's part of the work only while nothing waits on the reviewer: refused (ValueError) when a
+    submission awaits receipt, a question awaits the reviewer, a claim is live, the reviewer is another window's own id
+    (that window withdraws), or --summary does not say where the work went. None when anything else holds: another
+    command, another address or window, a requester that is itself the reviewer (the ordinary path). Measured: a
+    requesting window could not withdraw its own unclaimed requests; the reducer's refusal pointed it at the reviewer's
+    role id, auto mode refused that post as undermining oversight, and the window could not close."""
+    if a.command!='abandoned' or a.policy!='ordinary' or not getattr(a,'request',None): return None
+    same=[e for e in events if e.get('request_id')==a.request]
+    req=next((e for e in same if e['kind']=='request'),None)
+    me={'agent':a.agent,'session_id':a.session}
+    if req is None or not same_session(me,req['actor']): return None
+    native=accepting_native(a) or a.session
+    if not self_review(native,req): return None
+    now=view.now_utc()
+    st=reduce_workflow(same,now)
+    rev=st.get('reviewer') or {}
+    if same_session(me,rev): return None
+    sid=str(rev.get('session_id') or '')
+    where='CONTRACT.md#requester-withdraw'
+    if st.get('status')=='submitted':
+        raise ValueError(f'提出が受け取りを待っている依頼は、 依頼元の窓では取り下げない (受け取るか返すかは検収役 {sid} の窓。 {where})')
+    if st.get('status')=='blocked':
+        raise ValueError(f'担当の問いが検収役に届いている依頼は、 依頼元の窓では取り下げない (先に検収役 {sid} の窓が答える。 {where})')
+    claim=st.get('claim')
+    if claim is not None and timestamp(claim['lease_until'])>now:
+        raise ValueError(f"担当 {claim['actor'].get('session_id')} の引き受けが生きている依頼は、 依頼元の窓では取り下げない"
+                         f" (担当が release するか、 引き受けの期限 {claim['lease_until']} が過ぎてから。 {where})")
+    if not is_role(sid):
+        raise ValueError(f'検収役が別の窓 ({sid}) の依頼は、 その窓が取り下げる ({where})')
+    if len(' '.join((a.summary or '').split()))<REQUESTER_WITHDRAW_MIN_REASON:
+        raise ValueError(f'依頼元の取り下げは --summary に理由を書く (仕事をどこへ引き継いだか・なぜやめるか、'
+                         f' {REQUESTER_WITHDRAW_MIN_REASON} 字以上。 {where})')
+    return sid,(a.session_name or '').strip() or native[:8],native[:8]
 
 
 def review_form(a, events, cfg, ev):
@@ -4367,7 +4409,7 @@ def main():
             receipt={}  # an exact event already on the board is still idempotent
         print('posted '+post(a.root,ev,ack_receipt=receipt)); return
     labels={}
-    own_address=(a.session,a.session_name); standing_receipt=None
+    own_address=(a.session,a.session_name); standing_receipt=None; withdraw_by=None
     for attempt in range(2):
       # A post's own read is optimistic (no fetch when this machine fetched or pushed within OPTIMISTIC_S); an event
       # that cannot be built against that read (a request not there yet) is rebuilt after a fresh fetch.
@@ -4388,8 +4430,11 @@ def main():
             a.session,a.session_name=own_address
             standing_receipt=standing_requester_address(a,events)
             if standing_receipt: a.session,a.session_name=standing_receipt
+            withdraw_by=requester_withdraw_address(a,events)
+            if withdraw_by: a.session,a.session_name=withdraw_by[:2]
             ack_receipt={}
             ev=event_from(a,events,ack_receipt=ack_receipt)
+            if withdraw_by: ev['details']='\n'.join(x for x in (ev.get('details'),REQUESTER_WITHDRAW_PREFIX+withdraw_by[2]) if x)[:4000]
             if a.decision_for:
                 parent, submission, question = a.decision_for
                 ev['decision'] = dict(parent=parent, submission=submission, question=question)
@@ -4433,6 +4478,9 @@ def main():
     if standing_receipt:
         print(f'ℹ️ 常駐の依頼の締めの提出を、 依頼元の窓 {standing_receipt[1].split(" ")[0][:8]} として受け取る = 検収役の id'
               f' {standing_receipt[0]} で投稿し、 印 {STANDING_RECEIPT_PREFIX.strip()} を残す (CONTRACT.md#standing-request)',file=sys.stderr)
+    if withdraw_by:
+        print(f'ℹ️ 依頼元の窓 {withdraw_by[2]} が自分の依頼を取り下げる = 検収役の id {withdraw_by[0]} で投稿し、'
+              f' 印 {REQUESTER_WITHDRAW_PREFIX.strip()} を残す (CONTRACT.md#requester-withdraw)',file=sys.stderr)
     spec_hint=[]
     if ev['kind']=='submit' and a.policy=='ordinary':
         # The spec and the files it links, changed after the request was posted (CONTRACT.md#submit-spec-changes): a

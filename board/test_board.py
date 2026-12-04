@@ -4137,6 +4137,104 @@ class StandingRequest(EffortFlag):
         self.assertEqual([e for e in self.events() if e.get('thread_id')=='2026-01-01-st-f'],[])
 
 
+class RequesterWithdraw(EffortFlag):
+    """The requesting window withdraws its own request (CONTRACT.md#requester-withdraw): an `abandoned` under its own
+    address, of a request whose reviewer is a role id, is posted under that role id with the withdraw-by-requester line,
+    while no submission, question or live claim waits and --summary says where the work went. Refused otherwise, and
+    for another window: the reducer's refusal names the route."""
+    test_order = test_three_surfaces = test_refusals_and_live_note = None   # EffortFlag's tests run once, in EffortFlag
+    NATIVE='abcd1234-0000-4000-8000-000000000001'
+    OTHER='ffff0000-0000-4000-8000-000000000002'
+    REVIEWER='role-eproj-owner-review'
+    REASON='仕事は TODO の道具の直しの依頼に引き継いだので取り下げる'
+
+    def setUp(self):
+        import os
+        super().setUp()
+        self.saved={k:os.environ.pop(k,None) for k in (board.REQUEST_DESK_ENV,board.SEPARATE_REVIEWER_ENV)}
+
+    def tearDown(self):
+        import os
+        for k,v in self.saved.items():
+            os.environ.pop(k,None)
+            if v is not None: os.environ[k]=v
+        super().tearDown()
+
+    def ask(self, thread, reviewer=None):
+        """A request from the window NATIVE to a worker, with a separate reviewer; returns (request id, worker args,
+        the withdrawal's command line without --session)."""
+        import os
+        b=self.post_args(); b[b.index('--session')+1]=self.NATIVE
+        src=b[b.index('--source')+1]
+        os.environ[board.SEPARATE_REVIEWER_ENV]='1'
+        try:
+            rid=self.rid(self.cli('request',*b,'--thread',thread,'--to','codex','--to-session','codex-w-9',
+                                  '--reviewer',reviewer or self.REVIEWER).stdout)
+        finally:
+            os.environ.pop(board.SEPARATE_REVIEWER_ENV,None)
+        w=['--root',str(self.root),'--agent','codex','--session','codex-w-9','--source',src,'--policy','ordinary']
+        base=['--root',str(self.root),'--agent','claude','--source',src,'--policy','ordinary','--request',rid]
+        return rid,w,base
+
+    def events(self, rid):
+        with board.snapshot(self.root,fresh=True) as snap: return [e for e in board.read(snap) if e.get('request_id')==rid]
+
+    def state(self, rid):
+        return board.reduce_workflow(self.events(rid),board.view.now_utc())
+
+    def test_requester_withdraws_unclaimed_and_released(self):
+        rid,w,base=self.ask('2026-01-01-rw-a')
+        p=self.cli('abandoned',*base,'--session',self.NATIVE,'--session-name','abcd1234 (opus)','--summary',self.REASON)
+        self.assertIn('requester-withdraw',p.stderr)
+        ab=[e for e in self.events(rid) if e['kind']=='abandoned']
+        self.assertEqual(len(ab),1)
+        self.assertEqual(ab[0]['actor']['session_id'],self.REVIEWER)                     # passes the reviewer check on every reader
+        self.assertEqual(ab[0]['actor']['task'].split(' ')[0],'abcd1234')
+        self.assertIn(board.REQUESTER_WITHDRAW_PREFIX+'abcd1234',(ab[0].get('details') or '').splitlines())
+        self.assertEqual(self.state(rid)['status'],'abandoned')
+        # a claim released by the worker: nothing waits on the reviewer any more
+        rid2,w2,base2=self.ask('2026-01-01-rw-b')
+        cid=self.rid(self.cli('claim',*w2,'--request',rid2,'--summary','引き受ける').stdout)
+        self.cli('release',*w2,'--request',rid2,'--reply-to',cid,'--summary','手を離す')
+        self.cli('abandoned',*base2,'--session',self.NATIVE,'--session-name','abcd1234 (opus)','--summary',self.REASON)
+        self.assertEqual(self.state(rid2)['status'],'abandoned')
+
+    def test_refused_while_the_reviewer_has_a_part(self):
+        own=('--session',self.NATIVE,'--session-name','abcd1234 (opus)','--summary',self.REASON)
+        rid,w,base=self.ask('2026-01-01-rw-c')                                              # a live claim
+        cid=self.rid(self.cli('claim',*w,'--request',rid,'--summary','引き受ける').stdout)
+        p=self.cli('abandoned',*base,*own,ok=False)
+        self.assertNotEqual(p.returncode,0,p.stdout+p.stderr); self.assertIn('引き受けが生きている',p.stderr)
+        self.cli('blocker',*w,'--request',rid,'--reply-to',cid,'--summary','どちらの式で検算するか')  # a question to the reviewer
+        p=self.cli('abandoned',*base,*own,ok=False)
+        self.assertNotEqual(p.returncode,0,p.stdout+p.stderr); self.assertIn('担当の問い',p.stderr)
+        rid2,w2,base2=self.ask('2026-01-01-rw-d')                                           # a submission awaits receipt
+        cid2=self.rid(self.cli('claim',*w2,'--request',rid2,'--summary','引き受ける').stdout)
+        self.cli('submit',*w2,'--request',rid2,'--reply-to',cid2,'--summary','検算した','--deliverable','results/x.md')
+        p=self.cli('abandoned',*base2,*own,ok=False)
+        self.assertNotEqual(p.returncode,0,p.stdout+p.stderr); self.assertIn('提出が受け取りを待っている',p.stderr)
+        for r in (rid,rid2): self.assertEqual([e for e in self.events(r) if e['kind']=='abandoned'],[])
+
+    def test_refused_without_a_reason_and_for_others(self):
+        rid,w,base=self.ask('2026-01-01-rw-e')
+        p=self.cli('abandoned',*base,'--session',self.NATIVE,'--session-name','abcd1234 (opus)','--summary','やめる',ok=False)
+        self.assertNotEqual(p.returncode,0,p.stdout+p.stderr); self.assertIn('--summary に理由',p.stderr)
+        # another window's own address, and the requester's address from another window: the reducer refuses and names the route
+        for session,name in ((self.OTHER,'ffff0000 (opus)'),(self.NATIVE,'ffff0000 (opus)')):
+            p=self.cli('abandoned',*base,'--session',session,'--session-name',name,'--summary',self.REASON,ok=False)
+            self.assertNotEqual(p.returncode,0,p.stdout+p.stderr)
+            self.assertIn('only the reviewer session can withdraw',p.stderr); self.assertIn('#requester-withdraw',p.stderr)
+        # a reviewer that is another window's own id: that window withdraws
+        rid2,w2,base2=self.ask('2026-01-01-rw-f',reviewer=self.OTHER)
+        p=self.cli('abandoned',*base2,'--session',self.NATIVE,'--session-name','abcd1234 (opus)','--summary',self.REASON,ok=False)
+        self.assertNotEqual(p.returncode,0,p.stdout+p.stderr); self.assertIn('検収役が別の窓',p.stderr)
+        for r in (rid,rid2): self.assertEqual([e for e in self.events(r) if e['kind']=='abandoned'],[])
+        # the reviewer itself still withdraws as before, with no requester mark
+        self.cli('abandoned',*base,'--session',self.REVIEWER,'--session-name','77771234 (opus)','--summary',self.REASON)
+        ab=next(e for e in self.events(rid) if e['kind']=='abandoned')
+        self.assertNotIn(board.REQUESTER_WITHDRAW_PREFIX,ab.get('details') or '')
+
+
 class RequestDesk(EffortFlag):
     """A board whose board.json names a request desk (CONTRACT.md#request-desk) runs it before a request is built, also
     when the engine is called directly: the desk gets the command line after `--`, the board directory and the mark that

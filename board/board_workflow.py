@@ -140,7 +140,9 @@ def apply(s, e, seen):
                 s['receipt_profile'] = name
         else: raise ValueError('unknown handover role')
     elif kind == 'abandoned':
-        need(reviewer, 'only the reviewer session can withdraw (after a reviewer handover, post as that reviewer role)')
+        need(reviewer, 'only the reviewer session can withdraw (a window holding the reviewer role posts under that role id;'
+                       ' the requesting window withdraws its own request under its own --session while no submission,'
+                       ' question or live claim waits: CONTRACT.md#requester-withdraw)')
         s.update(status='abandoned', blocker=None)
     elif kind == 'claim':
         need(worker, 'only addressed session can claim')

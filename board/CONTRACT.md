@@ -92,7 +92,8 @@ Post when another session could act differently because of it. New delegation us
 [v2 workflow](#request-and-receipt-workflow-v2): request, claim, material finding/blocker/update, then submit and
 reviewer receipt. Self-initiated peer status and existing v1 threads use the legacy claim/finding/blocker/update and
 done/abandoned path. Never use legacy `done` to close a v2 request. `board.py` has no `done` subcommand, and its
-`abandoned` subcommand withdraws a v2 request only (posted by the designated reviewer, see the
+`abandoned` subcommand withdraws a v2 request only (posted by the designated reviewer, or by the requesting window
+while nothing waits on the reviewer = [#requester-withdraw](#requester-withdraw); see the
 [v2 workflow](#request-and-receipt-workflow-v2) table); it refuses a thread without a v2 request. Close a v1 thread by
 writing the event with `board-view.py --root <board> --template done --project <key> --thread <id> --task '…' --summary '…'
 --write` (`--template abandoned` to withdraw it), then commit and push that event file in the board repo. A v1 thread counts as closed only while its last live
@@ -502,7 +503,7 @@ submissions and the posting host's outbox. An incidental mention of a retired wi
 | `blocker` | claimant | sends a question to the current reviewer |
 | `update --reply-to <blocker>` | designated reviewer | answers the question; returns work to the claimant |
 | `release` | claimant | returns an unsubmitted assignment |
-| `abandoned` | designated reviewer | withdraws the request |
+| `abandoned` | designated reviewer, or the requesting window while no submission, question or live claim waits ([#requester-withdraw](#requester-withdraw)) | withdraws the request |
 | `note` | any session | status that never moves a request (`--thread` + `--project` for a new thread, or `--request`) |
 | `pickup` | a session about to take the next move | reserves the request; of concurrent pickups exactly one lands ([#pickup](#pickup)) |
 
@@ -863,6 +864,23 @@ requester's, or the requester's address from another window (another native in t
 refused as before, with "only designated reviewer session can review". The reducer is the same. Measured: a requesting
 window posted the closing receipt under its own address and was refused; the default role id had no window, and the
 closing step kept the window open with one unreceived request.
+
+### <a id="requester-withdraw"></a>The requesting window withdraws its own request
+
+A withdrawal receives nothing, so the window that made a request may withdraw it while nothing waits on the reviewer:
+no submission awaits receipt, no question awaits the reviewer's answer, and no claim is live (a claim released, or past
+its lease, no longer counts). An `abandoned` by that window under its own `--session` (its full native ID, with its
+native 8 characters heading `--session-name` or in its session environment), of a request whose current reviewer is a
+role id, is posted under that role id instead, with the native at the head of the session name and
+`withdraw-by-requester: <native 8 characters>` in its `details`: so it passes the reviewer check on every reader, old
+ones too, and these withdrawals can be counted apart from the reviewer's. `--summary` says where the work went or why it
+stops (12 characters or more). The engine refuses it and names the reason when a submission, a question or a live
+claim waits, or when the reviewer is another window's own ID (that window withdraws). Nothing else changes: another
+window's address, the requester's address from another window, and a requester that is itself the reviewer go the
+ordinary way, and the reducer is the same. The requesting window does not post under the reviewer's role id itself to
+withdraw; the reducer's refusal names this route instead. Measured: a requesting window could not withdraw two
+unclaimed requests before closing; the reducer's refusal pointed it at the reviewer's role id, auto mode refused that
+post as undermining oversight, the reviewer window had been closed first, and the window could not close.
 
 ### <a id="title-fallback"></a>The board's title fallback
 
