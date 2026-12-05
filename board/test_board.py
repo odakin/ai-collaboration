@@ -1880,6 +1880,22 @@ class StateAndKindHints(unittest.TestCase):
         h=board.kind_hints(n,self.w([r,c,b]),self.REVIEWER)
         self.assertEqual(len(h),1); self.assertIn('⚠️',h[0]); self.assertIn('--reply-to '+b['event_id'],h[0])
         self.assertEqual(board.kind_hints(n,self.w([r,c,b,a]),self.REVIEWER),[])       # nothing open: a note is fine
+
+    def test_blocker_answer_points_to_the_designated_reviewer(self):
+        r,c,b,_=self.flow()
+        reviewer={'agent':'claude','session_id':'role-example-reviewer'}
+        handover=event('handover',1,agent='claude',reply=r)
+        handover.update(handover_role='reviewer',target=reviewer)
+        requester_note=event('note',3,agent='claude',reply=b)
+        pending=self.w([r,handover,c,b,requester_note])
+        self.assertEqual(pending['status'],'blocked')
+        self.assertEqual(pending['waiting_on'],reviewer)
+        action=(f"update --request {r['event_id']} --reply-to {b['event_id']}"
+                " --agent claude --session role-example-reviewer")
+        self.assertIn(action,board.request_state_line(pending))
+        self.assertIn(action,board.kind_hints(requester_note,pending,self.REVIEWER)[0])
+        self.assertEqual(board.kind_hints(dict(requester_note,reply_to=r['event_id']),pending,self.REVIEWER),[])
+
     def test_stop_posted_as_a_note_by_the_claimant_gets_a_hint(self):
         r,c,b,a=self.flow()
         stop=event('note',4); stop['summary']='Stage 1 停止: input shows history; please advise'
@@ -2619,10 +2635,22 @@ class CodexLaunchCLI(Transport):
             db.execute('CREATE TABLE threads (id TEXT, model TEXT, reasoning_effort TEXT)')
             db.execute('INSERT INTO threads VALUES (?,?,?)',(native,'gpt-6.2-astra','xhigh'))
         env=dict(os.environ,CODEX_HOME=str(home),CODEX_SQLITE_HOME=str(home),CODEX_THREAD_ID=native)
-        r,c,sub=chain()
+        reviewer={'agent':'claude','session_id':'role-example-reviewer'}
+        r=event('request',0)
+        handover=event('handover',1,agent='claude',reply=r)
+        handover.update(handover_role='reviewer',target=reviewer)
+        c=event('claim',2)
+        blocker=event('blocker',3,reply=c)
+        note=event('note',4,agent='claude',reply=blocker)
+        answer=event('update',5,agent='claude',reply=blocker)
+        sub=event('submit',6,reply=c)
+        accepted=event('accept',7,agent='claude',reply=sub)
         r['assignee']=role
         for e in (c,sub):
             e['actor'].update(role,task=f'{native[:8]} (gpt-6.2-astra)')
+        blocker['actor'].update(c['actor'])
+        for e in (answer,accepted):
+            e['actor'].update(reviewer)
         command=[sys.executable,str(board.ENGINE/'board.py'),'show','--root',str(self.root),'--agent','codex',
                  '--session',role['session_id'],'--request',r['event_id'],'--sync','--wrap-ready']
 
@@ -2632,6 +2660,9 @@ class CodexLaunchCLI(Transport):
             self.assertEqual('✅' in p.stdout,expected==0)
             self.assertNotIn(r['summary'],p.stdout+p.stderr)
             self.assertNotIn(r['acceptance'],p.stdout+p.stderr)
+            self.assertNotIn(blocker['summary'],p.stdout+p.stderr)
+            self.assertNotIn(note['summary'],p.stdout+p.stderr)
+            return p.stdout+p.stderr
 
         def check_model(model, expected):
             launcher=board.ENGINE.parent.parent/'claude-config'/'scripts'/'codex-app-launch.py'
@@ -2640,10 +2671,21 @@ class CodexLaunchCLI(Transport):
             self.assertEqual(p.returncode,expected,p.stdout+p.stderr)
             self.assertEqual('✅' in p.stdout,expected==0)
 
-        for e in (r,c,sub): board.post(self.root,e)
+        for e in (r,handover,c,blocker,note): board.post(self.root,e)
+        blocked=check_ready(1)
+        self.assertIn('相談待ち',blocked)
+        self.assertIn(f"update --request {r['event_id']} --reply-to {blocker['event_id']}"
+                      " --agent claude --session role-example-reviewer",blocked)
+        self.assertNotIn(blocker['event_id'],check_ready(1,dict(env,CODEX_THREAD_ID='bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee')))
+        board.post(self.root,answer)
+        self.assertNotIn('相談待ち',check_ready(1))
+        board.post(self.root,sub,ack_receipt={'base':c['event_id'],'ids':[note['event_id'],answer['event_id']]})
         check_model('gpt-6.2-astra',0)
-        check_ready(1)
-        board.post(self.root,event('accept',3,reply=sub))
+        submitted=check_ready(1)
+        self.assertIn('確認待ち',submitted)
+        self.assertIn(sub['event_id'],submitted)
+        self.assertIn(reviewer['session_id'],submitted)
+        board.post(self.root,accepted)
         with sqlite3.connect(db_path) as db:
             db.execute('UPDATE threads SET model=? WHERE id=?',('gpt-6.2-sol',native))
         check_ready(0)
@@ -2653,7 +2695,7 @@ class CodexLaunchCLI(Transport):
             db.execute('UPDATE threads SET reasoning_effort=? WHERE id=?',('high',native))
         check_model('gpt-6.2-sol',1)
         check_ready(1,dict(env,CODEX_THREAD_ID='bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee'))
-        next_request=event('request',4,thread='2026-09-06-next-wrap-fixture')
+        next_request=event('request',8,thread='2026-09-06-next-wrap-fixture')
         next_request.update(request_id=next_request['event_id'],assignee=role)
         board.post(self.root,next_request)
         check_ready(1)

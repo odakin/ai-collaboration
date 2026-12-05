@@ -131,6 +131,12 @@ def _actor(e):
     return {'agent':a.get('agent'),'session_id':a.get('session_id')}
 
 
+def blocker_reply_command(w):
+    reviewer=w['reviewer']
+    return (f"update --request {w['request']['event_id']} --reply-to {w['blocker']['event_id']}"
+            f" --agent {reviewer['agent']} --session {reviewer['session_id']}")
+
+
 def request_state_line(w):
     """One line: the request's state as the caller just read it, with the open blocker and the command that answers it.
 
@@ -144,7 +150,7 @@ def request_state_line(w):
     b=w.get('blocker')
     if st=='blocked' and b:
         return (f"{head} / 開いた blocker = {b['event_id']} ({_who(_actor(b))}, {b.get('created_at','')[:16]}Z)"
-                f" → 答えるのは依頼元の update --request {rid} --reply-to {b['event_id']} (note は答えにならない)")
+                f" → 検収役が回答: {blocker_reply_command(w)} (note は答えにならない)")
     c=w.get('claim')
     if st=='revision' and c:
         # Measured: after a revise the worker answered with an update (still revision, the accept was refused) and with
@@ -161,8 +167,8 @@ def kind_hints(ev, w, me):
     """Warnings for a post whose kind will not do what its text asks (printed last, on stderr; the post is not stopped).
 
     w = the request's state before this post, me = (agent, session). A note never moves a request (CONTRACT.md,
-    request-and-receipt workflow): the reviewer's note does not answer an open blocker, and a claimant's stop posted as
-    a note does not reach the requester as a question."""
+    request-and-receipt workflow): a note replying to an open blocker leaves it unanswered, and a claimant's stop
+    posted as a note does not reach the reviewer as a question."""
     if not w or not w.get('request'): return []
     rid=w['request']['event_id']; kind=ev.get('kind')
     is_reviewer=same_session(w.get('reviewer'),me)
@@ -173,14 +179,14 @@ def kind_hints(ev, w, me):
         out=[f"ℹ️ 修正待ちの依頼に {kind} を出しても提出にならない (修正待ちのまま = 依頼元は accept できない)。"
              f" 出し直しは submit --request {rid} --reply-to {w['claim']['event_id']} (今の claim)"]
         if kind=='note' and STOP_WORDS.search(ev.get('summary') or ''):
-            out.append("ℹ️ 依頼元の判断を待つ停止・質問なら blocker で出す (依頼元の inbox に質問として載る)")
+            out.append("ℹ️ 検収役の判断を待つ停止・質問なら blocker で出す (検収役の inbox に質問として載る)")
         return out
-    if kind=='note' and is_reviewer and b:
+    if kind=='note' and b and (is_reviewer or ev.get('reply_to')==b['event_id']):
         return [f"⚠️ 開いた blocker {b['event_id']} ({_who(_actor(b))}, {b.get('created_at','')[:16]}Z) は未回答のまま。"
-                f" note は依頼を動かさない (blocked のまま = 相手は submit できない)。 答えは update --request {rid} --reply-to {b['event_id']}"]
+                f" note の後も担当は提出待機。 検収役が回答: {blocker_reply_command(w)}"]
     if kind=='note' and is_claimant and not b and STOP_WORDS.search(ev.get('summary') or ''):
-        return ["ℹ️ note は依頼を動かさない。 依頼元の判断を待つ停止・質問なら blocker で出す"
-                " (依頼元の inbox に質問として載り、 依頼元の update で作業中に戻る)"]
+        return ["ℹ️ note は依頼を動かさない。 検収役の判断を待つ停止・質問なら blocker で出す"
+                " (検収役の inbox に質問として載り、 検収役の update で作業中に戻る)"]
     if kind=='update' and is_reviewer and not b and ev.get('reply_to'):
         q,ans=w.get('question'),w.get('answer')
         if q and ans and ev['reply_to']==q['event_id']:
@@ -236,7 +242,7 @@ def watch_report(key, new, thread, me, *, root, agent, session, request, quiet=(
         act=e['actor']
         lines.append(f"📮 {key[0]}/{key[1]} {e.get('kind')} {e.get('created_at','')[:16]} from {act.get('agent')}/{act.get('session_id')}: {(e.get('summary') or '')[:600]}")
         if e.get('kind')=='blocker' and e['event_id']==open_b and same_session(w.get('reviewer'),me):
-            lines.append(f"   → この blocker に答える = update --request {request} --reply-to {e['event_id']} (note は答えにならない)")
+            lines.append(f"   → この blocker に答える = {blocker_reply_command(w)} (note は答えにならない)")
     s=request_state_line(w)
     if s: lines.append(s)
     eng=Path(__file__).resolve(); q=''.join(f' --quiet-kind {k}' for k in sorted(quiet))
@@ -3803,6 +3809,12 @@ def wrap_ready_error(workflow, other_workflows, role, native_id, resolve_prefix,
             return '元の依頼の引き受けを、この Codex thread と照合できません。'
     elif (not former or not same_session(former['actor'], role)
           or claim_thread(dict(workflow, claim=former)) != native_id):
+        if not former and same_session(role,workflow.get('assigned_to')) and claim_thread(workflow) == native_id:
+            if workflow.get('status') == 'blocked' and workflow.get('blocker'):
+                return f'元の依頼は相談待ちです。検収役が回答: {blocker_reply_command(workflow)} (note は答えにならない)。'
+            if workflow.get('status') == 'submitted' and workflow.get('submission'):
+                return (f"元の依頼は正式受領の確認待ちです。検収役 {_who(workflow.get('reviewer'))} の番"
+                        f" (提出 {workflow['submission']['event_id']})。")
         return '元の依頼の正式受領または旧担当からの個別の引継ぎ受領を確認できません。'
     native = {'agent':'codex', 'session_id':native_id}
     for w in other_workflows:

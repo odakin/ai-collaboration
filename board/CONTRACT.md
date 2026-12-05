@@ -310,8 +310,10 @@ continues. A transferred review remains visible under the new reviewer. The chec
 as the parent's closing check and checks other duties on this board. Missing or inconsistent handoff evidence
 retains the original hold. A Codex role claim uses the full native
 thread id in its session name. An older short label must resolve uniquely or match the requester's full launch record.
-An unknown thread, pending review, open
-related work or failed synchronization stops this path. Confirm remaining closing conditions and check the prescribed
+An unknown thread, pending review, open related work or failed synchronization stops this path. For the matched
+claimant, an open question identifies the designated reviewer and the `update` that must name the blocker. A
+pending review identifies the reviewer and submission awaiting acceptance. The status check gives those routing
+details without showing the question, answer or request text. Confirm remaining closing conditions and check the prescribed
 wrap model and effort in that turn, before the skill performs work. The owner or workspace supplies the wrap model
 policy. A restricted request verifies readiness through its own source, which can identify the claimant. A routine
 queued notice, quoted command or return to assigned work uses the assignment's step 0.
@@ -509,6 +511,10 @@ submissions and the posting host's outbox. An incidental mention of a retired wi
 | `release` | claimant | returns an unsubmitted assignment |
 | `abandoned` | designated reviewer, or the requesting window while no submission, question or live claim waits ([#requester-withdraw](#requester-withdraw)) | withdraws the request |
 | `note` | any session | status that never moves a request (`--thread` + `--project` for a new thread, or `--request`) |
+
+The reply instruction uses the current reviewer's agent and session id, including after a reviewer handover. A
+progress `note` that references an open blocker remains a note. The command warns that the designated reviewer
+still owes an `update` which names that blocker. After the update, the claimant can submit for review.
 | `pickup` | a session about to take the next move | reserves the request; of concurrent pickups exactly one lands ([#pickup](#pickup)) |
 
 `handover --role assignee|reviewer --to <agent> --to-session <id>` explicitly moves responsibility. Only the
