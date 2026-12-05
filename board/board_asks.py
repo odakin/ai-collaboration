@@ -146,6 +146,13 @@ MAX_ABOUT = 200
 PRIOR_SEARCH_TIMEOUT = 60
 PRIOR_SHOW_LINES = 30
 PRIOR_HIT_DEFAULT = r'^[^\s:]+:\d+:'          # grep's "path:line:" form (the hit, not its context lines)
+PRIOR_HIT_PARTS = re.compile(r'^([^\s:]+):(\d+):')
+# The hit lines go to the asking side's stderr and --json, so into its conversation log. A search over a checkout where
+# git-crypt files are decrypted prints their values (measured: a bare surname as the searched word printed membership
+# numbers from an encrypted ledger). Lines from such files, and lines whose file cannot be decided, keep only
+# "path:line:" (claude-config conventions/confidential-repo-boundary.md#decrypted-echo); the counts are unchanged.
+PRIOR_MASKED = '〔暗号化した file か判定できない file の行 = 本文を伏せた。 要るならこの行を開いて読む〕'
+PRIOR_MASKED_SHAPE = '〔行の形 (path:行:) を読めず本文を伏せた〕'
 PRIOR_NONE_RE = re.compile(r'^\s*[（(]?\s*(?:無し|なし|none)', re.I)
 PRIOR_WEIGHTY_RE = re.compile(r'(?:US\$|USD|\$)\s?\d|\d[\d,.]*\s?(?:ドル|円|万円|\$|USD|EUR|€)|決定|決め|承認|それでよい|合意|約束'
                               r'|\bdecided\b|\bagreed\b|\bpromised\b', re.I)
@@ -737,7 +744,37 @@ def prior_search(root, terms):
     lines = (p.stdout or '').splitlines()
     hits = [ln for ln in lines if hit_re.search(ln)]
     out.update(ok=True, hits=len(hits), weighty=sum(1 for ln in hits if PRIOR_WEIGHTY_RE.search(ln)),
-               lines=hits[:PRIOR_SHOW_LINES])
+               lines=mask_prior_lines(hits[:PRIOR_SHOW_LINES], rootp))
+    return out
+
+
+def _crypt_or_unknown(path, cwd):
+    """True when `path` is filtered by git-crypt, or when that cannot be decided (no such file, outside a work tree, git
+    fails): fail closed, as #decrypted-echo asks of every tool that shows sample lines."""
+    p = Path(path)
+    if not p.is_absolute():
+        p = Path(cwd) / p
+    if not p.is_file():
+        return True
+    try:
+        r = subprocess.run(['git', '-C', str(p.parent), 'check-attr', 'filter', '--', p.name],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    return r.returncode != 0 or 'git-crypt' in (r.stdout or '')
+
+
+def mask_prior_lines(lines, cwd):
+    """The hit lines to show: a line from a plain file as it is, else "path:line:" and PRIOR_MASKED (see above)."""
+    cache, out = {}, []
+    for ln in lines:
+        m = PRIOR_HIT_PARTS.match(ln)
+        if not m:
+            out.append(PRIOR_MASKED_SHAPE)
+            continue
+        if m.group(1) not in cache:
+            cache[m.group(1)] = _crypt_or_unknown(m.group(1), cwd)
+        out.append(f'{m.group(0)} {PRIOR_MASKED}' if cache[m.group(1)] else ln)
     return out
 
 
@@ -3705,10 +3742,18 @@ def selftest():
             # record is "none" while hits carry amounts or decisions
             board = Path(td) / 'board'
             board.mkdir()
+            # the hits come from a work tree with one git-crypt file (decrypted here) and one plain file
+            src = Path(td) / 'src'
+            src.mkdir()
+            genv = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
+            git_ok = subprocess.run(['git', 'init', '-q'], cwd=src, env=genv, capture_output=True).returncode == 0
+            (src / '.gitattributes').write_text('vault.yaml filter=git-crypt diff=git-crypt\n')
+            (src / 'inbox.yaml').write_text('x\n')
+            (src / 'vault.yaml').write_text('x\n')
             (board / 'search.py').write_text(
-                'import sys\nprint("x/inbox.yaml-1-  summary: |")\n'
-                'print("x/inbox.yaml:2:    desk rental USD 12 per day " + " ".join(sys.argv[1:]))\n'
-                'print("x/todo.yaml:9:    別件の行")\n')
+                f'import sys\nprint("{src}/inbox.yaml-1-  summary: |")\n'
+                f'print("{src}/inbox.yaml:2:    desk rental USD 12 per day " + " ".join(sys.argv[1:]))\n'
+                f'print("{src}/vault.yaml:9:    携帯 000-0000-0000")\n')
             (board / 'board.json').write_text(json.dumps({'board_format': 1, 'audience': 'owner', 'encryption': 'none',
                                                           'ask_prior_search': {'command': ['search.py'], 'rule': 'r'}}))
             r5 = real_ask(str(board), [{'text': '机の便を送るか', 'ground': 'outbound', 'about': good, 'prior_terms': ['机'],
@@ -3718,6 +3763,15 @@ def selftest():
                   f'検索の当たり (path:行: の行) を数え、 額・決定の語の行も数えて台帳に残す {rec.get("prior_hits")} {rec.get("prior_weighty")}')
             check('⚠️' in (r5[0].get('prior_note') or '') and any('机' in ln for ln in r5[0].get('prior_lines') or []),
                   '前の記録が「無し」 で額の当たりがあれば、 問う側に知らせ、 引いた語で回した当たりを見せる')
+            if git_ok:
+                shown = r5[0].get('prior_lines') or []
+                check(not any('000-0000-0000' in ln for ln in shown)
+                      and any(ln.endswith(PRIOR_MASKED) and 'vault.yaml:9:' in ln for ln in shown),
+                      '前の記録の当たり: git-crypt の file の行は path:行: だけを残して本文を伏せる')
+            check(mask_prior_lines(['nowhere/ledger.yaml:3:    値 123'], td) == [f'nowhere/ledger.yaml:3: {PRIOR_MASKED}'],
+                  '前の記録の当たり: file が無く判定できない行も伏せる')
+            check(mask_prior_lines(['形の違う行 値 123'], td) == [PRIOR_MASKED_SHAPE],
+                  '前の記録の当たり: path:行: の形を読めない行は丸ごと伏せる')
             check('⚠️' not in format_block(r5), '検索の知らせは本人の段に出さない (問う側だけ)')
             (board / 'search.py').unlink()
             r6 = real_ask(str(board), [{'text': '別の便を送るか', 'ground': 'outbound', 'about': good, 'prior_terms': ['机'],
