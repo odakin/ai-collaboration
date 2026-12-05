@@ -281,6 +281,14 @@ that assignment. The worker then prepares and verifies the files and reports the
 Use `request --git-delivery read-only` for work that leaves project files untouched. A new policy draft or review
 note written to the repository is a repository change. A same-turn `--surface agent` check is read-only by design.
 
+For work involving several repositories, declare every target with repeatable `--git-target MODE DIR`. Use an absolute
+worktree root (or a `~/` path for the execution host). The mode names who prepares and delivers that target: `worker`
+checks its worktree and Git directories and delivers it, `requester` checks the worker's preparation location and has
+the requester verify and deliver from its own window, and `read-only` permits inspection. The complete target list
+replaces `--git-delivery` for such a request. Requests without a target list retain the single-worktree contract.
+The new launch checks every declared writable target before invoking its launcher. A linked secondary worktree must
+name its own Git directory, even when another target has already named their shared Git common directory.
+
 On the launch host, the board checks that `--launch-cwd` or a declared writable root covers the project's worktree.
 With the default workspace as the working directory, it checks the named project checkout. Set `--launch-cwd` to
 the checkout used for a separate Git worktree. Worker-owned delivery also requires each distinct directory from
@@ -300,6 +308,14 @@ access. If a prerequisite fails, post a blocker with the missing path or the rem
 requester can then correct the assignment. Assigning a new request to an existing window leaves its sandbox grants
 as they were. The worker checks that window's actual access against the new request, which has its own delivery mode.
 Use an updated board engine on both hosts. `--sync` refreshes the request history.
+
+For a declared list, `show --sync` returns the worktree and delivery mode for each target and prints a combined
+`git-preflight --git-target ...` command. Run it inside the worker's actual executing window. It probes the worktree
+on `requester` targets and also probes both Git directories on `worker` targets. Run the live remote check in the
+actual delivering window for each target with that window's normally authorized command. A checkout probe, a live
+fetch and a successful push establish different facts. The requester can use a corrected assignment or a formal
+handover to a window with the required access. Recheck every affected target before editing when the assignment,
+executing window, or list of write targets changes. Record any target that still cannot be delivered as a blocker.
 
 <a id="codex-worker-wrap-readiness"></a>**A separate wrap turn.** A direct owner request to wrap this thread, or a
 verified wrap handoff, uses the applicable wrap skill's model and effort. For an ordinary request, use
@@ -616,6 +632,9 @@ a warning (the post is not stopped); an `update` whose `reply_to` is not the ope
 printed, and the error names the open blocker (measured: each such slip cost a round trip).
 
 ### <a id="reviewer-reply-delivery"></a>Reviewer reply delivery
+
+For a worker stop, use the [common stop-report rule](../../claude-config/conventions/multi-session-coordination.md#worker-stop-report-to-requester).
+Record the formal question on the existing board route and use a verified notification route for the original requester.
 
 For an ordinary owner-board request from Codex that opens a Codex app worker, the requester verifies a real
 reviewing window on the originating host before the request is published. The default owner-review role resolves

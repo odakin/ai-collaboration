@@ -2158,6 +2158,8 @@ def event_from(a, events, *, ack_receipt=None):
         if not restricted and is_codex_role_request(a): ev['details']=codex_details(codex_fields(a))   # every machine reads where and how it starts
         if not restricted and getattr(a,'git_delivery',None):
             ev['details']='\n'.join(x for x in (ev.get('details'),f'launch-git-delivery: {a.git_delivery}') if x)
+        if not restricted and getattr(a,'git_target',None) and not is_codex_role_request(a):
+            ev['details']='\n'.join(filter(None, (ev.get('details'), codex_details({'git-target': a.git_target}))))
         if not restricted:
             # a quote or a policy file says implement, a reason says exempt (the flag itself may be left out)
             if not getattr(a,'stage',None) and (getattr(a,'policy_quote',None) or getattr(a,'policy_ref',None)): a.stage='implement'
@@ -3125,6 +3127,7 @@ def codex_fields(a):
         f['model']=resolve_codex_model(f['model'],host)
     roots=[home_tilde(r) for r in getattr(a,'launch_writable_root',None) or []]
     if roots: f['writable-root']=roots   # dirs outside cwd the worker writes: an unattended thread cannot be given one later
+    if getattr(a,'git_target',None): f['git-target']=a.git_target
     if getattr(a,'title',None): f['title']=' '.join(a.title.split())   # the thread's name in the app (measured: --title was ignored)
     if a.surface=='background': f['headless-reason']=' '.join((a.headless_reason or '').split())
     if a.surface=='agent':
@@ -3140,7 +3143,7 @@ def home_tilde(path):
     return '~'+path[len(home):] if path==home or path.startswith(home+os.sep) else path
 
 
-CODEX_LIST_KEYS=frozenset({'writable-root'})   # `details` keys that may repeat: one line per value, read back as a list
+CODEX_LIST_KEYS=frozenset({'writable-root','git-target'})
 GIT_DELIVERY_MODES=('worker','requester','read-only')
 
 
@@ -3189,6 +3192,42 @@ def git_delivery_mode(fields):
     return mode
 
 
+def git_delivery_targets(fields):
+    targets = []
+    seen = set()
+    for entry in fields.get('git-target', ()):
+        mode, _, source = entry.partition(' ')
+        if (mode not in GIT_DELIVERY_MODES or not source or source != source.strip()
+                or any(c in source for c in '\r\n')):
+            raise ValueError('Git target requires a delivery mode and one absolute worktree directory.')
+        path = Path(source).expanduser()
+        if not path.is_absolute():
+            raise ValueError(f'Git target requires an absolute worktree directory: {source}')
+        resolved = path.resolve()
+        if resolved in seen:
+            raise ValueError(f'Git target was declared more than once: {source}')
+        seen.add(resolved)
+        targets.append((mode, path))
+    return targets
+
+
+def git_delivery_instructions(fields):
+    targets = git_delivery_targets(fields)
+    if not targets:
+        return git_delivery_handoff(git_delivery_mode(fields))
+    preflight = ['python3', str((ENGINE/'board.py').resolve()), 'git-preflight']
+    lines = ['Git delivery for this request, by worktree:']
+    for mode, worktree in targets:
+        lines.append(f'  {worktree}: {mode}')
+        preflight.extend(('--git-target', mode, str(worktree)))
+    lines.append(f'Before editing run `{shlex.join(preflight)}` in the actual worker window, including on reassignment.')
+    lines.append('For each worker target, run a live git ls-remote for its destination and verify the branch in that worktree. '
+                 'For each requester target, verify the worker can edit and the named requester can deliver from its own window.')
+    lines.append('If a target is added or a check fails, pause that target. Report the worktree, missing write path or remote error, '
+                 'and arrange an authorized assignment or delivery path before editing it.')
+    return '\n'.join(lines)
+
+
 def git_delivery_handoff(mode):
     lead=f'Git delivery for this request: {mode}. '
     if mode=='read-only':
@@ -3215,38 +3254,48 @@ def codex_git_launch_check(root, fields, project, policy):
     """Validate the request's declared write roots on the host that would launch it."""
     if policy!='ordinary' or not same_host(fields['host'],this_host()):
         return
+    targets=git_delivery_targets(fields)
     mode=git_delivery_mode(fields)
-    if mode=='read-only':
-        return
+    if not targets and mode=='read-only': return
     workspace=touch_base(root).resolve()
     cwd=Path(fields['cwd']).expanduser().resolve()
     if not cwd.is_dir():
         raise ValueError(f'Git delivery {mode}: launch directory is missing on this host: {cwd}')
-    checkout=workspace/project if cwd==workspace else cwd
-    try:
-        worktree,*git_dirs=git_worktree(checkout)
-        if cwd==workspace and worktree!=Path(checkout).resolve():
-            raise ValueError(f'{checkout} does not name a Git worktree root.')
-    except ValueError as exc:
-        raise ValueError(f'Git delivery {mode}: {exc} Requester: name the worktree with --launch-cwd.') from exc
     roots={Path(p).expanduser().resolve() for p in fields.get('writable-root',[])}
-    missing=[]
-    if not any(worktree.is_relative_to(p) for p in roots|{cwd}):
-        missing.append(f'worktree {shlex.quote(str(worktree))}')
-    if mode=='worker':
-        missing.extend(f'Git directory {shlex.quote(str(p))}' for p in dict.fromkeys(git_dirs) if p not in roots)
-    if missing:
-        raise ValueError(f'Git delivery {mode}: missing write roots for '+', '.join(missing)
-                         +'. Requester: name these directories with --launch-writable-root and submit a corrected request.')
+    failures=[]
+    for mode, checkout in targets or [(mode, workspace/project if cwd==workspace else cwd)]:
+        if mode=='read-only': continue
+        try:
+            worktree,*git_dirs=git_worktree(checkout)
+            if (targets or cwd==workspace) and worktree!=checkout.resolve():
+                raise ValueError(f'{checkout} does not name a Git worktree root.')
+        except ValueError as exc:
+            option = '--git-target' if targets else '--launch-cwd'
+            failures.append(f'Git delivery {mode}: {exc} Requester: name the worktree with {option}.')
+            continue
+        missing=[]
+        if not any(worktree.is_relative_to(p) for p in roots|{cwd}):
+            missing.append(f'worktree {shlex.quote(str(worktree))}')
+        if mode=='worker':
+            missing.extend(f'Git directory {shlex.quote(str(p))}' for p in dict.fromkeys(git_dirs) if p not in roots)
+        if missing:
+            label = f' ({worktree})' if targets else ''
+            failures.append(f'Git delivery {mode}{label}: missing write roots for '+', '.join(missing)
+                            +'. Requester: name these directories with --launch-writable-root and submit a corrected request.')
+    if failures: raise ValueError(' '.join(failures))
 
 
-def git_preflight(source):
+def git_preflight(source, mode='worker'):
     """Probe actual local writes in the executing turn without changing tracked files or Git refs."""
     worktree,*git_dirs=git_worktree(source)
     if worktree!=source.resolve():
         raise ValueError(f'--source must be the actual worktree root: {worktree}')
+    if mode=='read-only':
+        print(f'Read-only target: {worktree}')
+        return
+    paths=dict.fromkeys((worktree,*git_dirs) if mode=='worker' else (worktree,))
     failures=[]
-    for path in dict.fromkeys((worktree,*git_dirs)):
+    for path in paths:
         try:
             with tempfile.NamedTemporaryFile(dir=path,prefix='.board-git-preflight-') as probe:
                 probe.write(b'write check\n')
@@ -3254,9 +3303,10 @@ def git_preflight(source):
         except OSError as exc:
             failures.append(f'{path}: {exc.strerror or exc}')
     if failures:
-        raise ValueError('Git delivery worker: cannot write '+', '.join(failures))
-    print('Writable in this turn: '+', '.join(str(p) for p in dict.fromkeys((worktree,*git_dirs))))
-    print('Check the destination with a live git ls-remote before editing.')
+        raise ValueError(f'Git delivery {mode}: cannot write '+', '.join(failures))
+    print('Writable in this turn: '+', '.join(str(p) for p in paths))
+    if mode=='worker': print('Check the destination with a live git ls-remote before editing.')
+    else: print('Requester verifies Git delivery from their executing window.')
 
 
 def codex_handoff_text(root, role, request_id, spec, f, project=None, policy=None, source=None):
@@ -3294,6 +3344,7 @@ def codex_handoff_text(root, role, request_id, spec, f, project=None, policy=Non
           " Then apply the wrap skill’s model and effort from the applicable instructions,"
           " and verify them in this turn before performing the wrap. A return to assigned work uses step 0 again.\n") if m else ''
     delivery=("\n   Before starting or resuming work, follow the Git delivery instructions for this request from that synced `show`. "
+              "Check every listed worktree. "
               "For a later assignment in this window, read its own synced `show` and check this turn's access again. "
               "A Git exception from a prior assignment does not carry over."
               if policy=='ordinary' else '')
@@ -3962,13 +4013,18 @@ def inbox_show(a, root, *, board_name=None, collect=None):
                 return None
             req=next((e for e in thread['live'] if e['event_id']==w['request_id']),None)
             if req and req['source_policy']=='ordinary':
-                return git_delivery_mode(parse_codex_details(req.get('details')))
+                return parse_codex_details(req.get('details'))
             return None
         def outcome(pk, tid, thread):
             row = view.workflow_row(pk, tid, thread, reader=me)
             row['actionable'] = row['actionable'] and routes.sees(routes.catalog(cfg, pk), row.get('waiting_on'), me)
-            mode=delivery(thread)
-            if mode: row['git_delivery']=mode
+            fields=delivery(thread)
+            if fields is not None:
+                targets=git_delivery_targets(fields)
+                if targets:
+                    row['git_targets']=[{'mode':mode,'worktree':str(path)} for mode,path in targets]
+                else:
+                    row['git_delivery']=git_delivery_mode(fields)
             return row
         tag=(lambda row: dict(row,board=board_name)) if board_name else (lambda row: row)
         if a.command == 'show':
@@ -4022,8 +4078,8 @@ def inbox_show(a, root, *, board_name=None, collect=None):
                 print(f"{pk}/{tid} [{w['label']}] request={w['request_id']}")
                 print(w.get('title') or '')
                 print('\n'.join(view.handoff_lines(w, notes='all')))
-                mode=delivery(t)
-                if mode: print(git_delivery_handoff(mode))
+                fields=delivery(t)
+                if fields is not None: print(git_delivery_instructions(fields))
                 for item in pending:
                     print(f"同期時点で未配送（この機械の outbox）: {item['kind']} {item['event_id']}")
                 for err in w.get('errors',[]): print('🔴 '+err)
@@ -4148,6 +4204,8 @@ def main():
                     ' stays read-only unless its git dir is named too')
     ap.add_argument('--git-delivery',choices=GIT_DELIVERY_MODES,help='ordinary request to Codex: worker (default for repo changes),'
                     ' requester (explicitly takes commit and push for this request), or read-only (no repo writes)')
+    ap.add_argument('--git-target',action='append',nargs=2,default=[],metavar=('MODE','DIR'),
+                    help='ordinary Codex request or git-preflight: one worktree and its delivery mode, repeat for each target')
     ap.add_argument('--headless-reason',help='request to a Codex role with --surface background: why a headless `codex exec` (listed nowhere in the Codex app) instead of the app-visible launch')
     ap.add_argument('--detach',action='store_true',help='request / launch to a role with --surface desktop: detach the worker from the requester once its model is right (default: it stays the requester\'s child, listed under it)')
     ap.add_argument('--worktree',action='store_true',help='request / launch to a Claude role: the worker works in a git worktree of its own'
@@ -4189,8 +4247,21 @@ def main():
                              or not routes.UUID.fullmatch(a.to_session or '')):
         ap.error('--reviewer-agent requires an ordinary request with a distinct full native --reviewer and --to-session')
     if a.command=='git-preflight':
-        if not a.source: ap.error('git-preflight needs --source <actual worktree root>')
-        git_preflight(a.source.expanduser()); return
+        if bool(a.source)==bool(a.git_target):
+            ap.error('git-preflight needs either --source <actual worktree root> or one or more --git-target MODE DIR')
+        targets = git_delivery_targets({'git-target': [' '.join(pair) for pair in a.git_target]})
+        failures=[]
+        for mode, worktree in targets or [('worker', a.source.expanduser())]:
+            try: git_preflight(worktree, mode)
+            except ValueError as exc: failures.append(f'{worktree}: {exc}')
+        if failures: raise ValueError('\n'.join(failures))
+        return
+    if a.git_target:
+        if (a.command!='request' or a.to!='codex' or a.git_delivery or a.decision_for
+                or (a.policy and a.policy!='ordinary') or a.surface=='agent'):
+            ap.error('--git-target is for ordinary independent Codex requests, without --git-delivery')
+        targets = git_delivery_targets({'git-target': [' '.join(pair) for pair in a.git_target]})
+        a.git_target = [f'{mode} {home_tilde(str(path))}' for mode,path in targets]
     if a.git_delivery and (a.command!='request' or a.to!='codex' or
                            (a.surface=='agent' and a.git_delivery!='read-only')):
         ap.error('--git-delivery is for ordinary requests to Codex; --surface agent only supports read-only')
@@ -4474,8 +4545,8 @@ def main():
         # 足りない方だけを挙げる (= 両方を挙げると、 自動で決まる --source に誤った値を渡して詰まる)
         missing=[f for f,v in (('--source',a.source),('--policy',a.policy)) if not v]
         ap.error('posting requires '+' and '.join(missing))
-    if a.git_delivery and a.policy!='ordinary':
-        ap.error('--git-delivery is for ordinary requests; record restricted work in its private spec')
+    if (a.git_delivery or a.git_target) and a.policy!='ordinary':
+        ap.error('--git-delivery and --git-target are for ordinary requests; record restricted work in its private spec')
     touch_cmd=a.command if a.command in {'touch','untouch'} else None
     if a.command=='handover':
         # CONTRACT: a handover replies to the request itself, so either flag names it (measured: --reply-to alone was refused

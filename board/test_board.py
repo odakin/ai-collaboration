@@ -3026,6 +3026,95 @@ class CodexLaunchCLI(Transport):
             board.codex_git_launch_check(self.root,dict(settings,cwd=str(subdir),**{'writable-root':[git_dir,common_dir]}),
                                          'fixture-project','ordinary')
 
+    def test_launch_checks_secondary_worktree_and_linked_git_directory(self):
+        extra=self.base/'secondary copy'
+        board.run(self.root,'worktree','add','-q','--detach','--no-checkout',str(extra))
+        _,primary_git,_=board.git_worktree(self.root)
+        _,extra_git,_=board.git_worktree(extra)
+        fields={'cwd':str(self.root),'host':board.this_host(), 'writable-root':[str(primary_git)],
+                'git-target':[f'worker {self.root}', f'worker {extra}']}
+        with self.assertRaisesRegex(ValueError,'missing write roots') as error:
+            board.codex_git_launch_check(self.root, fields, 'fixture-project', 'ordinary')
+        self.assertIn(str(extra),str(error.exception))
+        self.assertIn(str(extra_git),str(error.exception))
+        self.assertNotIn(f'Git directory {primary_git},',str(error.exception))
+        self.assertNotIn(f'Git directory {primary_git}.',str(error.exception))
+        fields['writable-root'].append(str(extra))
+        with self.assertRaisesRegex(ValueError,extra_git.name):
+            board.codex_git_launch_check(self.root, fields, 'fixture-project', 'ordinary')
+        fields['git-target'][1]=f'requester {extra}'
+        board.codex_git_launch_check(self.root, fields, 'fixture-project', 'ordinary')
+        fields['git-target'][1]=f'worker {extra}'
+        fields['writable-root'].append(str(extra_git))
+        board.codex_git_launch_check(self.root, fields, 'fixture-project', 'ordinary')
+
+    def test_git_targets_roundtrip_through_existing_assignment_and_review(self):
+        primary = self.base / 'example'
+        preparation = self.base / 'requester copy'
+        inspection = self.base / 'inspection copy'
+        for path in (primary, preparation, inspection):
+            subprocess.run(['git', 'init', '-q', str(path)], check=True)
+        primary, preparation, inspection = (path.resolve() for path in (primary, preparation, inspection))
+        worker = '01aaaaaa-0000-7000-8000-000000000005'
+        successor = '01bbbbbb-0000-7000-8000-000000000006'
+        parent, reviewer = 'fixture-parent', 'fixture-reviewer'
+        scope = ['--source', str(primary), '--project', 'example', '--policy', 'ordinary']
+        script = str(board.ENGINE / 'board.py')
+
+        def invoke(op, agent, session, *args):
+            result = subprocess.run([_sys.executable, script, op, '--root', str(self.root),
+                                     '--agent', agent, '--session', session, *args], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+
+        def posted(report):
+            return next(line.removeprefix('posted ') for line in report.splitlines() if line.startswith('posted '))
+
+        args = ['--git-target', 'worker', str(primary), '--git-target', 'requester', str(preparation),
+                '--git-target', 'read-only', str(inspection)]
+        ticket = posted(invoke('request', 'claude', parent, *scope, '--thread', '2026-01-01-multiple-targets',
+                               '--to', 'codex', '--to-session', worker, '--reviewer', reviewer, '--no-launch',
+                               '--summary', 'Check three isolated worktrees', '--acceptance', 'Fixture checked', *args))
+        show = ['--request', ticket, '--sync']
+        before = json.loads(invoke('show', 'codex', worker, *show, '--json'))
+        expected = [{'mode': mode, 'worktree': str(path)} for mode, path in
+                    (('worker', primary), ('requester', preparation), ('read-only', inspection))]
+        self.assertEqual(before['git_targets'], expected)
+        self.assertNotIn('git_delivery', before)
+        preflight = subprocess.run([_sys.executable, script, 'git-preflight', *args], capture_output=True, text=True)
+        self.assertEqual(preflight.returncode, 0, preflight.stderr)
+        self.assertIn(f'Writable in this turn: {primary}, {primary / ".git"}', preflight.stdout)
+        self.assertIn(f'Writable in this turn: {preparation}\n', preflight.stdout)
+        self.assertIn(f'Read-only target: {inspection}', preflight.stdout)
+
+        invoke('handover', 'claude', reviewer, *scope, '--request', ticket, '--role', 'assignee',
+               '--to', 'codex', '--to-session', successor, '--summary', 'Transfer the original request')
+        self.assertNotIn('git_targets', json.loads(invoke('show', 'codex', worker, *show, '--json')))
+        self.assertEqual(json.loads(invoke('show', 'codex', successor, *show, '--json'))['git_targets'], expected)
+        self.assertIn('including on reassignment', invoke('show', 'codex', successor, *show))
+        claim = posted(invoke('claim', 'codex', successor, *scope, '--request', ticket,
+                              '--summary', 'Claim the transferred fixture'))
+        sent = posted(invoke('submit', 'codex', successor, *scope, '--request', ticket, '--reply-to', claim,
+                             '--summary', 'Submit the checked fixture', '--deliverable', 'example/result.md'))
+        review = posted(invoke('accept', 'claude', reviewer, *scope, '--request', ticket, '--reply-to', sent,
+                               '--reference', 'example/result.md', '--summary', 'Accept the checked fixture'))
+        after = json.loads(invoke('show', 'claude', parent, *show, '--json'))
+        self.assertEqual((after['status'], after['review']['event_id']), ('accepted', review))
+
+    def test_git_preflight_rejects_ambiguous_target_inputs(self):
+        script = str(board.ENGINE / 'board.py')
+        root = str(self.root)
+        for args, message in (
+            (['--source', root, '--git-target', 'worker', root], 'either --source'),
+            (['--git-target', 'worker', root, '--git-target', 'requester', root], 'more than once'),
+            (['--git-target', 'read-only', 'relative'], 'absolute worktree'),
+            (['--git-target', 'invalid', root], 'delivery mode'),
+        ):
+            with self.subTest(args=args):
+                result = subprocess.run([_sys.executable, script, 'git-preflight', *args], capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+
     def test_git_preflight_checks_effective_writes(self):
         import io
         from contextlib import redirect_stdout
