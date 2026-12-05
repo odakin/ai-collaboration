@@ -130,6 +130,8 @@ or it runs on the same machine under another config dir or account: `ListAgents`
 there, so the posting commands print the next actor's socket address (`uds:…`) when it is alive on this machine, and
 that address is the SendMessage `to` (needs layer-1 `claude-config` next to this engine; rule:
 [`multi-account-machine-surface.md#peer-discovery-across-config-dirs`](../../claude-config/conventions/multi-account-machine-surface.md#peer-discovery-across-config-dirs)).
+For a consultation addressed to a reviewer role, follow [reviewer reply delivery](#reviewer-reply-delivery) when
+there is no verified receiving session or the notification fails.
 Never replace the post with the message: what is not on the board is not on record. The other direction holds too:
 a message that hands you a board turn (a revise, an answer to your blocker, a request) is answered in the same turn,
 either by the post it asks for or by one line back — what you will post and when. The sender sees your posts and
@@ -317,6 +319,7 @@ details without showing the question, answer or request text. Confirm remaining 
 wrap model and effort in that turn, before the skill performs work. The owner or workspace supplies the wrap model
 policy. A restricted request verifies readiness through its own source, which can identify the claimant. A routine
 queued notice, quoted command or return to assigned work uses the assignment's step 0.
+When the blocker has no verified route to its reviewer, recover the delivery through [reviewer reply delivery](#reviewer-reply-delivery).
 
 Operating facts (measured):
 
@@ -611,6 +614,21 @@ post inside a request and every `watch` wake prints one line with the state, the
 answers it; a reviewer's `note` while a blocker is open, and a worker's `note` whose summary reads like a stop, print
 a warning (the post is not stopped); an `update` whose `reply_to` is not the open blocker is refused before its id is
 printed, and the error names the open blocker (measured: each such slip cost a round trip).
+
+### <a id="reviewer-reply-delivery"></a>Reviewer reply delivery
+
+On the first blocker or submission addressed to a reviewer role, the requester or the board's designated coordinator
+checks the current reviewer and the authorized receiving session. A role names the address. A pickup reserves
+coordination. Track delivery separately, by the receiving window's successful notification or synchronized read.
+The first blocker can arrive before the role has a native session in its event history, in which case the posting
+command can lack a direct notification target.
+
+If the target or its receipt is unknown, the coordinator keeps the original request and restores its delivery to
+the authorized receiver through an approved channel. Follow the pending reply on the original request even while
+pickup removes it from the handoff queue. If the original reviewer cannot take the work, use the authorized reviewer
+handover on that request and verify the new recipient. A reply to a blocker is complete when synchronized `show`
+identifies the reviewer's `update` for that blocker. A submitted result still needs the review of the latest
+submission. Keep the close check tied to those workflow events and the existing handoff receipts.
 
 ### Request and receipt arguments
 
