@@ -2940,6 +2940,13 @@ def announce_launch(a, ev, audience):
         print(title_line(args))
         print(f'→ 受け手を desktop app の session として起こす (本人の左の一覧に出る)。 起こすのは依頼元の Claude の start_session'
               f' (この shell からは起こせない)。 引数 = {spath} (全文が下):\n  '+json.dumps(args,ensure_ascii=False))
+        # The requester may be unable to call start_session (a Codex thread, a terminal), and the owner may open the
+        # window by hand: the text to paste is then the hand-off itself, which makes the pasted window the worker.
+        # Measured: with only the start_session route printed, a requester wrote its own text telling the pasted
+        # window to start another one, and two windows ran for a request meant for one.
+        print(f'  本人が手で窓を開いて貼るとき (依頼元が start_session を呼べない = Codex・terminal): 窓を {want or "頼んだ model・effort"} で開き、'
+              f' {outbox_dir(a.root)/(ev["event_id"]+".handoff.txt")} の中身をそのまま貼る = 貼られた窓が worker になる。'
+              ' 別の窓を起こさせる文を作って渡さない (窓が 2 つになる)')
         print(f'  起こした後: python3 {sm_cli} <返りの local_…> で app の記録が {want or "頼んだ値"} かを読む。'
               ' start_session は呼び元より高い model と effort の指定を黙って捨てる (実測)。 違えば:'+after_start_fix(args)
               +' 本人に「起きた」 と言うのは記録が合ってから'
