@@ -2237,6 +2237,48 @@ class TreeBuild(unittest.TestCase):
         d=repo.materialized(sha); rows={k:v for k,v in repo.tree(sha).items() if k.startswith('events/')}
         self.assertTrue(rows)
         for rel,blob in rows.items(): self.assertEqual(os.stat(d/rel).st_ino,os.stat(blobs/blob).st_ino,rel)   # a link, not a copy
+
+    def test_two_threads_can_populate_the_same_blob_cache_entry(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from unittest.mock import patch
+
+        repo, sha, _ = self._commit()
+        rel, blob = next((rel, blob) for rel, blob in repo.tree(sha).items() if rel.startswith('events/'))
+        cached = repo.cache_dir() / 'blobs' / blob
+        expected = repo.blob(sha, rel, blob)
+        cached.unlink()
+        writers = Barrier(2)
+        replace = bt.os.replace
+
+        def simultaneous_replace(source, destination):
+            writers.wait(timeout=10)
+            replace(source, destination)
+
+        with patch.object(bt.os, 'replace', simultaneous_replace), ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda _: repo.blob(sha, rel, blob), range(2)))
+
+        self.assertEqual(results, [expected, expected])
+        self.assertEqual(cached.read_bytes(), expected)
+        with patch.object(bt, 'git', side_effect=AssertionError('the populated cache should be reused')):
+            self.assertEqual(repo.blob(sha, rel, blob), expected)
+
+    def test_failed_blob_replacement_cleans_up_and_allows_retry(self):
+        from unittest.mock import patch
+
+        repo, sha, _ = self._commit()
+        rel, blob = next((rel, blob) for rel, blob in repo.tree(sha).items() if rel.startswith('events/'))
+        cached = repo.cache_dir() / 'blobs' / blob
+        expected = repo.blob(sha, rel, blob)
+        cached.unlink()
+
+        with patch.object(bt.os, 'replace', side_effect=OSError('injected cache replacement failure')):
+            with self.assertRaisesRegex(OSError, 'injected cache replacement failure'):
+                repo.blob(sha, rel, blob)
+
+        self.assertEqual(list(cached.parent.glob(f'{blob}*')), [])
+        self.assertEqual(repo.blob(sha, rel, blob), expected)
+
     def test_an_unreadable_cached_blob_is_decrypted_again(self):
         import json, os
         if os.name!='posix' or os.geteuid()==0: self.skipTest('needs file modes that bind the user')

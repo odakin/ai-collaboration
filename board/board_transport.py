@@ -259,8 +259,14 @@ class Repo:
         except OSError: pass
         data = git(self.top, 'cat-file', '--filters', f'{sha}:{self.prefix}{rel}').stdout
         if data.startswith(bc.GITCRYPT_MAGIC): raise ValueError('board is encrypted and locked (unlock the repository first)')
-        tmp = c.with_name(c.name + f'.{os.getpid()}.tmp')
-        tmp.write_bytes(data); os.replace(tmp, c)
+        # Readers can miss the same blob concurrently, even within one process.
+        tmp = tempfile.NamedTemporaryFile(dir=c.parent, prefix=blob + '.', suffix='.tmp', delete=False)
+        try:
+            with tmp:
+                tmp.write(data)
+            os.replace(tmp.name, c)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
         return data
 
     def materialize(self, sha: str, dest: Path) -> Path:
