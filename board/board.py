@@ -600,11 +600,16 @@ def live_pickup(events, request_id, now=None):
     return None
 
 
-def pickup_problem(same, event, now=None):
+def pickup_problem(same, event, now=None, *, cfg=None):
     """Why the pickup note `event` may not go on top of `same` (the thread as just read), or None."""
     now=now or view.now_utc()
-    st=reduce_workflow(same,now).get('status')
+    state=reduce_workflow(same,now)
+    st=state['status']
     if st not in PICKUP_STATES: return f'引き受けられない: この依頼は {st} (もう誰かが動いているか、 終わった)'
+    reviewer=state.get('reviewer') or {}
+    if (st in {'blocked', 'submitted'} and reviewer.get('agent') == 'codex' and event['actor']['agent'] != 'codex'
+            and ordinary_codex_app_request(cfg or {}, state['request'])):
+        return 'Codex の検収役が担当しています。別の製品が受け取る場合は、この依頼で検収役を正式に移してください。'
     held=live_pickup(same,event.get('request_id'),now)
     if held and not same_session(held['actor'],event['actor']):
         return f"引き受け済み: {_who(held['actor'])} が {held['created_at']} に引き受けた ({PICKUP_HOLD_H} 時間か、 依頼が動くまで)"
@@ -660,7 +665,7 @@ def _validate_post(dest, event, cfg, ack_receipt=None):
     if event['kind']=='note' and (event.get('summary') or '').startswith(PICKUP):
         # Here, not in the reducer: this runs again on every attempt after a rejected push, so of two sessions that pick
         # up at once the later push is refused; history is never reinterpreted.
-        why=pickup_problem(same,event)
+        why=pickup_problem(same,event,cfg=cfg)
         if why: raise PickupTaken(why)
     if event['kind']=='submit':
         current=reduce_workflow(same,view.now_utc())
@@ -871,6 +876,76 @@ def role_agent(addr, events):
     return acted[-1] if acted else addr.get('agent')
 
 
+def owner_reviewer_window(cfg, events, request, reviewer, now):
+    """Resolve a review destination on the originating host without moving review authority."""
+    if cfg.get('audience') != 'owner' or request.get('source_policy') != 'ordinary':
+        return None
+    parent = request['actor']
+    if not same_host(parent.get('instance'), this_host()):
+        return None
+    role = reviewer['session_id']
+    agent = reviewer['agent']
+    if routes.UUID.fullmatch(role):
+        return role
+    project = request['project']['key']
+    separate = SEPARATE_REVIEWER_LINE in (request.get('details') or '').splitlines()
+    owner_role = role == f'role-{project}-owner-review' or routes.catalog(cfg, project).get(role) == ('owner', agent)
+    if not separate and agent == parent['agent'] and owner_role:
+        return routes.native(parent)
+    if not is_role(role) or agent not in routes.PRODUCTS:
+        return None
+    try:
+        host = parent['instance'].partition('@')[2]
+        window, _ = routes.standing_window(events, {role: ('desk', agent)}, agent, f'{agent}@{host}', now,
+                                           pins=cfg.get('review_claim_receipts'))
+        return window
+    except ValueError:
+        return None
+
+
+def review_window_open(agent, window, *, current_requester=False):
+    if agent == 'claude':
+        return bool(live_address(agent, window, []))
+    if agent != 'codex':
+        return False
+    try:
+        threads = _codex_threads()
+        rows = [row for row in threads.thread_rows(ids=[window]) if row.get('id') == window]
+        if len(rows) != 1:
+            return False
+        row = rows[0]
+        source = row.get('source')
+        return (row.get('archived') == 0 and bool(source) and source != 'exec' and not threads.is_subagent(row)
+                and (current_requester or window in (threads.held_lock_ids() or ())))
+    except (ImportError, AttributeError, OSError, ValueError):
+        return False
+
+
+def ordinary_codex_app_request(cfg, request):
+    return (cfg.get('audience') == 'owner' and request.get('source_policy') == 'ordinary'
+            and request['actor']['agent'] == 'codex' and not request.get('initial_reviewer')
+            and parse_codex_details(request.get('details')).get('surface') == 'codex-app')
+
+
+def require_codex_launch_reviewer(cfg, events, request, reviewer, now):
+    """Check the actual receiver before publishing a new ordinary owner-board Codex app request."""
+    if not ordinary_codex_app_request(cfg, request):
+        return
+    window = owner_reviewer_window(cfg, events, request, reviewer, now)
+    agent = reviewer['agent']
+    separate = SEPARATE_REVIEWER_LINE in (request.get('details') or '').splitlines()
+    current_requester = (not separate and agent == request['actor']['agent']
+                         and window == routes.native(request['actor']) and window == os.environ.get('CODEX_THREAD_ID'))
+    if not window or not review_window_open(agent, window, current_requester=current_requester):
+        raise ValueError('検収役の実窓を確認できません。起票前に、常駐の引受を照合するか '
+                         '確認済みの検収窓を --reviewer に完全 ID で指定してください。')
+    addresses = [request['assignee']]
+    if separate:
+        addresses.append(request['actor'])
+    if any(row['agent'] == agent and routes.native(row) == window for row in addresses):
+        raise ValueError('作業者と検収役の実窓を分けてください。独立検収では依頼元とも別の窓を指定します。')
+
+
 def counterpart_note(me, ev, events, *, root=None):
     """After a post: one line telling the poster how to reach the session that must act next on this machine
     (post-then-push, CONTRACT#post-then-push): a Claude session's SendMessage address, or for a Codex thread the
@@ -908,6 +983,13 @@ def counterpart_note(me, ev, events, *, root=None):
             w=dict(w,agent=role_agent(w,same+[ev]))
         if w.get('agent')=='codex':
             req=wf.get('request')
+            if (req and not wf['errors'] and not req.get('receipt_profile') and wf['status'] in {'blocked','submitted'}
+                    and same_session(w,wf['reviewer']) and is_role(w['session_id'])
+                    and not native_session('codex',w['session_id'],same+[ev])):
+                window=owner_reviewer_window(cfg, events, req, w, view.now_utc())
+                if window:
+                    message=f"掲示板 {thread_key}: 書き込みあり。 inbox --agent codex --session {w['session_id']} --sync で読む"
+                    return codex_queue_note(window,same+[ev],thread_key,lead,message=message,root=root)
             request=(req['event_id'] if req and req['source_policy']=='ordinary' and not wf['errors']
                      and wf['status'] in {'requested','working','stale','revision'} and same_session(w,wf['assigned_to']) else None)
             return codex_queue_note(w.get('session_id'),same+[ev],thread_key,lead,root=root,request=request)
@@ -3436,7 +3518,9 @@ def cmd_launch(a):
     same=[e for e in events if (e['project']['key'],e['thread_id'])==(req['project']['key'],req['thread_id'])]
     # The addressee now, after any assignee handover (the reducer's value): measured, a request first sent to a live
     # session and then handed over to a role was refused as not addressed to a role, and was posted again in a new thread.
-    asg=reduce_workflow(same,view.now_utc()).get('assigned_to') or req.get('assignee') or {}
+    now=view.now_utc()
+    state=reduce_workflow(same,now)
+    asg=state.get('assigned_to') or req.get('assignee') or {}
     handed=not same_session(asg,req.get('assignee') or {})
     if asg.get('agent')=='claude' and str(asg.get('session_id','')).startswith('role-'):
         return launch_claude_role(a,req,events,asg)
@@ -3449,7 +3533,7 @@ def cmd_launch(a):
                          +(' (Codex の役への引き継ぎは起動の情報を運ばない = その役宛ての request を新しい thread に出す)' if handed else ''))
     done=codex_launched(events,a.request)
     if done: raise ValueError('起動済み: '+done[-1]['summary']+' = 二重に起こさない')
-    st=reduce_workflow(same,view.now_utc()).get('status')
+    st=state.get('status')
     if st not in ('requested','stale'): raise ValueError(f'この依頼は {st} = 受け手はもう居る (か終わった)。 起こさない')
     if not same_host(f['host'],this_host()):
         raise ValueError(f"この依頼の起動する機械 = {f['host']} (この機械 = {this_host()})。 {f['host']} の session が起こす")
@@ -3457,7 +3541,10 @@ def cmd_launch(a):
         raise ValueError('この依頼は親の同じターンで使う小さな照合。 launch で別窓を開かない')
     if f.get('writable-root'): normalize_writable_roots(f['writable-root'])   # this machine starts it: each root must be a dir here
     a.policy=req['source_policy']; a.project=req['project']['key']
-    if bc.load(a.root).get('codex_model_policy'):
+    cfg=bc.load(a.root)
+    if same_host(req['actor'].get('instance'),this_host()):
+        require_codex_launch_reviewer(cfg,events,dict(req,assignee=asg),state['reviewer'],now)
+    if cfg.get('codex_model_policy'):
         check_codex_model_quote(a)
         f.update(codex_resume_intent(f,a.codex_work,a.expect_model,a.model_quote))
     f=codex_launch_fields(f)
@@ -4552,6 +4639,8 @@ def main():
             # The mark bars the requesting window from accepting, so that window as its reviewer leaves nobody who can
             # receive (CONTRACT.md#separate-reviewer). Same words as the initial-reviewer refusal above.
             raise ValueError('a separate reviewer is required for this request')
+        require_codex_launch_reviewer(cfg, events, ev,
+            {'agent':reviewer_agent,'session_id':reviewer} if reviewer else ev['actor'], view.now_utc())
         if reviewer:
             # Both preview and delivery must reject a bad handover target before saving or posting the request.
             probs+=errors({'agent':reviewer_agent,'session_id':reviewer},schema['properties']['target'],'reviewer')

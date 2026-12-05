@@ -617,6 +617,14 @@ printed, and the error names the open blocker (measured: each such slip cost a r
 
 ### <a id="reviewer-reply-delivery"></a>Reviewer reply delivery
 
+For an ordinary owner-board request from Codex that opens a Codex app worker, the requester verifies a real
+reviewing window on the originating host before the request is published. The default owner-review role resolves
+to the current requesting window for ordinary review. An explicitly assigned window or an active standing reviewer
+supplies the route for independent review. An unresolved window stops publication. A deferred launch on the
+originating host checks the current reviewer again before starting the worker. For the first blocker or
+submission on a legacy role, the posting hint can resolve the same verified route and retain the assigned role when
+telling the window which inbox to read.
+
 On the first blocker or submission addressed to a reviewer role, the requester or the board's designated coordinator
 checks the current reviewer and the authorized receiving session. A role names the address. A pickup reserves
 coordination. Track delivery separately, by the receiving window's successful notification or synchronized read.
@@ -1044,6 +1052,10 @@ pickup after the request's last transition holds it until the next transition or
 same session may post again. It is not a claim: a worker still claims, a reviewer still accepts. `GET /due` and the
 viewer's button leave a picked-up request out. Requests from restricted sources take no pickup (the board cannot carry
 free text for them).
+
+On an ordinary owner-board Codex app request with a Codex reviewer, a consultation or review pickup is reserved
+for that product. A coordinator using another product can relay the work or arrange an authorized reviewer
+handover. This keeps the assigned review visible to the recipient while preserving the reviewer's authority.
 
 ## <a id="item-claims"></a>Claiming a pending item that is not a file
 

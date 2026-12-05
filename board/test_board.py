@@ -2665,6 +2665,153 @@ class CodexLaunchCLI(Transport):
           'AGENT_BOARD_LAUNCH_SURFACE','AGENT_BOARD_LAUNCH_MODEL','AGENT_BOARD_DEFAULT_REVIEWER','CLAUDE_CODE_ENTRYPOINT',
           'AGENT_BOARD_CODEX_LAUNCHER','AGENT_BOARD_CODEX_MODEL','AGENT_BOARD_CODEX_EFFORT','CODEX_HOME')
 
+    def test_codex_review_preflight_refuses_unstaffed_role_before_publication(self):
+        import os, sqlite3, subprocess, sys
+
+        parent='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+        project=self.base/'example'
+        if not project.exists():
+            subprocess.run(['git','init','-q','-b','main',str(project)],check=True)
+        home=self.base/'codex-review-home'
+        home.mkdir()
+        with sqlite3.connect(home/'state_5.sqlite') as db:
+            db.execute('CREATE TABLE threads (id TEXT, archived INTEGER, source TEXT)')
+            db.execute('INSERT INTO threads VALUES (?,?,?)',(parent,0,'vscode'))
+        env=dict(os.environ, CODEX_THREAD_ID=parent, CODEX_HOME=str(home), CODEX_SQLITE_HOME=str(home),
+                 AGENT_BOARD_DEFAULT_REVIEWER='role-<project>-owner-review')
+        command=[sys.executable,str(board.ENGINE/'board.py'),'request','--root',str(self.root),
+                 '--agent','codex','--session',parent,'--source',str(project),'--project','example',
+                 '--policy','ordinary','--to','codex','--to-session','role-example-worker',
+                 '--expect-model','gpt-fixture','--effort','xhigh','--git-delivery','read-only','--no-launch','--not-blind',
+                 '--summary','A fictional work item','--acceptance','Review the fictional result']
+        with board.snapshot(self.root,fresh=True) as dest:
+            original=list(board.read(dest))
+        denied=subprocess.run([*command,'--thread','2026-01-01-missing-reviewer','--reviewer','role-example-empty-reviewer'],
+                              env=env,capture_output=True,text=True)
+        self.assertEqual(denied.returncode,1,denied.stdout+denied.stderr)
+        self.assertIn('検収役の実窓を確認できません',denied.stderr)
+        with board.snapshot(self.root,fresh=True) as dest:
+            self.assertEqual(list(board.read(dest)),original)
+
+        with sqlite3.connect(home/'state_5.sqlite') as db:
+            db.execute("UPDATE threads SET source='exec' WHERE id=?",(parent,))
+        headless=subprocess.run([*command,'--thread','2026-01-01-headless-reviewer'],env=env,capture_output=True,text=True)
+        self.assertIn('検収役の実窓を確認できません',headless.stderr)
+        with sqlite3.connect(home/'state_5.sqlite') as db:
+            db.execute("UPDATE threads SET source='vscode' WHERE id=?",(parent,))
+        ready=subprocess.run([*command,'--thread','2026-01-01-reachable-reviewer'],env=env,capture_output=True,text=True)
+        self.assertEqual(ready.returncode,0,ready.stdout+ready.stderr)
+        self.assertIn('role-example-owner-review',ready.stdout)
+        self.assertNotIn('起動した:',ready.stdout)
+        request_id=next(line.split('=',1)[1] for line in ready.stdout.splitlines() if line.startswith('event_id='))
+        operator='cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+        late=subprocess.run([sys.executable,str(board.ENGINE/'board.py'),'launch','--root',str(self.root),
+                             '--agent','codex','--session',operator,'--request',request_id],
+                            env=dict(env,CODEX_THREAD_ID=operator,CODEX_HOME=str(self.base/'empty-codex-home')),
+                            capture_output=True,text=True)
+        self.assertEqual(late.returncode,1,late.stdout+late.stderr)
+        self.assertIn('検収役の実窓を確認できません',late.stderr)
+
+    def test_first_blocker_for_ordinary_owner_role_prints_requester_route(self):
+        from unittest.mock import Mock, patch
+
+        parent='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+        worker='bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+        role='role-example-owner-review'
+        req=event('request',0,agent='codex')
+        req['actor'].update(session_id=parent,instance='codex@'+board.this_host())
+        req['assignee']={'agent':'codex','session_id':worker}
+        hand=event('handover',1,agent='codex',reply=req)
+        hand['actor'].update(req['actor'])
+        hand.update(handover_role='reviewer',target={'agent':'codex','session_id':role})
+        claim=event('claim',2,agent='codex')
+        blocker=event('blocker',3,agent='codex',reply=claim)
+        for e in (req,hand,claim,blocker):
+            e['request_id']=req['event_id']
+        for e in (claim,blocker):
+            e['actor']['session_id']=worker
+        reader=Mock()
+        reader.resolve.side_effect=lambda token: token if token == parent else None
+        reader.held_lock_ids.return_value={parent}
+        reader.thread_rows.return_value=[{'id':parent,'archived':0}]
+        reader.queue_hint.return_value='fictional-queue-command'
+        with patch.object(board,'_codex_threads',return_value=reader):
+            hint=board.counterpart_note(('codex',worker),blocker,[req,hand,claim],root=self.root)
+            self.assertIsNotNone(hint)
+            self.assertIn('fictional-queue-command',hint)
+            args=reader.queue_hint.call_args.args
+            self.assertEqual(args[0],parent)
+            self.assertIn('--session '+role,args[1])
+            req['details']='review-separate: yes'
+            reader.queue_hint.reset_mock()
+            self.assertIsNone(board.counterpart_note(('codex',worker),blocker,[req,hand,claim],root=self.root))
+            reader.queue_hint.assert_not_called()
+
+    def test_independent_codex_review_requires_another_open_window(self):
+        from unittest.mock import patch
+
+        parent='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+        reviewer='bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+        req=event('request',0,agent='codex')
+        req['actor'].update(session_id=parent,instance='codex@'+board.this_host())
+        req['details']='launch-surface: codex-app\nreview-separate: yes'
+        cfg={'audience':'owner'}
+        with patch.object(board,'review_window_open',return_value=True):
+            with self.assertRaisesRegex(ValueError,'独立検収'):
+                board.require_codex_launch_reviewer(cfg,[],req,{'agent':'codex','session_id':parent},NOW)
+            board.require_codex_launch_reviewer(cfg,[],req,{'agent':'codex','session_id':reviewer},NOW)
+        with patch.object(board,'review_window_open',return_value=False):
+            with self.assertRaisesRegex(ValueError,'検収役の実窓'):
+                board.require_codex_launch_reviewer(cfg,[],req,{'agent':'codex','session_id':reviewer},NOW)
+
+    def test_independent_codex_review_resolves_active_standing_window(self):
+        from unittest.mock import patch
+
+        requester='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+        reviewer='bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+        host='codex@'+board.this_host()
+        role={'agent':'codex','session_id':'role-example-desk-reviewer'}
+        thread='2026-01-01-example-reviewer-standing-fixture'
+        standing=event('request',0,agent='codex',thread=thread)
+        standing['actor'].update(instance=host,session_id=requester)
+        standing.update(assignee=role,request_id=standing['event_id'])
+        claim=event('claim',1,agent='codex',thread=thread)
+        claim.update(request_id=standing['event_id'])
+        claim['actor'].update(role,instance=host,task=f'{reviewer} (fixture)')
+        req=event('request',3,agent='codex')
+        req['actor'].update(instance=host,session_id=requester)
+        req['details']='launch-surface: codex-app\nreview-separate: yes'
+        cfg={'audience':'owner'}
+        with patch.object(board,'review_window_open',return_value=True) as is_open:
+            board.require_codex_launch_reviewer(cfg,[standing,claim],req,role,NOW+dt.timedelta(seconds=5))
+            is_open.assert_called_once_with('codex',reviewer,current_requester=False)
+            with self.assertRaisesRegex(ValueError,'検収役の実窓'):
+                board.require_codex_launch_reviewer(cfg,[standing],req,role,NOW+dt.timedelta(seconds=5))
+
+    def test_other_product_cannot_reserve_codex_app_review(self):
+        req=event('request',0,agent='codex')
+        req['details']='launch-surface: codex-app'
+        req['actor']['session_id']='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+        hand=event('handover',1,agent='codex',reply=req)
+        hand['actor'].update(req['actor'])
+        hand.update(handover_role='reviewer',target={'agent':'codex','session_id':'role-example-owner-review'})
+        claim=event('claim',2)
+        sub=event('submit',3,reply=claim)
+        wrong=event('note',4,agent='claude',reply=req)
+        wrong['summary']=board.PICKUP+' review coordination on a different product'
+        right=event('note',5,agent='codex',reply=req)
+        right['actor'].update(req['actor'])
+        right['summary']=board.PICKUP+' review on the assigned product'
+        for e in (req,hand,claim,sub,wrong,right):
+            e['request_id']=req['event_id']
+        for e in (req,hand,claim,sub):
+            board.post(self.root,e)
+        with self.assertRaisesRegex(board.PickupTaken,'検収役を正式に移し'):
+            board.post(self.root,wrong)
+        with board.snapshot(self.root,fresh=True) as dest:
+            self.assertIsNone(board.live_pickup(board.read(dest),req['event_id']))
+        board.post(self.root,right)
+
     def test_wrap_ready_reads_only_status_from_the_synced_board(self):
         import os, sqlite3, sys
 
