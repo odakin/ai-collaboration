@@ -3841,7 +3841,7 @@ class ModelAllow(EffortFlag):
         self.assertIn('本人の最後の入力の中の発言と照らした',out)
         self.assertIn('--model-quote',out)   # the Remote Control fallback line carries the words too
         p=self.cli('claim','--root',str(self.root),'--agent','claude','--session','role-x','--model-quote',self.QUOTE,ok=False)
-        self.assertIn('--model-quote is for request and launch only',p.stderr)
+        self.assertIn('--model-quote is for request, launch and codex-reconcile',p.stderr)   # wording since codex-reconcile took the option
 
     def req_fable(self, thread, quote, *extra):
         return self.cli('request',*self.post_fable(),'--thread',thread,'--to','claude','--to-session','role-eproj-'+thread[-1],
