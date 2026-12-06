@@ -65,7 +65,9 @@ SESSION_ENDED_QUIET_S=1800                                # a session counts as 
 
 
 def run(root, *args, check=True):
-    p=subprocess.run(['git','-C',str(root),*args],capture_output=True,check=False,timeout=GIT_TIMEOUT)
+    # a timed-out git is told to stop before it is killed (board_transport.run_stop_first): a git killed outright
+    # while writing a checkout leaves its index.lock behind
+    p=bt.run_stop_first(['git','-C',str(root),*args],timeout=GIT_TIMEOUT)
     if check and p.returncode:
         raise ValueError(f'git {args[0]} failed: '+p.stderr.decode(errors='replace')[:1200])
     return p
