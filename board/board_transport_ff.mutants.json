@@ -52,6 +52,42 @@
       "expect_fail": [
         "tracked: reads events the checkout has not reached"
       ]
+    },
+    {
+      "name": "続いた失敗の最初の 1 行を残さない",
+      "pairs": [
+        [
+          "            if not first.is_file(): first.write_text(line + '\\n', encoding='utf-8')\n",
+          ""
+        ]
+      ],
+      "expect_fail": [
+        "ff-first: first failure of a streak kept"
+      ]
+    },
+    {
+      "name": "通った fast-forward が最初の失敗の記録を消さない",
+      "pairs": [
+        [
+          "        if ok:\n            try: (self.cache_dir() / FF_FIRST_FILE).unlink()\n            except OSError: pass\n",
+          ""
+        ]
+      ],
+      "expect_fail": [
+        "ff-first: cleared by a fast-forward that went through"
+      ]
+    },
+    {
+      "name": "時間切れの git を終了の合図なしに殺す",
+      "pairs": [
+        [
+          "            p.terminate()\n            try: p.wait(timeout=TERM_GRACE_S)\n            except subprocess.TimeoutExpired: p.kill(); p.wait()\n",
+          "            p.kill(); p.wait()\n"
+        ]
+      ],
+      "expect_fail": [
+        "git-timeout: stop signal first"
+      ]
     }
   ]
 }

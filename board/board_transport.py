@@ -56,6 +56,8 @@ NOTIFY_FILE = 'last-push'
 LAST_FETCH_FILE = 'last-fetch'   # when this machine last fetched or pushed the branch (any process): an optimistic post trusts a young one
 FF_LOG_FILE = 'fast-forward-failures.log'   # the last failed fast-forwards of the checkout, with git's message (machine-local)
 FF_LOG_KEEP = 50
+FF_FIRST_FILE = 'fast-forward-first-failure.log'   # the first failed fast-forward since the last one that went through (one line)
+TERM_GRACE_S = 5        # a git that ran out of time gets a stop signal first and is killed only when it is still there after this
 TREE_DIR = 'tree'                # <cache>/tree/<commit>/ = the board at that commit, built once from hard links to the blob cache
 TREE_KEEP = 5                    # materialised commits kept per board (older ones are removed after TREE_TTL_S)
 TREE_TTL_S = 600
@@ -72,10 +74,31 @@ NO_AUTO_GC = ('-c', 'gc.auto=0', '-c', 'maintenance.auto=false')
 # tracked files were already written (measured: the checkout then refused every later fast-forward as dirty).
 
 
+def run_stop_first(cmd, *, timeout, env=None, input=None):
+    """`subprocess.run(cmd, capture_output=True, timeout=...)` with one difference: a process that runs out of time
+    gets SIGTERM first and is killed only when it is still alive TERM_GRACE_S later. TimeoutExpired is raised either way.
+
+    Why (measured): a git that is told to stop removes its own lock files; one that is killed outright leaves them. A
+    fast-forward killed while it was writing the checkout left an empty index.lock and the files it had already
+    written, and every later fast-forward of that checkout was refused until a person moved the lock away."""
+    with subprocess.Popen(cmd, stdin=subprocess.PIPE if input is not None else None, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, env=env) as p:
+        try:
+            out, err = p.communicate(input=input, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            p.terminate()
+            try: p.wait(timeout=TERM_GRACE_S)
+            except subprocess.TimeoutExpired: p.kill(); p.wait()
+            raise
+        except BaseException:
+            p.kill(); raise
+        return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+
+
 def git(root, *args, check=True, env=None, input=None):
     e = dict(os.environ)
     if env: e.update(env)
-    p = subprocess.run(['git', *NO_AUTO_GC, '-C', str(root), *args], capture_output=True, check=False, timeout=GIT_TIMEOUT, env=e, input=input)
+    p = run_stop_first(['git', *NO_AUTO_GC, '-C', str(root), *args], timeout=GIT_TIMEOUT, env=e, input=input)
     if check and p.returncode:
         raise ValueError(f'git {args[0]} failed: ' + p.stderr.decode(errors='replace')[:1200])
     return p
@@ -392,7 +415,15 @@ class Repo:
     def fast_forward(self, new: str, audience: str) -> bool:
         """Owner board that is a whole repository: move the checkout to `new` when HEAD is its ancestor and the tracked
         files are clean, under a lock (the check and the merge are one step; a parallel session's edits in between
-        cannot be caught otherwise). Never for a board inside a shared project."""
+        cannot be caught otherwise). Never for a board inside a shared project. A fast-forward that goes through
+        clears the record of the first failure (FF_FIRST_FILE); one that fails or times out leaves a line."""
+        ok = self._fast_forward(new, audience)
+        if ok:
+            try: (self.cache_dir() / FF_FIRST_FILE).unlink()
+            except OSError: pass
+        return ok
+
+    def _fast_forward(self, new: str, audience: str) -> bool:
         if self.sub or audience != 'owner': return False
         try:
             with open(self.common / 'board-ff.lock', 'w') as fh:
@@ -412,6 +443,10 @@ class Repo:
                 if p.returncode == 0: return True
                 self._note_failure(new, p)
                 return self._complete_interrupted(head, new) == new
+        except subprocess.TimeoutExpired as exc:
+            # the git was stopped with a signal first (run_stop_first), so no lock is left; say so in the log
+            self._note_line(new, f'timeout after {exc.timeout}s: git ' + ' '.join(str(x) for x in list(exc.cmd)[-3:]))
+            return False
         except (OSError, subprocess.SubprocessError, ValueError):
             return False
 
@@ -439,12 +474,21 @@ class Repo:
     def _note_failure(self, sha: str, p) -> None:
         """Keep the last failed fast-forwards' git messages on this machine (the board only needs True / False, but a
         checkout that stops moving must be explainable afterwards: measured, the message was discarded and lost)."""
+        self._note_line(sha, f"rc={p.returncode} " + ' '.join(p.stderr.decode(errors='replace').split())[:400])
+
+    def _note_line(self, sha: str, text: str) -> None:
+        """One line into the rolling log (the last FF_LOG_KEEP failures) and, when no failure is on record since the last
+        fast-forward that went through, the same line into FF_FIRST_FILE. Why the second file (measured): a checkout
+        that stays stuck fails on every post, the rolling log turned over within the hour, and the line that said why
+        the stall began was gone when someone finally looked."""
         try:
             log = self.cache_dir() / FF_LOG_FILE
             old = log.read_text(encoding='utf-8').splitlines()[-(FF_LOG_KEEP - 1):] if log.is_file() else []
-            msg = ' '.join(p.stderr.decode(errors='replace').split())[:400]
-            old.append(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {sha[:12]} rc={p.returncode} {msg}")
+            line = f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {sha[:12]} {text}"
+            old.append(line)
             log.write_text('\n'.join(old) + '\n', encoding='utf-8')
+            first = self.cache_dir() / FF_FIRST_FILE
+            if not first.is_file(): first.write_text(line + '\n', encoding='utf-8')
         except OSError:
             pass
 
@@ -546,8 +590,27 @@ def _selftest() -> int:
         assert not r.fast_forward(c3, 'owner') and head_of() == c2 and dirty()          # staged = c3's event, HEAD stayed
         ff_log = r.cache_dir() / FF_LOG_FILE
         _check(ff_log.is_file() and 'main.lock' in ff_log.read_text(), 'ff-log: git message kept')
+        # the first failure of a streak stays readable after later failures have been added to the rolling log, and
+        # a fast-forward that goes through clears it
+        ff_first = r.cache_dir() / FF_FIRST_FILE
+        first_line = ff_first.read_text() if ff_first.is_file() else ''
+        r._note_line(c3, 'rc=1 a later failure of the same streak')                              # another failure in a row
+        _check(first_line.strip() and 'main.lock' in first_line and ff_first.read_text() == first_line
+               and ff_log.read_text().splitlines()[-1].endswith('a later failure of the same streak'),
+               'ff-first: first failure of a streak kept')
         ref_lock.unlink()
         _check(r.fast_forward(c3, 'owner') and head_of() == c3 and not dirty(), 'interrupted-ff: next fast-forward completes')
+        _check(not ff_first.exists(), 'ff-first: cleared by a fast-forward that went through')
+        # a git that runs out of time is told to stop before it is killed (a killed git leaves its index.lock behind)
+        marker = base / 'term-marker'
+        try:
+            run_stop_first([sys.executable, '-c', 'import pathlib, signal, sys, time\n'
+                            'signal.signal(signal.SIGTERM, lambda *a: (pathlib.Path(sys.argv[1]).write_text("term"), sys.exit(0)))\n'
+                            'time.sleep(60)\n', str(marker)], timeout=1)
+            timed_out = False
+        except subprocess.TimeoutExpired:
+            timed_out = True
+        _check(timed_out and marker.is_file(), 'git-timeout: stop signal first')
         # someone's work is never folded into HEAD: an unstaged change on top of the interrupted state, or a staged
         # change that is no commit's tree, keeps the checkout where it is
         rel5 = 'events/p/t/20260101T000004Z--e5.json'; c4 = r.commit(c3, rel5, r.write_blob(rel5, ev(5))); assert r.push(c4)
