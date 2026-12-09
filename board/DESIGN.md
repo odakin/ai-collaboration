@@ -299,6 +299,18 @@ for what is not a request, or where one machine is enough, because a pickup cost
 from every machine except its own. So a session counts as ended only where its transcript is: not live, and quiet for
 half an hour, since an app restart is not an end. Other machines report unknown and leave it to the machine that can see.
 
+**Releasing a pickup early** (CONTRACT.md#pickup-release). Two hours turned out to be long when the picker was a window
+that closed, or a window's background job that went on picking under its name after the window stopped: the session
+that would have done the work was refused for the full hold (measured). The same rule as above decides who may end it:
+the holder's own window, or the holder's machine once its record reads that window as ended (a per-machine job, so
+nothing depends on someone remembering), or the owner's verbatim words when no machine can tell. The release names one
+pickup event and is checked in `_validate_post` like the pickup itself, so it never reinterprets history. Rejected:
+**shorter holds renewed by a live window** (each renewal is a commit, the same cost as pushing heartbeats; a background
+job that outlives its window would renew forever; renewals woken late let the hold lapse, as measured for claims);
+**a shared list of live sessions per machine** (a second transport beside the board's own, and an hourly beat is too
+coarse for a two-hour hold); **lowering the hold** alone (it only shortens the wait, and a live picker loses its hold
+sooner). The same per-machine reading also refuses a new pickup, claim or touch under a window that has ended there.
+
 ## Rejected alternatives
 
 - **A shared mutable `BOARD.md`**: a merge hotspot that invites accidental overwrite.

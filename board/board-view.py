@@ -305,9 +305,9 @@ def event_brief(event):
             ('event_id', 'kind', 'created_at', 'actor', 'summary', 'references', 'deliverables', 'reply_to')}
 
 
-# Notes the engine posts by itself (board.py CODEX_LAUNCHED / PICKUP, and touch declarations): views count them instead
+# Notes the engine posts by itself (board.py CODEX_LAUNCHED / PICKUP / PICKUP_RELEASE, and touch declarations): views count them instead
 # of listing them, so a requester's note that changes the work is not buried under launch and pickup marks.
-TOOL_NOTE_PREFIXES = ('起動した:', '引き受けた:')
+TOOL_NOTE_PREFIXES = ('起動した:', '引き受けた:', '引き受けを手放した:')
 NOTE_INBOX_MAX = 5   # inbox lists at most this many notes per request, newest first; show lists them all
 
 

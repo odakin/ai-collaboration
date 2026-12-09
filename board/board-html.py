@@ -512,13 +512,15 @@ const store = {
 // 押して受付の待ち行列に渡す
 const HAND = DATA.handoff || null;
 const handStates = new Map(Object.entries(HAND?.states || {}));   // request id → queued (渡した) | started (受付が worker を起こした)
-// 引き受けの印 (board.py pickup = 依頼が動くか 2 時間で切れる。 判定は board.py の live_pickup と同じ)
-const PICKUP = '引き受けた:', PICKUP_HOLD_MS = 2 * 3600e3, PICKUP_RESET = new Set(['request', 'claim', 'submit', 'accept', 'revise', 'release', 'blocker', 'handover', 'abandoned']);
+// 引き受けの印 (board.py pickup = 依頼が動くか 2 時間で切れるか、 その印を名指す手放しの note で切れる。 判定は board.py の live_pickup と同じ)
+const PICKUP = '引き受けた:', PICKUP_RELEASE = '引き受けを手放した:', PICKUP_HOLD_MS = 2 * 3600e3, PICKUP_RESET = new Set(['request', 'claim', 'submit', 'accept', 'revise', 'release', 'blocker', 'handover', 'abandoned']);
 function pickedBy(t){
   const rid = t.workflow?.request_id; if (!rid || t.closed) return null;
   const evs = t.events.filter(e => e.request_id === rid); let last = -1;
   evs.forEach((e, i) => { if (PICKUP_RESET.has(e.kind) || (e.kind === 'update' && e.reply_to)) last = i; });
-  return evs.slice(last + 1).find(e => e.kind === 'note' && (e.summary || '').startsWith(PICKUP) && Date.now() - Date.parse(e.created_at) < PICKUP_HOLD_MS) || null;
+  const tail = evs.slice(last + 1);
+  const released = new Set(tail.filter(e => e.kind === 'note' && (e.summary || '').startsWith(PICKUP_RELEASE)).map(e => (e.summary.slice(PICKUP_RELEASE.length).trim().split(/\s+/)[0] || '')));
+  return tail.find(e => e.kind === 'note' && (e.summary || '').startsWith(PICKUP) && !released.has(e.event_id) && Date.now() - Date.parse(e.created_at) < PICKUP_HOLD_MS) || null;
 }
 const stranded = w => !!(HAND?.stranded || []).includes(w?.request_id);   // 宛先の session が終わった依頼 (board-serve が判定)
 const handable = w => !!(HAND && w && w.request_id && ['requested', 'stale', 'submitted', 'blocked'].includes(w.status) && (/^role-/.test(w.waiting_on?.session_id || '') || stranded(w)));

@@ -61,6 +61,11 @@ PICKUP='引き受けた:'                                      # the note `picku
 PICKUP_HOLD_H=2                                           # a pickup holds until the request's next transition or this many hours
 PICKUP_STATES=('requested','stale','submitted','blocked') # the next move is waiting for someone: a pickup says who takes it
 PICKUP_RESET={'request','claim','submit','accept','revise','release','blocker','handover','abandoned'}   # kinds that move the request on
+PICKUP_RELEASE='引き受けを手放した:'                        # a note that ends one named pickup before its hold runs out (CONTRACT.md#pickup-release)
+PICKUP_RELEASE_BASES=('self','ended','owner')             # its own window (pickup --release) / the holder's machine after that window ended (release-ended) / the owner's words (pickup --takeover)
+OWNER_QUOTE_MIN=6                                         # pickup --takeover: the owner's words, at least this many characters (a short "yes" matches too much)
+RELEASE_ENDED_SESSION='board-janitor'                     # the session id `release-ended` posts under (one per machine: its instance says which)
+RELEASE_ENDED_LOG='release-ended.jsonl'                   # under the board checkout's .local/: what each `release-ended` run found and did
 SESSION_ENDED_QUIET_S=1800                                # a session counts as ended only after this long without a transcript write
 
 
@@ -588,18 +593,107 @@ class PickupTaken(ValueError):
     """A pickup refused because another session holds the request or the request has moved on (`pickup` exits 2)."""
 
 
+def is_pickup(e):
+    return (e or {}).get('kind')=='note' and ((e or {}).get('summary') or '').startswith(PICKUP)
+
+
+def pickup_release_target(e):
+    """The pickup event id a release note names (the first word after PICKUP_RELEASE), or None: not a release note."""
+    if (e or {}).get('kind')!='note': return None
+    s=(e.get('summary') or '')
+    if not s.startswith(PICKUP_RELEASE): return None
+    words=s[len(PICKUP_RELEASE):].split()
+    return words[0] if words else None
+
+
+def detail_value(e, key):
+    """The value of the first `key: value` line of an event's details, or ''."""
+    for line in str((e or {}).get('details') or '').splitlines():
+        k,sep,v=line.partition(':')
+        if sep and k.strip()==key: return v.strip()
+    return ''
+
+
 def live_pickup(events, request_id, now=None):
     """The pickup note that holds `request_id` now, or None: the first one after the request's last transition (the
-    thread's events are in commit order, so every machine reads the same first one), younger than PICKUP_HOLD_H."""
+    thread's events are in commit order, so every machine reads the same first one), younger than PICKUP_HOLD_H and
+    not named by a release note after it (CONTRACT.md#pickup-release; the release was checked when it was posted)."""
     now=now or view.now_utc()
     evs=[e for e in events if e.get('request_id')==request_id]
     last=-1
     for i,e in enumerate(evs):
         if e.get('kind') in PICKUP_RESET or (e.get('kind')=='update' and e.get('reply_to')): last=i
-    for e in evs[last+1:]:
-        if e.get('kind')=='note' and (e.get('summary') or '').startswith(PICKUP):
+    tail=evs[last+1:]
+    released={pickup_release_target(e) for e in tail}-{None}
+    for e in tail:
+        if is_pickup(e) and e['event_id'] not in released:
             if (now-view.parse_ts(e['created_at'])).total_seconds()<PICKUP_HOLD_H*3600: return e
     return None
+
+
+def holder_native(actor):
+    """The native id behind a pickup's or claim's actor: its session id when native, else the head of its session name
+    (a role post names its window there), or ''."""
+    sid=str((actor or {}).get('session_id') or '')
+    if sid and not is_role(sid) and re.fullmatch(r'[0-9a-f]{8}[0-9a-f-]*',sid): return sid
+    return _native8(actor)
+
+
+def last_post_by(events, agent, native):
+    """created_at of the newest event posted under the window `native` (by its first 8 characters), or None."""
+    n8=(native or '')[:8]
+    if len(n8)<8: return None
+    ts=[e['created_at'] for e in events if (e.get('actor') or {}).get('agent')==agent and holder_native(e.get('actor'))[:8]==n8]
+    return max(ts) if ts else None
+
+
+def owner_quote_found(event, quote):
+    """Whether the owner said `quote` in one prompt of the transcript the release names (`owner-session`, a window on
+    this machine) or else of the window posting it. False when this machine cannot read that transcript."""
+    try:
+        ot=_owner_turn()
+        named=detail_value(event,'owner-session')
+        if os.environ.get(REQUESTER_TRANSCRIPT_ENV): path=os.environ[REQUESTER_TRANSCRIPT_ENV]
+        elif named: path=ot.transcript_for(named)
+        else: path=requester_transcript(event['actor'].get('agent'),event['actor'].get('session_id'))
+        return bool(path) and bool(ot.find_quote(path,quote)['found'])
+    except Exception:
+        return False
+
+
+def pickup_release_problem(events, same, event, now=None):
+    """Why the release note `event` may not end the pickup it names, or None (CONTRACT.md#pickup-release). Checked on
+    the posting machine, the one that can tell: its own window (self), the holder's machine once this machine's record
+    says that window ended (ended), or the owner's words found in a transcript here and a holder not live here (owner)."""
+    now=now or view.now_utc()
+    pid=pickup_release_target(event)
+    basis=detail_value(event,'release-basis')
+    held=live_pickup(same,event.get('request_id'),now)
+    if not pid or held is None or held['event_id']!=pid:
+        return f"手放せない: {pid or '(印の id が無い)'} は今この依頼を持つ印でない (もう切れたか、 依頼が動いたか、 別の印)"
+    h=held['actor']; me=event['actor']
+    native=holder_native(h)
+    if basis=='self':
+        if same_session(_actor(held),_actor(event)): return None
+        return '手放せない: 自分の印でない (--release は自分の印だけ。 終わった窓の印は release-ended、 別の機械の窓は --takeover --owner-quote)'
+    if basis=='ended':
+        if me.get('instance')!=h.get('instance'):
+            return f"手放せない: 印は {h.get('instance')} の窓のもの (終わったかを確かめられるのはその機械だけ)"
+        st=session_state(h.get('agent'),native)
+        if st!='ended': return f"手放せない: 窓 {native[:8] or '?'} はこの機械の記録で {st} (終わったと確かめられない)"
+        last=last_post_by(events,h.get('agent'),native)
+        if last and (now-view.parse_ts(last)).total_seconds()<SESSION_ENDED_QUIET_S:
+            return f'手放せない: 窓 {native[:8]} の名前の書き込みが {last} にある ({SESSION_ENDED_QUIET_S//60} 分たってから)'
+        return None
+    if basis=='owner':
+        quote=' '.join(detail_value(event,'owner-quote').split())
+        if len(quote)<OWNER_QUOTE_MIN: return f'手放せない: 本人の言葉 (owner-quote) が無いか {OWNER_QUOTE_MIN} 字より短い'
+        if session_state(h.get('agent'),native)=='live':
+            return f'手放せない: 窓 {native[:8]} はこの機械で生きている (本人の言葉でも、 生きている窓の印は越えない)'
+        if not owner_quote_found(event,quote):
+            return '手放せない: 本人の言葉をこの機械の会話記録で確かめられない (--owner-quote は発言をそのまま、 別の窓で言われたなら --owner-session にその窓の id)'
+        return None
+    return f"手放せない: release-basis が {basis or '(無い)'} ({' / '.join(PICKUP_RELEASE_BASES)} のどれか)"
 
 
 def pickup_problem(same, event, now=None, *, cfg=None):
@@ -614,7 +708,8 @@ def pickup_problem(same, event, now=None, *, cfg=None):
         return 'Codex の検収役が担当しています。別の製品が受け取る場合は、この依頼で検収役を正式に移してください。'
     held=live_pickup(same,event.get('request_id'),now)
     if held and not same_session(held['actor'],event['actor']):
-        return f"引き受け済み: {_who(held['actor'])} が {held['created_at']} に引き受けた ({PICKUP_HOLD_H} 時間か、 依頼が動くまで)"
+        return (f"引き受け済み: {_who(held['actor'])} が {held['created_at']} に引き受けた ({PICKUP_HOLD_H} 時間か、 依頼が動くか、"
+                f" その印が手放されるまで。 印の窓が閉じているなら CONTRACT.md#pickup-release)")
     return None
 
 
@@ -668,6 +763,11 @@ def _validate_post(dest, event, cfg, ack_receipt=None):
         # Here, not in the reducer: this runs again on every attempt after a rejected push, so of two sessions that pick
         # up at once the later push is refused; history is never reinterpreted.
         why=pickup_problem(same,event,cfg=cfg)
+        if why: raise PickupTaken(why)
+    if pickup_release_target(event) is not None or (event['kind']=='note' and (event.get('summary') or '').startswith(PICKUP_RELEASE)):
+        # Here too, so of a release and a second pickup at once the push order decides, and an ended window is judged
+        # again on every attempt by the machine posting it.
+        why=pickup_release_problem(events,same,event)
         if why: raise PickupTaken(why)
     if event['kind']=='submit':
         current=reduce_workflow(same,view.now_utc())
@@ -768,9 +868,12 @@ def _post_clone(root, event, rel, *, before_push=None, landed=None, ack_receipt=
         raise exhausted_post_error(event,pushed.stderr.decode(errors='replace'))
 
 
+SESSION_MODEL_LIB_ENV='AGENT_BOARD_SESSION_MODEL_LIB'   # tests run on a copy of this dir: the companion's path (as OWNER_TURN_LIB_ENV)
+
+
 def _session_model():
     """Optional companion tool (layer-1 claude-config, cloned next to this engine). Raises when it is absent."""
-    lib=ENGINE.parent.parent/'claude-config'/'scripts'/'lib'/'session_model.py'
+    lib=os.environ.get(SESSION_MODEL_LIB_ENV) or ENGINE.parent.parent/'claude-config'/'scripts'/'lib'/'session_model.py'
     spec=importlib.util.spec_from_file_location('session_model',lib); sm=importlib.util.module_from_spec(spec); spec.loader.exec_module(sm)
     return sm
 
@@ -3515,7 +3618,7 @@ def run_codex_launch(a, request_id, argv, env):
     return out
 
 
-def post_request_note(a, request_id, summary, label='起動の記録'):
+def post_request_note(a, request_id, summary, label='起動の記録', details=None):
     import copy
     if a.policy=='encrypted-metadata-only':
         print('  (不透明な thread なので起動の記録は掲示板に載せない = 他の機械からは起動済みが見えない)'); return
@@ -3525,6 +3628,7 @@ def post_request_note(a, request_id, summary, label='起動の記録'):
     n=copy.copy(a); n.command='note'; n.request=request_id; n.reply_to=None; n.event_id=None; n.touch=None
     n.deliverable=[]; n.reference=[]; n.acceptance=None; n.summary=summary; n.to=None; n.to_session=None
     ev=event_from(n,events)
+    if details: ev['details']='\n'.join(x for x in (ev.get('details'),details) if x)[:4000]
     from board_schema import errors
     same=[e for e in events if e['project']['key']==ev['project']['key'] and e['thread_id']==ev['thread_id']]
     if summary.startswith(PICKUP) and cfg.get('review_routes'):
@@ -3561,9 +3665,99 @@ def cmd_pickup(a):
     if req['source_policy']!='ordinary':
         raise ValueError('不透明な thread には引き受けの印を載せない (掲示板に任意の文を書けない = source 側の窓口で分担する)')
     a.policy=req['source_policy']; a.project=req['project']['key']
-    try: post_request_note(a,a.request,f"{PICKUP} {(a.summary or '').strip() or '受け持つ'}",label='引き受けの印')
+    release=getattr(a,'release',False); takeover=getattr(a,'takeover',None)
+    if release and takeover: raise ValueError('pickup: --release と --takeover は一緒に使わない')
+    if takeover and not getattr(a,'owner_quote',None):
+        raise ValueError('pickup --takeover は --owner-quote に本人の発言をそのまま渡す (別の窓で言われたなら --owner-session にその窓の id)')
+    if not release:
+        ended=ended_poster(a)
+        if ended:
+            print(f'終わった窓の名前では印を書かない: 窓 {ended[:8]} はこの機械の記録で終わっている (CONTRACT.md#pickup-release)')
+            raise SystemExit(2)
+    same=[e for e in events if e.get('request_id')==a.request]
+    try:
+        if release:
+            held=live_pickup(same,a.request)
+            if held is None:
+                print('手放す印が無い (もう切れたか、 依頼が動いた)'); return
+            why=(a.summary or '').strip()
+            post_request_note(a,a.request,f"{PICKUP_RELEASE} {held['event_id']} (自分の印を手放す{': '+why if why else ''})",
+                              label='引き受けの手放し',details='release-basis: self')
+            return
+        if takeover:
+            sess=(getattr(a,'owner_session',None) or '').strip()
+            quote=' '.join(a.owner_quote.split())
+            post_request_note(a,a.request,f"{PICKUP_RELEASE} {takeover} (本人の言葉で越える: 「{quote[:300]}」)",
+                              label='引き受けの手放し (本人の言葉)',
+                              details='\n'.join(x for x in ('release-basis: owner','owner-quote: '+quote,
+                                                            'owner-session: '+sess if sess else '') if x))
+        post_request_note(a,a.request,f"{PICKUP} {(a.summary or '').strip() or '受け持つ'}",label='引き受けの印')
     except PickupTaken as ex:
         print(ex); raise SystemExit(2)
+
+
+def ended_poster(a):
+    """The native id a new mark (pickup, claim, touch) would be written under that this machine's record says has
+    ended, or '': the window running this command (CLAUDE_CODE_SESSION_ID, inherited by its background jobs), the
+    --session when native, or the window a role post names in --session-name. Measured: a window's background watcher
+    went on writing pickups under that window's id after the window stopped (CONTRACT.md#pickup-release)."""
+    if a.agent!='claude': return ''
+    s=a.session or ''
+    ids=[os.environ.get('CLAUDE_CODE_SESSION_ID') or '',
+         _native8({'session_id':s,'task':a.session_name or ''}) if is_role(s) else s]
+    for sid in ids:
+        if sid and len(sid)>=8 and session_state('claude',sid)=='ended': return sid
+    return ''
+
+
+def cmd_release_ended(a):
+    """`release-ended`: on this machine, end the pickups of this machine's windows that have ended (the holder's
+    machine is the only one that can tell, CONTRACT.md#pickup-release). Each run appends what it found and did to
+    <root>/.local/release-ended.jsonl. It writes release notes only once --write-after has passed; before that (or
+    without it) it records the candidates only, so a wrong reading shows in the log before it touches the board."""
+    import copy
+    now=view.now_utc()
+    write=bool(a.write_after) and now>=view.parse_ts(a.write_after)
+    me=a.instance or 'claude@'+view.socket.gethostname().split('.')[0]
+    with snapshot(a.root,fresh=True) as dest: events=read(dest)
+    by_req={}
+    for e in events: by_req.setdefault(e.get('request_id'),[]).append(e)
+    rows=[]
+    for req in (e for e in events if e.get('kind')=='request' and e.get('source_policy')=='ordinary'):
+        held=live_pickup(by_req.get(req['event_id'],[]),req['event_id'],now)
+        if held is None: continue
+        h=held['actor']
+        if h.get('instance')!=me or h.get('agent')!='claude': continue
+        native=holder_native(h)
+        st=session_state('claude',native)
+        row={'at':view.iso_z(now),'request':req['event_id'],'project':req['project']['key'],'pickup':held['event_id'],
+             'holder':native,'state':st}
+        if st!='ended':
+            continue
+        last=last_post_by(events,'claude',native)
+        if last and (now-view.parse_ts(last)).total_seconds()<SESSION_ENDED_QUIET_S:
+            rows.append(dict(row,action=f'wait (last post {last})')); continue
+        if not write:
+            rows.append(dict(row,action='record-only')); continue
+        n=copy.copy(a); n.agent='claude'; n.session=RELEASE_ENDED_SESSION; n.session_name='release-ended'; n.instance=me
+        n.policy='ordinary'; n.project=req['project']['key']
+        try:
+            post_request_note(n,req['event_id'],
+                              f"{PICKUP_RELEASE} {held['event_id']} (窓 {native[:8]} はこの機械で終わった = 生きている session の一覧に無く、 会話記録が {SESSION_ENDED_QUIET_S//60} 分以上止まっている)",
+                              label='引き受けの解除',details=f'release-basis: ended\nended-window: {native}\nended-instance: {me}')
+            rows.append(dict(row,action='released'))
+        except Exception as ex:
+            rows.append(dict(row,action=f'refused: {ex}'))
+    log=Path(a.root)/'.local'/RELEASE_ENDED_LOG
+    try:
+        log.parent.mkdir(parents=True,exist_ok=True)
+        with log.open('a',encoding='utf-8') as fh:
+            for r in rows: fh.write(json.dumps(r,ensure_ascii=False)+'\n')
+            fh.write(json.dumps({'at':view.iso_z(now),'run':'write' if write else 'record-only','instance':me,'candidates':len(rows)},ensure_ascii=False)+'\n')
+    except OSError as ex:
+        print(f'⚠️ 記録を書けない ({log}): {ex}',file=sys.stderr)
+    for r in rows: print(f"{r['action']}: {r['project']} {r['request']} の印 {r['pickup']} (窓 {r['holder'][:8]})")
+    print(f"release-ended: {'書く' if write else '記録だけ'}、 候補 {len(rows)} 件 ({me})")
 
 
 def cmd_launch(a):
@@ -4119,7 +4313,7 @@ def inbox_show(a, root, *, board_name=None, collect=None):
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('command',choices=sorted(KINDS|{'inbox','show','retry','sessions','watch','touch','untouch','touching','boards','init','launch','pickup','approve-edit','edit-approvals','codex-reconcile','git-preflight'}))
+    ap.add_argument('command',choices=sorted(KINDS|{'inbox','show','retry','sessions','watch','touch','untouch','touching','boards','init','launch','pickup','release-ended','approve-edit','edit-approvals','codex-reconcile','git-preflight'}))
     ap.add_argument('--root',type=Path,help='the board directory (holds board.json and events/)')
     ap.add_argument('--direction-digest', help='digest of the existing, case-specific direction scope')
     ap.add_argument('--routine-receipt', metavar='PROFILE', help='use the registered ordinary receipt window')
@@ -4192,6 +4386,11 @@ def main():
     ap.add_argument('--stage-reason',help='request --stage exempt: \'<item number 1-8 of policy-before-implementation.md'
                     '#no-policy-stage>: <one line>\'')
     ap.add_argument('--lease-hours',type=float,default=12)
+    ap.add_argument('--release',action='store_true',help='pickup: end your own current pickup on --request (CONTRACT.md#pickup-release)')
+    ap.add_argument('--takeover',metavar='PICKUP_ID',help="pickup: end another window's pickup on the owner's words, then pick up (needs --owner-quote; CONTRACT.md#pickup-release)")
+    ap.add_argument('--owner-quote',help='pickup --takeover: the owner\'s words, verbatim, as said in a window on this machine')
+    ap.add_argument('--owner-session',help='pickup --takeover: the window (native id) where the owner said them, when it is not this one')
+    ap.add_argument('--write-after',metavar='ISO_TIME',help='release-ended: post releases only from this time on; before it (or without it) record the candidates only')
     ap.add_argument('--sync',action='store_true',help='read latest remote inbox in an isolated checkout')
     ap.add_argument('--verify-review-window',metavar='FULL_ID',help='show --sync: verify the legacy standing claim and its two native confirmations')
     ap.add_argument('--wrap-ready',action='store_true',help='show --sync: check only whether the current Codex thread has finished this assignment')
@@ -4300,6 +4499,8 @@ def main():
         if not a.request: ap.error('approve-edit needs --request (the request whose submission you reviewed)')
         a.command='note'
         a.summary=a.summary or f"保護された file の承認 (検収係): {Path(a.file or '?').name}"
+    if a.command=='release-ended':   # an unattended job: it posts as this machine's janitor, never as a window
+        a.agent=a.agent or 'claude'; a.session=a.session or RELEASE_ENDED_SESSION
     if not a.agent: ap.error('--agent is required')
     if not a.session and a.agent=='codex': a.session=os.environ.get('CODEX_THREAD_ID')
     if not a.session and a.agent=='claude': a.session=os.environ.get('CLAUDE_CODE_SESSION_ID')  # native UUID the harness exports (desktop + CLI)
@@ -4381,6 +4582,8 @@ def main():
         cmd_codex_reconcile(a); return
     if a.command=='pickup':
         cmd_pickup(a); return
+    if a.command=='release-ended':
+        cmd_release_ended(a); return
     if a.command == 'touching':
         # Read-only. With --path the verdict covers the whole board (a file is one file whichever thread declared it);
         # --project / --thread narrow only the listing. Exit 2 = an earlier session holds a path, 3 = --wait timed out.
@@ -4569,6 +4772,11 @@ def main():
     if touch_cmd and (a.policy!='ordinary' or a.request or not a.thread or not a.project):
         ap.error(f'{touch_cmd} needs --policy ordinary, --project and --thread (no --request): paths are metadata, restricted posts carry none')
     if a.command=='touch' and not a.path: ap.error('touch needs --path')
+    if a.command in ('claim','touch'):
+        ended=ended_poster(a)
+        if ended:
+            print(f'終わった窓の名前では {a.command} を書かない: 窓 {ended[:8]} はこの機械の記録で終わっている (CONTRACT.md#pickup-release)',file=sys.stderr)
+            raise SystemExit(2)
     source_gate(a.source,a.policy) # before constructing an event or temporary files
     outbox=outbox_dir(a.root)
     if a.command=='retry':

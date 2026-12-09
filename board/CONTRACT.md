@@ -1070,14 +1070,49 @@ python3 board.py pickup --root <board> --agent claude --session <id> --request <
 
 `pickup` posts a `note` beginning `引き受けた:`. The check runs on every attempt against the board as just fetched, also
 after a rejected push, so pushes decide: of two pickups at once exactly one lands, on any number of machines. The first
-pickup after the request's last transition holds it until the next transition or two hours, whichever comes first; the
-same session may post again. It is not a claim: a worker still claims, a reviewer still accepts. `GET /due` and the
-viewer's button leave a picked-up request out. Requests from restricted sources take no pickup (the board cannot carry
-free text for them).
+pickup after the request's last transition holds it until the next transition, two hours, or a release note that names
+it ([#pickup-release](#pickup-release)), whichever comes first; the same session may post again. It is not a claim: a
+worker still claims, a reviewer still accepts. `GET /due` and the viewer's button leave a picked-up request out.
+Requests from restricted sources take no pickup (the board cannot carry free text for them).
 
 On an ordinary owner-board Codex app request with a Codex reviewer, a consultation or review pickup is reserved
 for that product. A coordinator using another product can relay the work or arrange an authorized reviewer
 handover. This keeps the assigned review visible to the recipient while preserving the reviewer's authority.
+
+### <a id="pickup-release"></a>Ending a pickup before its two hours
+
+A pickup outlives the window that wrote it: a window that closes, or a background job that goes on writing under a
+window's name after the window stopped, held the request for the full two hours and refused the session that would
+have done the work (measured). Three posts end one named pickup early. Each is a `note` beginning `引き受けを手放した:
+<pickup event id>`, checked like a pickup on every attempt against the board as just fetched, on the posting machine:
+
+```sh
+python3 board.py pickup --agent claude --session <id> --request <request id> --release --summary '<where the work went>'
+python3 board.py release-ended --root <board>          # unattended, on each machine; records only until --write-after
+python3 board.py pickup --agent claude --session <id> --request <request id> --takeover <pickup id> \
+  --owner-quote '<the owner's words, verbatim>' [--owner-session <the window where they were said>]
+```
+
+- **Its own window** (`--release`, `release-basis: self`): the window that holds the pickup, for example a coordinator
+  that hands the request to a review desk. Releasing someone else's pickup this way is refused.
+- **The holder's machine, once that window has ended** (`release-ended`, `release-basis: ended`): only a machine that
+  holds a window's transcript can tell that it ended, so the release must come from the same `instance` as the pickup.
+  It is refused unless that machine reads the window as ended (not in any config dir's live registry, its transcript
+  quiet for `SESSION_ENDED_QUIET_S`) and no post under that window's name is younger than the same span. Another
+  machine reads `unknown` and posts nothing. The command posts as `board-janitor`, writes what it found to
+  `<root>/.local/release-ended.jsonl`, and only records candidates until the time given by `--write-after` (an owner's
+  wiring runs it every few minutes on every machine and starts writing after a few days of records).
+- **The owner's words** (`--takeover`, `release-basis: owner`): when the holder's machine is off or cannot be read, the
+  owner's own sentence that the window is gone ends the pickup, and the same command picks up. The words are checked
+  against one owner prompt in a transcript on this machine (this window's, or the one `--owner-session` names), must be
+  at least `OWNER_QUOTE_MIN` characters, and are refused while this machine reads the holder as live.
+
+A release ends only the pickup it names; a pickup written after it holds as usual, the original holder's included. A
+window this machine reads as ended may not write a new mark: `pickup`, `claim` and `touch` under its id (the
+`CLAUDE_CODE_SESSION_ID` its background jobs inherit, a native `--session`, or the window a role post names in
+`--session-name`) exit 2. General rule and the measured case: layer-1
+[`multi-session-coordination.md#pending-item-claims`](../../claude-config/conventions/multi-session-coordination.md#pending-item-claims)
+(liveness is per machine).
 
 ## <a id="item-claims"></a>Claiming a pending item that is not a file
 

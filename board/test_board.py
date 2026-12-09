@@ -596,6 +596,208 @@ class EffortCapNote(unittest.TestCase):
         with mock.patch.dict(os.environ,env,clear=True):
             self.assertEqual(board.effort_cap_note('max'),'')
 
+class PickupRelease(unittest.TestCase):
+    """CONTRACT.md#pickup-release: a pickup ends early only by a release note that names it, posted by its own window,
+    by the holder's machine once that window has ended there, or on the owner's words. A live window's pickup stays."""
+    HOLDER='0123abcd-0000-4000-8000-00000000000a'   # the window that picked up (native id) on host-a
+    def pick(self, seq, session, instance, minutes_ago):
+        e=event('note',seq,agent='claude'); e['actor'].update(session_id=session,instance=instance,task='coordinator')
+        e['summary']=f'{board.PICKUP} 受け持つ'; e['created_at']=board.view.iso_z(NOW-dt.timedelta(minutes=minutes_ago))
+        return e
+    def rel(self, seq, pid, basis, session, instance, *extra):
+        e=event('note',seq,agent='claude'); e['actor'].update(session_id=session,instance=instance,task='release')
+        e['summary']=f'{board.PICKUP_RELEASE} {pid} (test)'
+        e['details']='\n'.join(('release-basis: '+basis,)+extra)
+        return e
+    def why(self, *a): return board.pickup_release_problem(*a) or ''      # a mutated check returns None: FAIL, not ERROR
+    def why_pickup(self, *a): return board.pickup_problem(*a) or ''
+    def states(self, mapping):
+        from unittest import mock
+        return mock.patch.object(board,'session_state',side_effect=lambda agent,sid: mapping.get((sid or '')[:8],'unknown'))
+    def test_self_release_ends_only_its_own_pickup(self):
+        r,c,sub=chain(); rid=r['request_id']
+        p=self.pick(3,'a-session','claude@host-a',5)
+        mine=self.rel(4,p['event_id'],'self','a-session','claude@host-a')
+        other=self.rel(4,p['event_id'],'self','b-session','claude@host-a')
+        self.assertIsNone(board.pickup_release_problem([r,c,sub,p],[r,c,sub,p],mine))
+        self.assertIn('自分の印でない',self.why([r,c,sub,p],[r,c,sub,p],other))
+        self.assertIsNone(board.live_pickup([r,c,sub,p,mine],rid))
+        self.assertIsNone(board.pickup_problem([r,c,sub,p,mine],self.pick(5,'b-session','claude@host-b',0)))
+        # a release names one pickup: a pickup written after it holds again (the holder's own included)
+        again=self.pick(6,'a-session','claude@host-a',0)
+        self.assertEqual(board.live_pickup([r,c,sub,p,mine,again],rid)['event_id'],again['event_id'])
+    def test_release_must_name_the_current_pickup(self):
+        r,c,sub=chain()
+        p=self.pick(3,'a-session','claude@host-a',5)
+        stale=self.rel(4,'20990101T000000Z-claude-ffffff','self','a-session','claude@host-a')
+        self.assertIn('今この依頼を持つ印でない',self.why([r,c,sub,p],[r,c,sub,p],stale))
+        odd=self.rel(4,p['event_id'],'whatever','a-session','claude@host-a')
+        self.assertIn('release-basis',self.why([r,c,sub,p],[r,c,sub,p],odd))
+    def test_ended_release_only_on_the_holders_machine(self):
+        r,c,sub=chain(); same=[r,c,sub]
+        p=self.pick(3,self.HOLDER,'claude@host-a',45)
+        here=self.rel(4,p['event_id'],'ended','board-janitor','claude@host-a')
+        there=self.rel(4,p['event_id'],'ended','board-janitor','claude@host-b')
+        with self.states({self.HOLDER[:8]:'ended'}):
+            self.assertIsNone(board.pickup_release_problem(same+[p],same+[p],here))
+            self.assertIn('その機械だけ',self.why(same+[p],same+[p],there))
+        # a role post names its window in the session name: read the same way
+        role=self.pick(3,'role-example-desk','claude@host-a',45); role['actor']['task']=self.HOLDER[:8]+' (opus)'
+        with self.states({self.HOLDER[:8]:'ended'}):
+            rel=self.rel(4,role['event_id'],'ended','board-janitor','claude@host-a')
+            self.assertIsNone(board.pickup_release_problem(same+[role],same+[role],rel))
+    def test_live_or_unknown_window_keeps_its_pickup(self):
+        # 生きている窓の印を奪わない: the holder's machine reads it live, or cannot tell (unknown) = no release
+        r,c,sub=chain(); same=[r,c,sub]
+        p=self.pick(3,self.HOLDER,'claude@host-a',45)
+        here=self.rel(4,p['event_id'],'ended','board-janitor','claude@host-a')
+        for st in ('live','unknown'):
+            with self.states({self.HOLDER[:8]:st}):
+                self.assertIn('終わったと確かめられない',self.why(same+[p],same+[p],here))
+                self.assertEqual(board.live_pickup(same+[p],r['request_id'])['event_id'],p['event_id'])
+        # a recent post under that window's name (its background job still writing) waits SESSION_ENDED_QUIET_S
+        fresh=self.pick(3,self.HOLDER,'claude@host-a',10)
+        with self.states({self.HOLDER[:8]:'ended'}):
+            rel=self.rel(4,fresh['event_id'],'ended','board-janitor','claude@host-a')
+            self.assertIn('分たってから',self.why(same+[fresh],same+[fresh],rel))
+    def test_owner_words_take_over_a_window_this_machine_cannot_see(self):
+        from unittest import mock
+        r,c,sub=chain(); same=[r,c,sub]
+        p=self.pick(3,self.HOLDER,'claude@host-a',20)
+        quote='前の窓はもう閉じている'
+        take=self.rel(4,p['event_id'],'owner','desk-session','claude@host-b','owner-quote: '+quote)
+        short=self.rel(4,p['event_id'],'owner','desk-session','claude@host-b','owner-quote: はい')
+        with self.states({}), mock.patch.object(board,'owner_quote_found',return_value=True) as found:
+            self.assertIsNone(board.pickup_release_problem(same+[p],same+[p],take))
+            self.assertTrue(found.called)                       # the words were checked at all
+            self.assertEqual(found.call_args[0][1],quote)
+            self.assertIn('短い',self.why(same+[p],same+[p],short))
+        with self.states({}), mock.patch.object(board,'owner_quote_found',return_value=False):
+            self.assertIn('確かめられない',self.why(same+[p],same+[p],take))
+        with self.states({self.HOLDER[:8]:'live'}), mock.patch.object(board,'owner_quote_found',return_value=True):
+            self.assertIn('生きている',self.why(same+[p],same+[p],take))
+    def test_closed_window_case_passes_after_release(self):
+        # The measured case: a coordinator window on host-a picked up a submission and stopped; the review desk on
+        # host-b was refused until the two hours ran out. With host-a's release, the desk's pickup goes through.
+        r,c,sub=chain(); same=[r,c,sub]
+        p=self.pick(3,self.HOLDER,'claude@host-a',40)
+        desk=self.pick(5,'role-example-desk','claude@host-b',0); desk['actor']['task']='89abcdef (opus)'
+        self.assertIn('引き受け済み',self.why_pickup(same+[p],desk))
+        here=self.rel(4,p['event_id'],'ended','board-janitor','claude@host-a')
+        with self.states({self.HOLDER[:8]:'ended'}):
+            self.assertIsNone(board.pickup_release_problem(same+[p],same+[p],here))
+        self.assertIsNone(board.pickup_problem(same+[p,here],desk))
+    def test_ended_poster(self):
+        import argparse, os
+        from unittest import mock
+        def ns(session, name=None): return argparse.Namespace(agent='claude',session=session,session_name=name)
+        env={k:v for k,v in os.environ.items() if k!='CLAUDE_CODE_SESSION_ID'}
+        with mock.patch.dict(os.environ,env,clear=True), self.states({self.HOLDER[:8]:'ended','89abcdef':'live'}):
+            self.assertEqual(board.ended_poster(ns(self.HOLDER)),self.HOLDER)
+            self.assertEqual(board.ended_poster(ns('role-example-desk',self.HOLDER[:8]+' (opus)')),self.HOLDER[:8])
+            self.assertEqual(board.ended_poster(ns('89abcdef-0000-4000-8000-000000000001')),'')
+            self.assertEqual(board.ended_poster(argparse.Namespace(agent='codex',session=self.HOLDER,session_name=None)),'')
+        with mock.patch.dict(os.environ,dict(env,CLAUDE_CODE_SESSION_ID=self.HOLDER),clear=True), self.states({self.HOLDER[:8]:'ended'}):
+            self.assertEqual(board.ended_poster(ns('role-example-desk','worker')),self.HOLDER)   # a background job of the ended window
+
+class PickupReleaseCLI(unittest.TestCase):
+    """release-ended, pickup --release / --takeover and the ended-window refusal, through the CLI on a pushed board
+    with a fixture session registry (CLAUDE_SESSIONS_DIR / CLAUDE_PROJECTS_DIR, as in SessionState)."""
+    ENDED='4567cdef-0000-4000-8000-000000000002'; LIVE='0123abcd-0000-4000-8000-000000000001'
+    def setUp(self):
+        import os, sys, time
+        lib=os.environ.get(board.SESSION_MODEL_LIB_ENV) or board.ENGINE.parent.parent/'claude-config'/'scripts'/'lib'/'session_model.py'
+        if not Path(lib).is_file():
+            self.skipTest('layer-1 session_model.py not installed')
+        self.sys=sys
+        self.tmp=tempfile.TemporaryDirectory(prefix='board-release-'); base=Path(self.tmp.name)
+        self.root=base/'board'; remote=base/'remote.git'
+        subprocess.run(['git','init','--bare','-q','-b','main',str(remote)],check=True)
+        subprocess.run(['git','init','-q','-b','main',str(self.root)],check=True)
+        for k,v in [('user.name','Fixture'),('user.email','fixture@example.invalid')]: board.run(self.root,'config',k,v)
+        (self.root/'board.json').write_text(json.dumps({'board_format':1,'audience':'owner','encryption':'none'}))
+        board.run(self.root,'add','board.json'); board.run(self.root,'commit','-q','-m','init')
+        board.run(self.root,'remote','add','origin',str(remote)); board.run(self.root,'push','-q','-u','origin','main')
+        reg=base/'reg'; (reg/'sessions').mkdir(parents=True); (reg/'projects'/'-w-p').mkdir(parents=True)
+        (reg/'sessions'/'1.json').write_text(json.dumps({'pid':os.getpid(),'sessionId':self.LIVE,'cwd':'/w/p'}))
+        for sid in (self.LIVE,self.ENDED): (reg/'projects'/'-w-p'/f'{sid}.jsonl').write_text('{}\n')
+        os.utime(reg/'projects'/'-w-p'/f'{self.ENDED}.jsonl',(time.time()-7200,time.time()-7200))
+        keys=('CLAUDE_SESSIONS_DIR','CLAUDE_PROJECTS_DIR','AGENT_BOARD_CACHE_DIR','CLAUDE_CODE_SESSION_ID',board.REQUESTER_TRANSCRIPT_ENV)
+        self.saved={k:os.environ.get(k) for k in keys}
+        os.environ.update(CLAUDE_SESSIONS_DIR=str(reg/'sessions'),CLAUDE_PROJECTS_DIR=str(reg/'projects'),AGENT_BOARD_CACHE_DIR=str(base/'cache'))
+        for k in ('CLAUDE_CODE_SESSION_ID',board.REQUESTER_TRANSCRIPT_ENV): os.environ.pop(k,None)
+        self.base=base
+        r,c,sub=chain(); self.rid=r['request_id']
+        for e in (r,c,sub): board.post(self.root,e)
+    def tearDown(self):
+        import os
+        for k,v in self.saved.items():
+            if v is None: os.environ.pop(k,None)
+            else: os.environ[k]=v
+        self.tmp.cleanup()
+    def pick(self, seq, session, minutes_ago, instance='claude@host-a'):
+        e=event('note',seq,agent='claude'); e['actor'].update(session_id=session,instance=instance,task='coordinator')
+        e['summary']=f'{board.PICKUP} 受け持つ'; e['created_at']=board.view.iso_z(NOW-dt.timedelta(minutes=minutes_ago))
+        board.post(self.root,e); return e
+    def cli(self, *args, env=None):
+        import os
+        return subprocess.run([self.sys.executable,str(board.ENGINE/'board.py'),*args,'--root',str(self.root)],
+                              capture_output=True,text=True,env=dict(os.environ,**(env or {})))
+    def held(self):
+        with board.snapshot(self.root,fresh=True) as snap:
+            return board.live_pickup(board.read(snap),self.rid)
+    def log(self):
+        p=self.root/'.local'/board.RELEASE_ENDED_LOG
+        return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+    def test_release_ended_records_first_then_writes_and_spares_live_windows(self):
+        dead=self.pick(3,self.ENDED,45)
+        out=self.cli('release-ended','--instance','claude@host-a')
+        self.assertEqual(out.returncode,0,out.stderr); self.assertIn('記録だけ',out.stdout)
+        self.assertEqual((self.held() or {}).get('event_id'),dead['event_id'])                       # nothing posted yet
+        self.assertEqual([x.get('action') for x in self.log() if 'pickup' in x],['record-only'])
+        later=board.view.iso_z(NOW+dt.timedelta(days=3))
+        self.assertIn('記録だけ',self.cli('release-ended','--instance','claude@host-a','--write-after',later).stdout)
+        self.assertEqual((self.held() or {}).get('event_id'),dead['event_id'])
+        other=self.cli('release-ended','--instance','claude@host-b','--write-after','2000-01-01T00:00:00Z')
+        self.assertIn('候補 0 件',other.stdout); self.assertEqual((self.held() or {}).get('event_id'),dead['event_id'])   # another machine never releases it
+        done=self.cli('release-ended','--instance','claude@host-a','--write-after','2000-01-01T00:00:00Z')
+        self.assertEqual(done.returncode,0,done.stderr); self.assertIn('released',done.stdout)
+        self.assertIsNone(self.held())
+        # a live window's pickup is left alone by the same run
+        live=self.pick(9,self.LIVE,45)
+        again=self.cli('release-ended','--instance','claude@host-a','--write-after','2000-01-01T00:00:00Z')
+        self.assertIn('候補 0 件',again.stdout); self.assertEqual((self.held() or {}).get('event_id'),live['event_id'])
+    def test_pickup_release_and_takeover(self):
+        self.pick(3,'a-session',5,instance='claude@host-b')
+        refused=self.cli('pickup','--agent','claude','--session','b-session','--request',self.rid,'--release')
+        self.assertEqual(refused.returncode,2); self.assertIn('自分の印でない',refused.stdout)
+        ok=self.cli('pickup','--agent','claude','--session','a-session','--request',self.rid,'--release','--summary','渡した')
+        self.assertEqual(ok.returncode,0,ok.stdout+ok.stderr); self.assertIsNone(self.held())
+        far=self.pick(5,'cafe0000-0000-4000-8000-00000000000f',5,instance='claude@host-z')   # a window on a machine this one cannot see
+        nope=self.cli('pickup','--agent','claude','--session','c-session','--request',self.rid)
+        self.assertEqual(nope.returncode,2); self.assertIn('引き受け済み',nope.stdout)
+        nowords=self.cli('pickup','--agent','claude','--session','c-session','--request',self.rid,'--takeover',far['event_id'])
+        self.assertNotEqual(nowords.returncode,0)
+        tr=self.base/'owner.jsonl'
+        tr.write_text(json.dumps({'type':'user','message':{'role':'user','content':'前の窓もう閉じてるのでこっちで受けて'},'timestamp':board.view.iso_z(NOW)})+'\n')
+        wrong=self.cli('pickup','--agent','claude','--session','c-session','--request',self.rid,'--takeover',far['event_id'],
+                       '--owner-quote','言っていない別の文です',env={board.REQUESTER_TRANSCRIPT_ENV:str(tr)})
+        self.assertEqual(wrong.returncode,2); self.assertIn('確かめられない',wrong.stdout)
+        took=self.cli('pickup','--agent','claude','--session','c-session','--request',self.rid,'--takeover',far['event_id'],
+                      '--owner-quote','前の窓もう閉じてる',env={board.REQUESTER_TRANSCRIPT_ENV:str(tr)})
+        self.assertEqual(took.returncode,0,took.stdout+took.stderr)
+        self.assertEqual(((self.held() or {}).get('actor') or {}).get('session_id'),'c-session')
+    def test_ended_window_cannot_write_new_marks(self):
+        env={'CLAUDE_CODE_SESSION_ID':self.ENDED}
+        p=self.cli('pickup','--agent','claude','--session',self.ENDED,'--request',self.rid,env=env)
+        self.assertEqual(p.returncode,2); self.assertIn('終わった窓の名前では印を書かない',p.stdout)
+        self.assertIsNone(self.held())
+        c=self.cli('claim','--agent','claude','--session','role-example-w','--session-name',self.ENDED[:8]+' (opus)','--request',self.rid,
+                   '--source',str(self.root),'--policy','ordinary',env=env)
+        self.assertEqual(c.returncode,2); self.assertIn('終わった窓の名前では claim を書かない',c.stderr)
+        ok=self.cli('pickup','--agent','claude','--session',self.LIVE,'--request',self.rid,env={'CLAUDE_CODE_SESSION_ID':self.LIVE})
+        self.assertEqual(ok.returncode,0,ok.stdout+ok.stderr)
+
 class SessionState(unittest.TestCase):
     def test_states(self):
         import os, time
