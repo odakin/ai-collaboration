@@ -962,7 +962,10 @@ only when its tool result shows `posted <event id>` = let it finish in the foreg
 moved to the background leaves no such line in the transcript, and piping it into `tail` both breaks the form and can
 hide the line, measured). Approve the candidates of the worker's final submission: the board takes one submission
 at a time, so a partial submission made only to get an approval needs a `revise` before the final one can be posted
-(measured). The guard counts only the reviewer's calls that write the file or the candidate: an editing tool on that
+(measured). <a id="approve-apply-then-accept"></a>Accept the request only after the worker has applied the approved
+file and committed it: the guard does not use an approval that a later accept, revise, withdrawal, release or
+reassignment of the same request follows, and an accepted request takes no new submission, so an accept written
+between the approval and the worker's apply leaves the file to be applied under a new request (measured). The guard counts only the reviewer's calls that write the file or the candidate: an editing tool on that
 file, and a shell command that names it (or a directory above it) as where something is written = the target of an
 output redirect (not `/dev/null` or a descriptor copy such as `2>&1`), the destination of a copy or move, an argument
 of a command that is not a reading form (a script, an interpreter, `sed -i`, a git command that can rewrite the
