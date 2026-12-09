@@ -31,6 +31,10 @@ board.json (format 1):
   stage mark (`--stage`), an implementation quoting no confirmed policy, and a reply-drafting request with neither a
   policy stage nor a confirmed policy; `confirmed_words` adds the board's own words that say a policy was confirmed.
   Absent = no notice (the engine's default).
+- `reviewer_takeover` (optional) — `{"roles": ["role-…", ...], "rule": "<where the rule is written>"}`: the successor
+  role ids that may take the reviewer role of a request whose reviewer is one native window gone quiet
+  (CONTRACT.md#reviewer-takeover). Absent = no takeover from this board (the engine's default); the owner's `human`
+  handover stays the way.
 - `accept_review_form` (optional) — an ordinary `accept` needs the review form (CONTRACT.md#accept-review-form): at
   least one check the reviewer ran or compared (`--checked`), the conclusion picked again from the submission's own
   facts (`--verdict '<facts> → <option>'` or `'none: <why>'`), the submission's questions to the requester sorted
@@ -80,7 +84,7 @@ CONFIG = 'board.json'
 GITCRYPT_MAGIC = b'\x00GITCRYPT'
 AUDIENCES = {'owner', 'collaborators'}
 ENCRYPTIONS = {'git-crypt', 'none'}
-FIELDS = {'board_format', 'name', 'audience', 'encryption', 'branch', 'sources', 'readable', 'labels', 'description', 'launch_effort_floor', 'launch_model_allow', 'policy_stage_check', 'accept_review_form', 'request_desk', 'delegation_roles', 'ask_prior_search', 'title_fallback', 'owner_names', 'codex_model_policy', 'review_routes', 'review_claim_receipts', 'decision_requests', 'receipt_profiles'}
+FIELDS = {'board_format', 'name', 'audience', 'encryption', 'branch', 'sources', 'readable', 'labels', 'description', 'launch_effort_floor', 'launch_model_allow', 'policy_stage_check', 'accept_review_form', 'request_desk', 'delegation_roles', 'ask_prior_search', 'title_fallback', 'owner_names', 'codex_model_policy', 'review_routes', 'review_claim_receipts', 'decision_requests', 'receipt_profiles', 'reviewer_takeover'}
 EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')   # a worker's reasoning effort, lowest first
 KEY_RE = re.compile(r'[a-z0-9][a-z0-9-]{1,63}')
 
@@ -210,6 +214,11 @@ def validate(cfg: dict) -> dict:
         elif cfg.get('audience') != 'owner':
             # the engine runs the command on the approving machine: a collaborators board's board.json is written by others
             problems.append('delegation_roles is for owner boards (the engine runs its command on the approving machine)')
+    rt = cfg.get('reviewer_takeover')
+    if rt is not None and not (isinstance(rt, dict) and set(rt) <= {'roles', 'rule'} and isinstance(rt.get('roles'), list)
+                               and all(isinstance(r, str) and r.startswith(('role-', 'resident-')) for r in rt['roles'])
+                               and isinstance(rt.get('rule', ''), str)):
+        problems.append('reviewer_takeover is {"roles": ["role-<project>-<function>", ...], "rule": "<where the rule is written>"}')
     aps = cfg.get('ask_prior_search')
     if aps is not None:
         hit = aps.get('hit_line', '') if isinstance(aps, dict) else ''

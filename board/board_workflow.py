@@ -23,6 +23,12 @@ def participant_identity(actor):
     return actor.get('agent'), actor.get('session_id')
 
 ROLE_PREFIXES = ('role-', 'resident-')
+# A reviewer takeover (CONTRACT.md#reviewer-takeover): a successor role takes the reviewer role of a request whose
+# reviewer is one native window that has gone quiet. The evidence rides in `details` (no schema field), as the
+# requester's withdrawal mark does, so the event shape stays what every reader validates.
+TAKEOVER_NOTICE_PREFIX = 'reviewer-takeover-notice: '
+TAKEOVER_SILENCE = dt.timedelta(hours=24)
+TAKEOVER_WAIT = dt.timedelta(minutes=30)
 
 def is_role(session_id):
     """A role id (`role-<project>-<function>`, `resident-<host>-<agent>`): an address the owner mints, not one session."""
@@ -51,11 +57,56 @@ def address_label(addr, sep=' / '):
     sid = addr.get('session_id') or ''
     return f"{sid} (Claude / Codex どちらでも)" if is_role(sid) else f"{addr.get('agent')}{sep}{sid}"
 
+def _who(addr):
+    """A string key for one participant (JSON-safe; a role id is one key whatever the agent)."""
+    a, s = _pair(addr)
+    return s if is_role(s) else f'{a}/{s}'
+
+def takeover_notice(e):
+    """The note id a reviewer takeover names in its details, else None."""
+    for line in (e.get('details') or '').splitlines():
+        if line.startswith(TAKEOVER_NOTICE_PREFIX):
+            return line[len(TAKEOVER_NOTICE_PREFIX):].strip() or None
+    return None
+
+def takeover_problem(s, e, at):
+    """Why a reviewer handover by a non-reviewer is refused ('' when it is a valid takeover). CONTRACT.md#reviewer-takeover.
+    The old reviewer is a native id (a role id is received by whoever opens under it), the taker posts under a role id
+    and hands the role to itself, its own note on this request named in the details is at least TAKEOVER_WAIT old, and
+    the old reviewer has posted nothing on this request since that note nor for TAKEOVER_SILENCE."""
+    notice_id = takeover_notice(e)
+    if not notice_id:
+        return 'only current reviewer or owner can hand over a request'
+    if e.get('handover_role') != 'reviewer':
+        return 'a takeover moves the reviewer role only'
+    old = s['reviewer'] or {}
+    if is_role(old.get('session_id')):
+        return 'the reviewer is a role id: whoever opens under it receives, so no takeover'
+    me = identity(e)
+    if not is_role(me[1]):
+        return 'a takeover is posted under the successor role id'
+    if not same_session(e.get('target'), me):
+        return 'a takeover hands the reviewer role to the posting role itself'
+    notice = next((n for n in s['notes'] if n.get('event_id') == notice_id), None)
+    if notice is None or not same_session(identity(notice), me):
+        return f'takeover notice {notice_id} must be an earlier note on this request by the same role'
+    noticed = timestamp(notice['created_at'])
+    if at - noticed < TAKEOVER_WAIT:
+        return f'wait {int(TAKEOVER_WAIT.total_seconds() // 60)} minutes after the takeover notice'
+    last = s['last_by'].get(_who(old))
+    if last is not None and timestamp(last) >= noticed:
+        return 'the reviewer posted after the takeover notice'
+    quiet_from = max(timestamp(x) for x in (last, s['reviewer_since']) if x)
+    if at - quiet_from < TAKEOVER_SILENCE:
+        return f'the reviewer has been quiet on this request for less than {int(TAKEOVER_SILENCE.total_seconds() // 3600)} hours'
+    return ''
+
 def reduce_workflow(events, now):
     state = {'status':'invalid', 'request':None, 'claim':None, 'submission':None,
              'blocker':None, 'question':None, 'answer':None, 'review':None,
              'waiting_on':None, 'next_action':'', 'claim_expired':False,
-             'errors':[], 'accepted_ids':[], 'assigned_to':None, 'reviewer':None, 'notes':[], 'receipt_profile':None}
+             'errors':[], 'accepted_ids':[], 'assigned_to':None, 'reviewer':None, 'notes':[], 'receipt_profile':None,
+             'last_by':{}, 'reviewer_since':None, 'last_claim':None, 'last_release':None, 'withdrawal':None}
     seen = set()
     # Legacy (v1) events cannot move a request, so they are errors only once a v2 request exists in the
     # thread. Before that (v1 status thread later joined by v2 notes) they stay live and inert.
@@ -67,6 +118,10 @@ def reduce_workflow(events, now):
             apply(state, e, seen)
             seen.add(e['event_id'])
             state['accepted_ids'].append(e['event_id'])
+            if state['request'] is not None and isinstance(e.get('actor'), dict):
+                key, at = _who(identity(e)), e['created_at']
+                if key not in state['last_by'] or timestamp(at) > timestamp(state['last_by'][key]):
+                    state['last_by'][key] = at
         except (ValueError, KeyError, TypeError) as ex:
             state['errors'].append(f"{e.get('event_id', '?')}: {ex}")
     req = state['request']
@@ -113,7 +168,7 @@ def apply(s, e, seen):
         receiver = e.get('initial_reviewer', address(e['actor']))
         need(not same_session(receiver, e['assignee']), 'worker and initial reviewer sessions must differ')
         s.update(request=e, status='requested', assigned_to=e['assignee'], reviewer=receiver,
-                 receipt_profile=e.get('receipt_profile'))
+                 receipt_profile=e.get('receipt_profile'), reviewer_since=e['created_at'])
         return
     need(req is not None, 'request missing')
     need(e['request_id'] == req['event_id'], 'wrong request_id')
@@ -124,7 +179,9 @@ def apply(s, e, seen):
     worker = same_session(identity(e), s['assigned_to'])
     claim = s['claim']
     if kind == 'handover':
-        need(reviewer or actor == 'human', 'only current reviewer or owner can hand over a request')
+        if not (reviewer or actor == 'human'):
+            why = takeover_problem(s, e, at)
+            need(not why, why)
         need(e.get('reply_to') == req['event_id'], 'handover must name the request')
         target=e['target']; role=e['handover_role']
         other=s['reviewer'] if role=='assignee' else s['assigned_to']
@@ -136,6 +193,7 @@ def apply(s, e, seen):
             name = e.get('receipt_profile')
             need(not name or s['receipt_profile'] in (None, name), 'receipt profile differs from the existing route')
             s['reviewer']=target
+            s['reviewer_since']=e['created_at']
             if name:
                 s['receipt_profile'] = name
         else: raise ValueError('unknown handover role')
@@ -143,19 +201,19 @@ def apply(s, e, seen):
         need(reviewer, 'only the reviewer session can withdraw (a window holding the reviewer role posts under that role id;'
                        ' the requesting window withdraws its own request under its own --session while no submission,'
                        ' question or live claim waits: CONTRACT.md#requester-withdraw)')
-        s.update(status='abandoned', blocker=None)
+        s.update(status='abandoned', blocker=None, withdrawal=e)
     elif kind == 'claim':
         need(worker, 'only addressed session can claim')
         need(s['status'] != 'submitted', 'submission awaits receipt')
         need(timestamp(e['lease_until']) > at, 'lease must be in future')
         need(claim is None or timestamp(claim['lease_until']) <= at, 'another live claim exists; release it first')
-        s.update(claim=e, status='blocked' if s['blocker'] else 'working')
+        s.update(claim=e, last_claim=e, status='blocked' if s['blocker'] else 'working')
     elif kind in {'submit','release'}:
         need(claim is not None and same_session(identity(e), identity(claim)), 'only current claimant can submit/release')
         need(e.get('reply_to') == claim['event_id'], f"reply_to must identify current claim: {claim['event_id']}")
         if kind == 'release':
             need(s['status'] != 'submitted', 'cannot release a submitted result')
-            s.update(claim=None, status='blocked' if s['blocker'] else 'requested')
+            s.update(claim=None, last_release=e, status='blocked' if s['blocker'] else 'requested')
         else:
             need(s['blocker'] is None, 'question awaits reviewer answer; cannot submit while blocked')
             need(timestamp(claim['lease_until']) > at, 'claim expired; reclaim before submission')

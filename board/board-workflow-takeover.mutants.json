@@ -1,0 +1,105 @@
+{
+  "_comment": "board_workflow.py の検収役の引き取り (CONTRACT.md#reviewer-takeover) の試験 test_board_takeover.py の ReviewerTakeover が、 引き取りの条件を 1 つずつ外した版でそれぞれ落ちるか",
+  "target": "board_workflow.py",
+  "run": "python3 test_board_takeover.py -v",
+  "fail_marker": "FAIL: ",
+  "pass_marker": "test_",
+  "mutants": [
+    {
+      "name": "引き取りを受けない (前の形)",
+      "pairs": [
+        [
+          "            why = takeover_problem(s, e, at)\n",
+          "            why = 'only current reviewer or owner can hand over a request'\n"
+        ]
+      ],
+      "expect_fail": [
+        "test_quiet_native_reviewer_is_taken_over_after_notice_and_waits"
+      ]
+    },
+    {
+      "name": "知らせの後の待ちを見ない",
+      "pairs": [
+        [
+          "    if at - noticed < TAKEOVER_WAIT:",
+          "    if False:"
+        ]
+      ],
+      "expect_fail": [
+        "test_too_soon_after_the_notice"
+      ]
+    },
+    {
+      "name": "知らせの後に答えた検収役からも奪う",
+      "pairs": [
+        [
+          "    if last is not None and timestamp(last) >= noticed:",
+          "    if False:"
+        ]
+      ],
+      "expect_fail": [
+        "test_reviewer_who_answers_keeps_the_role"
+      ]
+    },
+    {
+      "name": "検収役の沈黙の長さを見ない",
+      "pairs": [
+        [
+          "    if at - quiet_from < TAKEOVER_SILENCE:",
+          "    if False:"
+        ]
+      ],
+      "expect_fail": [
+        "test_not_quiet_long_enough"
+      ]
+    },
+    {
+      "name": "native の窓でも引き取れる",
+      "pairs": [
+        [
+          "    if not is_role(me[1]):",
+          "    if False:"
+        ]
+      ],
+      "expect_fail": [
+        "test_posted_by_a_native_window_or_to_someone_else"
+      ]
+    },
+    {
+      "name": "役 id の検収役も引き取る",
+      "pairs": [
+        [
+          "    if is_role(old.get('session_id')):",
+          "    if False:"
+        ]
+      ],
+      "expect_fail": [
+        "test_a_role_reviewer_needs_no_takeover"
+      ]
+    },
+    {
+      "name": "知らせが引き取る役の note かを見ない",
+      "pairs": [
+        [
+          "    if notice is None or not same_session(identity(notice), me):",
+          "    if notice is None:"
+        ]
+      ],
+      "expect_fail": [
+        "test_notice_must_be_the_takers_own_note"
+      ]
+    },
+    {
+      "name": "release の後に前の引き受けを覚えない",
+      "pairs": [
+        [
+          "        s.update(claim=e, last_claim=e,",
+          "        s.update(claim=e,"
+        ]
+      ],
+      "expect_fail": [
+        "test_last_claim_release_and_withdrawal_are_kept"
+      ]
+    }
+  ]
+}
