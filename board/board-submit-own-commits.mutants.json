@@ -1,0 +1,91 @@
+{
+ "_comment": "board.py の submit が依頼の後の依頼書の commit の警告から、 submit する窓自身の Agent-Session の印の commit を外す修正の各部を外した版で、 試験が落とすか (CONTRACT.md#submit-spec-changes)",
+ "target": "board.py",
+ "run": "python3 test_board.py -v SpecChanges.test_commits_after_the_request SpecChanges.test_own_session_commits_only_no_warning SpecChanges.test_other_session_commits_still_warned SpecChanges.test_own_sessions SpecChangesCLI.test_submit_leaves_out_own_session_commits",
+ "fail_marker": "FAIL: ",
+ "pass_marker": "test_",
+ "mutants": [
+  {
+   "name": "自分の印の commit を外さない",
+   "pairs": [
+    [
+     "            if own_commit(tr.split(','),own): continue",
+     "            pass"
+    ]
+   ],
+   "expect_fail": [
+    "test_own_session_commits_only_no_warning",
+    "test_submit_leaves_out_own_session_commits"
+   ],
+   "expect_pass": [
+    "test_commits_after_the_request",
+    "test_own_sessions"
+   ]
+  },
+  {
+   "name": "1 file の上限 3 件を自分の分を外す前に数える (読む commit を 3 件に戻す)",
+   "pairs": [
+    [
+     "SPEC_CHANGES_SCAN=50",
+     "SPEC_CHANGES_SCAN=3"
+    ]
+   ],
+   "expect_fail": [
+    "test_other_session_commits_still_warned"
+   ],
+   "expect_pass": [
+    "test_own_session_commits_only_no_warning",
+    "test_commits_after_the_request"
+   ]
+  },
+  {
+   "name": "submit が自分の session を渡さない",
+   "pairs": [
+    [
+     ",own=own_sessions(a))",
+     ")"
+    ]
+   ],
+   "expect_fail": [
+    "test_submit_leaves_out_own_session_commits"
+   ],
+   "expect_pass": [
+    "test_own_session_commits_only_no_warning",
+    "test_other_session_commits_still_warned"
+   ]
+  },
+  {
+   "name": "印の agent の名前を比べない",
+   "pairs": [
+    [
+     "v.group(1)==agent and (",
+     "("
+    ]
+   ],
+   "expect_fail": [
+    "test_own_session_commits_only_no_warning"
+   ],
+   "expect_pass": [
+    "test_other_session_commits_still_warned",
+    "test_submit_leaves_out_own_session_commits"
+   ]
+  },
+  {
+   "name": "印の無い commit を自分のとみなす",
+   "pairs": [
+    [
+     "if not vals or not own or not all(vals): return False",
+     "if not own or not all(vals): return False"
+    ]
+   ],
+   "expect_fail": [
+    "test_other_session_commits_still_warned",
+    "test_own_sessions"
+   ],
+   "expect_pass": [
+    "test_own_session_commits_only_no_warning",
+    "test_commits_after_the_request"
+   ]
+  }
+ ]
+}

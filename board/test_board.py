@@ -5545,11 +5545,12 @@ class SpecChanges(unittest.TestCase):
         (self.repo/'conventions/other.md').write_text('別の規則\n')
         self.commit('2026-01-01T00:00:00Z','spec and decision')
     def tearDown(self): self.tmp.cleanup()
-    def commit(self, when, msg, *paths):
+    def commit(self, when, msg, *paths, sessions=()):
         import os
         board.run(self.repo,'add','-A')
         env=dict(os.environ,GIT_COMMITTER_DATE=when,GIT_AUTHOR_DATE=when)
-        subprocess.run(['git','-C',str(self.repo),'commit','-q','-m',msg],check=True,env=env)
+        trailers=['-m','\n'.join(f'{board.SESSION_TRAILER}: {s}' for s in sessions)] if sessions else []
+        subprocess.run(['git','-C',str(self.repo),'commit','-q','-m',msg,*trailers],check=True,env=env)
         return board.run(self.repo,'rev-parse','HEAD').stdout.decode().strip()
     def req(self, **kw):
         r=event('request',0); r.update(project={'key':'proj','repo':'o/proj'},created_at='2026-01-02T00:00:00Z',references=['proj/plans/spec.md']); r.update(kw)
@@ -5594,6 +5595,53 @@ class SpecChanges(unittest.TestCase):
         self.assertEqual(board.spec_changes(self.req(),self.ws,skip=['proj/plans/decision.md']),[])
         self.assertEqual(len(board.spec_changes(self.req(),self.ws,skip=['proj/plans/work.md'])),1)        # another file named
 
+    ME='claude:0123abcd-1111-2222-3333-444455556666'; OTHER='claude:fedcba98-7777-8888-9999-000011112222'
+
+    def test_own_session_commits_only_no_warning(self):
+        # Measured: a worker that committed to its spec's decision record itself was warned about its own commit. A commit
+        # whose Agent-Session trailer names the submitting session is the worker's own work.
+        (self.repo/'plans/decision.md').write_text('判断 1 (worker が直した)\n'); self.commit('2026-01-02T01:00:00Z','worker fix',sessions=[self.ME])
+        (self.repo/'plans/spec.md').write_text('依頼書 (worker が直した)。 判断の記録 = [decision](decision.md)\n')
+        self.commit('2026-01-02T01:10:00Z','worker fix 2',sessions=[self.ME])
+        self.assertEqual(board.spec_changes(self.req(),self.ws,own=[('claude','0123abcd')]),[])          # --session-name head
+        self.assertEqual(board.spec_changes(self.req(),self.ws,own=[('claude',self.ME.split(':')[1])]),[]) # the full id (env)
+        self.assertEqual(len(board.spec_changes(self.req(),self.ws)),2)                                   # another submitter
+        self.assertEqual(len(board.spec_changes(self.req(),self.ws,own=[('codex','0123abcd')])),2)       # another agent's id
+        self.assertEqual(len(board.spec_changes(self.req(),self.ws,own=[('claude','9999ffff')])),2)      # another session
+        self.assertEqual(len(board.spec_changes(self.req(),self.ws,own=[('claude','0123')])),2)          # too short to name one
+
+    def test_other_session_commits_still_warned(self):
+        own=[('claude','0123abcd')]
+        (self.repo/'plans/decision.md').write_text('判断 1 (別の窓)\n'); h_other=self.commit('2026-01-02T00:50:00Z','ruling by another session',sessions=[self.OTHER])
+        for i in range(board.SPEC_CHANGES_PER_FILE):   # the worker's own commits, newer: the cap counts after they are left out
+            (self.repo/'plans/decision.md').write_text(f'判断 1 (worker {i})\n'); self.commit(f'2026-01-02T01:0{i}:00Z',f'worker fix {i}',sessions=[self.ME])
+        (self.repo/'plans/spec.md').write_text('依頼書 (人が直した)。 判断の記録 = [decision](decision.md)\n')
+        h_person=self.commit('2026-01-02T01:20:00Z','spec edited by a person')                       # no trailer = not own
+        (self.repo/'plans/work.md').write_text('作業 (両方)\n'); h_both=self.commit('2026-01-02T01:30:00Z','shared commit',sessions=[self.ME,self.OTHER])
+        ch=board.spec_changes(self.req(),self.ws,own=own)
+        self.assertEqual(sorted((p,c) for p,c,_,_ in ch),[('proj/plans/decision.md',h_other[:8]),('proj/plans/spec.md',h_person[:8])])
+        self.assertIn('ruling by another session',[s for *_,s in ch])
+        named=self.req(references=['proj/plans/spec.md','proj/plans/work.md'])                       # a commit naming another session too
+        self.assertIn(('proj/plans/work.md',h_both[:8]),[(p,c) for p,c,_,_ in board.spec_changes(named,self.ws,own=own)])
+
+    def test_own_sessions(self):
+        import os
+        from types import SimpleNamespace as NS
+        from unittest import mock
+        keys=('CLAUDE_CONFIG_AGENT_SESSION','CLAUDE_CODE_SESSION_ID','CODEX_SESSION_ID','CODEX_THREAD_ID')
+        with mock.patch.dict(os.environ,{k:'' for k in keys}):
+            self.assertEqual(board.own_sessions(NS(agent='claude',session_name='')),[])
+            self.assertEqual(board.own_sessions(NS(agent='claude',session_name='role-x (opus)')),[])       # not a native id
+            self.assertEqual(board.own_sessions(NS(agent='codex',session_name='01a243ed (sol)')),[('codex','01a243ed')])
+            os.environ.update({'CLAUDE_CODE_SESSION_ID':'0123abcd-1111-2222-3333-444455556666','CODEX_THREAD_ID':'not an id',
+                               'CLAUDE_CONFIG_AGENT_SESSION':'codex:01a243ed-73c0-7141-941d-cf2a30bf8fb4'})
+            self.assertEqual(board.own_sessions(NS(agent='claude',session_name='0123abcd (opus)')),
+                             [('codex','01a243ed-73c0-7141-941d-cf2a30bf8fb4'),('claude','0123abcd-1111-2222-3333-444455556666'),
+                              ('claude','0123abcd')])
+        self.assertFalse(board.own_commit([''],[('claude','0123abcd')]))                                   # no trailer
+        self.assertFalse(board.own_commit(['claude:0123abcd-1111'],[]))                                    # no own session known
+        self.assertFalse(board.own_commit(['bad value'],[('claude','0123abcd')]))
+
 
 class SpecChangesCLI(EffortFlag):
     """Through the posting command: the warning on stderr and the spec-changed-after-request line in the submission."""
@@ -5618,6 +5666,36 @@ class SpecChangesCLI(EffortFlag):
         with board.snapshot(self.root,fresh=True) as snap:
             sub=next(e for e in board.read(snap) if e['event_id']==self.rid(s.stdout))
         self.assertIn('spec-changed-after-request: eproj/plans/spec.md',sub.get('details') or '')
+
+    def test_submit_leaves_out_own_session_commits(self):
+        # The submitting window's own commits (Agent-Session = its --session-name head) give no warning; another
+        # session's commit to the same spec does.
+        import os, datetime
+        b=self.post_args(); src=self.base/'eproj'
+        for k,v in [('user.name','Fixture'),('user.email','fixture@example.invalid')]: board.run(src,'config',k,v)
+        (src/'plans').mkdir(); (src/'plans'/'spec.md').write_text('依頼書\n'); board.run(src,'add','-A')
+        before=(datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(minutes=10)).strftime('%Y-%m-%dT%H:%M:%SZ')
+        subprocess.run(['git','-C',str(src),'commit','-qm','spec'],check=True,   # before the request (a same-second commit is read as after it)
+                       env=dict(os.environ,GIT_COMMITTER_DATE=before,GIT_AUTHOR_DATE=before))
+        def commit(text, msg, session, minutes):
+            when=(datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(minutes=minutes)).strftime('%Y-%m-%dT%H:%M:%SZ')
+            (src/'plans'/'spec.md').write_text(text); board.run(src,'add','-A')
+            subprocess.run(['git','-C',str(src),'commit','-qm',msg,'-m',f'{board.SESSION_TRAILER}: claude:{session}'],check=True,
+                           env=dict(os.environ,GIT_COMMITTER_DATE=when,GIT_AUTHOR_DATE=when))
+        w=['--root',str(self.root),'--agent','claude','--session','claude-worker-own','--source',str(src),'--policy','ordinary']
+        for n,(other,warned) in enumerate([(False,False),(True,True)]):
+            rid=self.rid(self.cli('request',*b,'--thread',f'2026-01-01-sc-own-{n}','--to','claude','--to-session','claude-worker-own',
+                                  '--reference','eproj/plans/spec.md').stdout)
+            commit(f'依頼書 (worker {n})\n','worker fix','0123abcd-1111-2222-3333-444455556666',2+4*n)
+            if other: commit('依頼書 (別の窓)\n','ruling by another session','fedcba98-7777-8888-9999-000011112222',3+4*n)
+            cid=self.rid(self.cli('claim',*w,'--request',rid,'--summary','引き受けた').stdout)
+            s=self.cli('submit',*w,'--request',rid,'--reply-to',cid,'--session-name','0123abcd (opus)','--summary','出した',
+                       '--deliverable','results/x.md')
+            with board.snapshot(self.root,fresh=True) as snap:
+                sub=next(e for e in board.read(snap) if e['event_id']==self.rid(s.stdout))
+            self.assertEqual('依頼の後に、 依頼書か依頼書が指す file が変わっている' in s.stderr,warned,s.stderr)
+            self.assertEqual('spec-changed-after-request: eproj/plans/spec.md' in (sub.get('details') or ''),warned)
+            if warned: self.assertIn('ruling by another session',s.stderr); self.assertNotIn('worker fix',s.stderr)
 
 
 class NewestModelOfFamily(unittest.TestCase):

@@ -814,9 +814,13 @@ it links for context). Rule documents (a file in a `conventions/` directory) are
 except the spec itself (the first file the request names), which is watched wherever it is. It prints one warning
 naming the first, and keeps them as `spec-changed-after-request:` lines in
 the submission's `details` for the review. The worker's own commits are left out (a commit named in `--deliverable`
-as `<repo>@<hash>` or whose hash appears in the summary, and a file named in `--deliverable`). It never refuses.
+as `<repo>@<hash>` or whose hash appears in the summary, a file named in `--deliverable`, and a commit whose
+`Agent-Session` trailer names the submitting window = its session environment or the first word of `--session-name`;
+a commit without the trailer, or one that also names another session, is still listed). At most three commits a file
+are listed, counted after the worker's own are left out. It never refuses.
 Measured: an owner's ruling that came after a request reached the worker only as commits to the decision record its
-spec linked (the spec was named only in the request's summary), and the first version was submitted without it.
+spec linked (the spec was named only in the request's summary), and the first version was submitted without it; and a
+worker that had committed to its spec files itself was warned about its own commits.
 Calibrated on an owner board's history: the warning catches that case and comes up on about one submission in five
 (mostly specs and their decision records changed during the work; leaving the rule documents out took off most of
 the rest); in aggregate it does not predict a revise, so it stays a warning and a record.

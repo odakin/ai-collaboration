@@ -1564,13 +1564,50 @@ def spec_files(req, ws):
     return out[:SPEC_FILES_MAX]
 
 
-def spec_changes(req, ws, *, skip=(), until=None, own_text=''):
+SESSION_TRAILER='Agent-Session'               # the commit trailer naming the session that made the commit (claude-config prepare-commit-msg-session.sh)
+SPEC_CHANGES_PER_FILE=3                       # commits one spec file adds to the warning and the record
+SPEC_CHANGES_SCAN=50                          # commits read per spec file before the worker's own are left out
+_NATIVE_RE=re.compile(r'[0-9a-f]{8}[0-9a-f-]*')
+_TRAILER_VALUE_RE=re.compile(r'([A-Za-z0-9._-]+):([A-Za-z0-9_-]{8,})')
+
+
+def own_sessions(a):
+    """[(agent, native id)] = the window running this command, as the Agent-Session trailer of its commits names it
+    (`<agent>:<id>`): the explicit CLAUDE_CONFIG_AGENT_SESSION, the runtime's session environment (CLAUDE_CODE_SESSION_ID
+    for Claude, CODEX_SESSION_ID / CODEX_THREAD_ID for Codex) and the first word of --session-name (8 or more hex
+    characters, read as the posting agent's). The trailer is written from the same environment, so these are the ids a
+    worker's own commits carry."""
+    out=[]
+    m=_TRAILER_VALUE_RE.fullmatch((os.environ.get('CLAUDE_CONFIG_AGENT_SESSION') or '').strip())
+    if m: out.append((m.group(1),m.group(2)))
+    for agent,key in (('claude','CLAUDE_CODE_SESSION_ID'),('codex','CODEX_SESSION_ID'),('codex','CODEX_THREAD_ID')):
+        v=(os.environ.get(key) or '').strip()
+        if _NATIVE_RE.fullmatch(v): out.append((agent,v))
+    head=(getattr(a,'session_name',None) or '').strip().split(' ')[0]
+    if _NATIVE_RE.fullmatch(head) and getattr(a,'agent',''): out.append((a.agent,head))
+    return list(dict.fromkeys(out))
+
+
+def own_commit(trailers, own):
+    """Whether a commit whose Agent-Session trailer values are `trailers` was made by one of the sessions `own`
+    (own_sessions): it carries at least one value and every value names one of them (same agent; one id a prefix of the
+    other, both 8 or more characters). A commit without the trailer (a person's, an unwired runtime's) is not."""
+    vals=[_TRAILER_VALUE_RE.fullmatch(t.strip()) for t in trailers if t.strip()]
+    if not vals or not own or not all(vals): return False
+    return all(any(v.group(1)==agent and (v.group(2).startswith(n) or n.startswith(v.group(2))) for agent,n in own if len(n)>=8)
+               for v in vals)
+
+
+def spec_changes(req, ws, *, skip=(), until=None, own_text='', own=()):
     """[(path below ws, commit 8, date, subject)] = the commits made after the request was posted (its created_at; up to
     `until` when given) to its spec files and the files they link (spec_files). The worker's own work is left out: a
-    file or a `<repo>@<hash>` commit named in `skip` (the submission's deliverables), and a commit whose hash (7 or more
-    characters) appears in `own_text` (the submission's summary). Read-only; a file that git cannot read is left out. CONTRACT.md#submit-spec-changes: measured, an owner's ruling that came after
+    file or a `<repo>@<hash>` commit named in `skip` (the submission's deliverables), a commit whose hash (7 or more
+    characters) appears in `own_text` (the submission's summary), and a commit whose Agent-Session trailer names one of
+    the sessions `own` (own_sessions = the submitting window; own_commit). At most SPEC_CHANGES_PER_FILE commits a file,
+    counted after those are left out. Read-only; a file that git cannot read is left out. CONTRACT.md#submit-spec-changes: measured, an owner's ruling that came after
     a request reached the worker only as a commit to the decision record the spec pointed to (and a message), and the
-    worker submitted the first version without it."""
+    worker submitted the first version without it; and a worker that had committed to its spec files itself was warned
+    about its own commits."""
     since=req.get('created_at')
     if not since: return []
     root=Path(ws).resolve(); skip_paths=set(); skip_commits=set(re.findall(r'\b[0-9a-f]{7,40}\b',own_text or ''))
@@ -1583,14 +1620,18 @@ def spec_changes(req, ws, *, skip=(), until=None, own_text=''):
     out=[]
     for p in spec_files(req,ws):
         if p in skip_paths: continue
-        args=['log','--format=%H%x09%cI%x09%s',f'--since={since}']+([f'--until={until}'] if until else [])+['-n','3','--',p.name]
+        args=['log',f'--format=%H%x09%cI%x09%(trailers:key={SESSION_TRAILER},valueonly,separator=%x2C)%x09%s',
+              f'--since={since}']+([f'--until={until}'] if until else [])+['-n',str(SPEC_CHANGES_SCAN),'--',p.name]
         try: rc,o=_git_out(p.parent,*args)
         except (OSError, subprocess.SubprocessError): continue
         if rc: continue
+        kept=0
         for line in o.decode('utf-8','replace').splitlines():
-            h,_,rest=line.partition('\t'); date,_,subj=rest.partition('\t')
+            h,_,rest=line.partition('\t'); date,_,rest=rest.partition('\t'); tr,_,subj=rest.partition('\t')
             if not h or any(h.startswith(c) or c.startswith(h) for c in skip_commits): continue
-            out.append((p.relative_to(root).as_posix(),h[:8],date,subj[:120]))
+            if own_commit(tr.split(','),own): continue
+            out.append((p.relative_to(root).as_posix(),h[:8],date,subj[:120])); kept+=1
+            if kept>=SPEC_CHANGES_PER_FILE: break
     return out
 
 
@@ -4957,7 +4998,7 @@ def main():
         # warning and a record for the review, never a refusal.
         try:
             req=next(e for e in events if e['event_id']==a.request and e['kind']=='request')
-            changes=spec_changes(req,ws,skip=ev.get('deliverables') or [],own_text=ev.get('summary') or '')
+            changes=spec_changes(req,ws,skip=ev.get('deliverables') or [],own_text=ev.get('summary') or '',own=own_sessions(a))
         except Exception: changes=[]   # noqa: BLE001  a warning never stops a post
         if changes:
             ev['details']='\n'.join(x for x in (ev.get('details'),*[f"spec-changed-after-request: {p} {h} {d}" for p,h,d,_ in changes])
