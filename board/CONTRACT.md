@@ -642,6 +642,12 @@ worker only after it had submitted the part the note excluded, and the fix went 
 `note --reply-to <submission>`; in another request a note asking the worker not to commit a version yet was posted
 between the claim and the worker's first push, and a read right before `submit` came after that push).
 
+<a id="notify-after-posted"></a>A worker tells its requester that it submitted only after it has read `posted <event id>` in the
+`submit` output. A `submit` and the message to the requester sent side by side in one turn both run before either
+result is read, so the message can report a submission the board refused (measured: the board refused a `submit`
+without `--deliverable` while the message beside it said the work was in, and a correction had to follow). A job that
+only records into ledgers still passes the ledger files it wrote as `--deliverable`.
+
 <a id="note-never-answers"></a>A `note` never answers a blocker: the request stays blocked and the worker cannot submit. A worker's stop or
 question posted as a `note` does not reach the reviewer as a question either; post it as a `blocker`. Each side
 decides the kind and the `reply_to` from the request's state as the board holds it, not from its last read: every
