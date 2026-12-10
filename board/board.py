@@ -16,7 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from board_workflow import KINDS, COARSE, LABELS, reduce_workflow, same_session, is_role, address_label, timestamp
+from board_workflow import KINDS, COARSE, LABELS, reduce_workflow, same_session, is_role, address_label, timestamp, TAKEOVER_NOTICE_PREFIX
 import board_config as bc
 import board_review_routes as routes
 import board_decisions as decisions
@@ -1826,11 +1826,29 @@ _NATIVE_FULL=re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 
 
 def _native8(actor):
-    """The 8-character native prefix behind an actor: its session id when native, else the head of its session name."""
+    """The 8-character native prefix behind an actor: its session id when native (a full id, or exactly 8 hex characters:
+    a window that typed only the head of its own id; the gates compare 8 characters either way, and both are the
+    poster's own statement), else the head of its session name. Measured: requests filed with an 8-character --session
+    left the edit-approval gate unable to read the requesting window (CONTRACT.md#edit-approval)."""
     sid=str((actor or {}).get('session_id') or '')
     if _NATIVE_FULL.fullmatch(sid): return sid[:8]
+    if re.fullmatch(r'[0-9a-f]{8}',sid): return sid
     head=str((actor or {}).get('task') or '').split(' ')[0]
     return head[:8] if re.fullmatch(r'[0-9a-f]{8}[0-9a-f-]*',head) else ''
+
+
+def request_session(a):
+    """The --session a Claude `request` is recorded under: a full native id as given; exactly 8 hex characters become
+    this window's full id when CLAUDE_CODE_SESSION_ID starts with them, and are refused when it names another window
+    (a request filed under another window's head). Unchanged when this window's id is not known here (an unattended
+    run), for a role id, or for another product. CONTRACT.md#request-session."""
+    s=a.session or ''
+    if a.agent!='claude' or not re.fullmatch(r'[0-9a-f]{8}',s): return s
+    env=(os.environ.get('CLAUDE_CODE_SESSION_ID') or '').strip()
+    if not _NATIVE_FULL.fullmatch(env): return s
+    if env.startswith(s): return env
+    raise ValueError(f'--session {s} は別の窓の id の頭 (この窓は {env[:8]}) = 依頼は自分の窓の id で出す'
+                     ' (--session を書かなければ道具が完全な id を入れる、 CONTRACT.md#request-session)')
 
 
 def requester_receives(reviewer, reviewer_agent, actor):
@@ -2283,6 +2301,8 @@ def event_from(a, events, *, ack_receipt=None):
     if kind=='handover':
         if not a.to or not a.to_session or not a.role: raise ValueError('handover needs --to, --to-session, --role')
         ev.update(target={'agent':a.to,'session_id':a.to_session},handover_role=a.role)
+        if getattr(a,'takeover_notice',None):   # CONTRACT.md#reviewer-takeover: the evidence rides in details
+            ev['details']='\n'.join(x for x in (ev.get('details'),TAKEOVER_NOTICE_PREFIX+a.takeover_notice) if x)
     return ev
 
 
@@ -4148,6 +4168,15 @@ def wrap_ready_error(workflow, other_workflows, role, native_id, resolve_prefix,
     if workflow.get('status') == 'accepted' and not former:
         if not same_session(role, workflow.get('assigned_to')) or claim_thread(workflow) != native_id:
             return '元の依頼の引き受けを、この Codex thread と照合できません。'
+    elif (workflow.get('status') == 'abandoned' and not former and same_session(role, workflow.get('assigned_to'))
+          and not names_successor(workflow)
+          and claim_thread(dict(workflow, claim=workflow.get('claim') or workflow.get('last_claim'))) == native_id):
+        # Withdrawn by its reviewer or by its requesting window (only they can: board_workflow + CONTRACT.md#requester-withdraw)
+        # = nothing remains with this window, which held the claim. A withdrawal or release that names a successor
+        # request is a transfer and keeps the stricter receipt above (board_wrap_settlement). Uncommitted work is the
+        # Git gates' to see. Measured: a launch request withdrawn and continued in a new request to the same window
+        # could never pass this check.
+        pass
     elif (not former or not same_session(former['actor'], role)
           or claim_thread(dict(workflow, claim=former)) != native_id):
         if not former and same_session(role,workflow.get('assigned_to')) and claim_thread(workflow) == native_id:
@@ -4156,6 +4185,10 @@ def wrap_ready_error(workflow, other_workflows, role, native_id, resolve_prefix,
             if workflow.get('status') == 'submitted' and workflow.get('submission'):
                 return (f"元の依頼は正式受領の確認待ちです。検収役 {_who(workflow.get('reviewer'))} の番"
                         f" (提出 {workflow['submission']['event_id']})。")
+            if workflow.get('status') in {'working', 'stale', 'revision'}:
+                return (f"元の依頼はこの窓の番です ({LABELS.get(workflow['status'], workflow['status'])})。"
+                        " 締めの turn で、 引き受けが切れていれば claim し直し、 確かめたこと・確かめていないこと・止まった理由で"
+                        f" 今の状態を submit する (検収役 {_who(workflow.get('reviewer'))} の受け取りで締めが通る)。")
         return '元の依頼の正式受領または旧担当からの個別の引継ぎ受領を確認できません。'
     native = {'agent':'codex', 'session_id':native_id}
     for w in other_workflows:
@@ -4179,11 +4212,53 @@ def wrap_ready_error(workflow, other_workflows, role, native_id, resolve_prefix,
         claimed_elsewhere = other_claim and re.fullmatch(CODEX_NATIVE_ID,other_claim) and not belongs_here
         assigned_here = same_session(native,w.get('assigned_to')) or (
             same_session(role,w.get('assigned_to')) and not claimed_elsewhere)
-        other_duty = any(same_session(addr, participant) for addr in (role,native) for participant in (
-            w.get('reviewer'), (w.get('request') or {}).get('actor')))
-        if belongs_here or assigned_here or other_duty:
-            return 'この作業窓には、まだ終了を確認できない依頼があります。'
+        # A duty = this window reviews it or it waits on this window. Having made the request alone is not one: a request
+        # whose reviewer is a role or another window outlives the requesting window (closing-sweep.md#wrap-close-requests).
+        reviews_here = any(same_session(addr, w.get('reviewer')) for addr in (role, native))
+        waits_here = any(same_session(addr, w.get('waiting_on')) for addr in (role, native))
+        if belongs_here or assigned_here or reviews_here or waits_here:
+            return wrap_duty_line(w, reviews_here and not (belongs_here or assigned_here))
     return None
+
+
+def names_successor(w):
+    """Whether the request's withdrawal or its last release names another request (a transfer, not a plain stop)."""
+    own = (w.get('request') or {}).get('event_id')
+    refs = [*((w.get('withdrawal') or {}).get('references') or []),
+            *((w.get('last_release') or {}).get('references') or [])]
+    return any(isinstance(r, str) and r != own and re.fullmatch(r'[0-9]{8}T[0-9]{6}Z-[a-z0-9][a-z0-9-]{5,63}', r)
+               for r in refs)
+
+
+def wrap_duty_line(w, as_reviewer):
+    """The one line a closing window reads for another open request: which request, its role there, the next move."""
+    req = w.get('request') or {}
+    rid = req.get('event_id') or '?'
+    where = f"{(req.get('project') or {}).get('key') or '?'}/{req.get('thread_id') or '?'}"
+    st = w.get('status') or 'invalid'
+    if w.get('errors'):
+        nxt = f'履歴の不整合を show --request {rid} --sync で読む'
+    elif as_reviewer:
+        sub = (w.get('submission') or {}).get('event_id')
+        handover = (f'閉じた後も続けるなら検収役を渡す (handover --request {rid} --role reviewer --to <agent>'
+                    ' --to-session <後継の役 id>)')
+        if st == 'submitted' and sub:
+            nxt = f'提出 {sub} を照らして accept か revise。 {handover}'
+        elif st == 'blocked' and w.get('blocker'):
+            nxt = f"相談に update --reply-to {w['blocker']['event_id']} で答える。 {handover}"
+        else:
+            nxt = f'{handover}。 やめるなら取り下げる (abandoned)'
+    elif st in {'stale'} or w.get('claim_expired'):
+        nxt = 'claim し直し、 今の状態を submit する'
+    elif st == 'revision':
+        nxt = '指摘に応えて submit し直す'
+    elif st == 'requested':
+        nxt = '引き受けて submit するか、 依頼元に取り下げか担当の handover を頼む'
+    else:
+        nxt = 'submit するか release する'
+    mine = '検収役' if as_reviewer else '担当'
+    return (f'この作業窓には、まだ終了を確認できない依頼があります: {rid} ({where}、 {LABELS.get(st, st)}、'
+            f' この窓 = {mine})。 次: {nxt}。')
 
 
 def inbox_show(a, root, *, board_name=None, collect=None):
@@ -4269,6 +4344,8 @@ def inbox_show(a, root, *, board_name=None, collect=None):
                 if why: raise ValueError(why)
                 if assignment['status'] == 'accepted':
                     print('✅ 元の依頼の正式受領と、この掲示板に残る担当を照合しました。')
+                elif assignment['status'] == 'abandoned':
+                    print('✅ 元の依頼は取り下げで閉じています。この掲示板に残る担当も照合しました。')
                 else:
                     print('✅ 元案件の旧担当からの正式移管、個別の受領、この掲示板に残る担当を照合しました。')
                 return
@@ -4387,6 +4464,7 @@ def main():
                     '#no-policy-stage>: <one line>\'')
     ap.add_argument('--lease-hours',type=float,default=12)
     ap.add_argument('--release',action='store_true',help='pickup: end your own current pickup on --request (CONTRACT.md#pickup-release)')
+    ap.add_argument('--takeover-notice',metavar='NOTE_ID',help="handover --role reviewer: take the reviewer role of a request whose native reviewer went quiet, citing this role's earlier note on the request (CONTRACT.md#reviewer-takeover)")
     ap.add_argument('--takeover',metavar='PICKUP_ID',help="pickup: end another window's pickup on the owner's words, then pick up (needs --owner-quote; CONTRACT.md#pickup-release)")
     ap.add_argument('--owner-quote',help='pickup --takeover: the owner\'s words, verbatim, as said in a window on this machine')
     ap.add_argument('--owner-session',help='pickup --takeover: the window (native id) where the owner said them, when it is not this one')
@@ -4473,6 +4551,8 @@ def main():
     if a.git_delivery and (a.command!='request' or a.to!='codex' or
                            (a.surface=='agent' and a.git_delivery!='read-only')):
         ap.error('--git-delivery is for ordinary requests to Codex; --surface agent only supports read-only')
+    if a.takeover_notice and not (a.command == 'handover' and a.role == 'reviewer' and a.to_session == a.session):
+        ap.error('--takeover-notice is for handover --role reviewer to the posting role itself (CONTRACT.md#reviewer-takeover)')
     if a.routine_receipt:
         ordinary_request = a.command == 'request' and a.no_launch and not a.launch and not a.decision_for
         reviewer_transfer = a.command == 'handover' and a.role == 'reviewer'
@@ -4505,6 +4585,9 @@ def main():
     if not a.session and a.agent=='codex': a.session=os.environ.get('CODEX_THREAD_ID')
     if not a.session and a.agent=='claude': a.session=os.environ.get('CLAUDE_CODE_SESSION_ID')  # native UUID the harness exports (desktop + CLI)
     if not a.session and a.command!='sessions': ap.error('--session requires the actual native session ID')
+    if a.command=='request':
+        try: a.session=request_session(a)
+        except ValueError as e: ap.error(str(e))
     if a.thread and a.thread.startswith('today:'): a.thread=f"{view.dt.date.today():%Y-%m-%d}-{a.thread[6:]}"  # local date, any shell
     if a.thread and '/' in a.thread:
         try: a.thread=thread_id_arg(a.thread,a.project)
@@ -4937,6 +5020,11 @@ def main():
     if a.command=='request' and reviewer:
         hrole,hdetails=reviewer,ev.get('details') or ''
     elif a.command=='handover' and a.role=='reviewer':
+        if getattr(a,'takeover_notice',None):
+            roles=(cfg.get('reviewer_takeover') or {}).get('roles') or []
+            if a.session not in roles:
+                raise ValueError(f'reviewer takeover: {a.session} は board.json の reviewer_takeover.roles に無い'
+                                 f' (この掲示板で引き取れる役 = {", ".join(roles) or "無し"}、 CONTRACT.md#reviewer-takeover)')
         req=next((e for e in events if e['event_id']==a.request and e['kind']=='request'),None)
         hrole,hdetails=a.to_session,(req or {}).get('details') or ''
         routes.validate_receiver_handover(cfg,events,[req] if req else [],ev,view.now_utc(),closed=retired_window_closed)

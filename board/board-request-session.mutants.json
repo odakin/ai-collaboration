@@ -1,0 +1,24 @@
+{
+  "_comment": "board.py の request の 8 字の --session (CONTRACT.md#request-session) と、 承認の門が 16 進 8 字の依頼元を頭 8 字として読む直しの試験 RequestSession / EditApprovalUnit が、 直した箇所を 1 つずつ外した版でそれぞれ落ちるか (unittest の FAIL 行で読む)",
+  "target": "board.py",
+  "run": "env AGENT_BOARD_SESSION_MODEL_LIB={spec_dir}/../../claude-config/scripts/lib/session_model.py AGENT_BOARD_OWNER_TURN_LIB={spec_dir}/../../claude-config/scripts/lib/owner_turn.py python3 test_board.py -v RequestSession EditApprovalUnit",
+  "fail_marker": "FAIL: ",
+  "pass_marker": "test_",
+  "mutants": [
+    {"name": "承認の門が 16 進 8 字の依頼元を読まない (前の形)",
+     "pairs": [["    if re.fullmatch(r'[0-9a-f]{8}',sid): return sid\n", ""]],
+     "expect_fail": ["test_eight_character_requester", "test_native8_reads_exactly_eight_hex"]},
+    {"name": "8 字の読みが頭の一致だけを見る (9 字以上や 16 進でない語も読む)",
+     "pairs": [["    if re.fullmatch(r'[0-9a-f]{8}',sid): return sid\n", "    if re.match(r'[0-9a-f]{8}',sid): return sid[:8]\n"]],
+     "expect_fail": ["test_native8_reads_exactly_eight_hex", "test_eight_character_requester"]},
+    {"name": "別の窓の 8 字を断らない",
+     "pairs": [["    if env.startswith(s): return env\n    raise ValueError(", "    return env\n    raise ValueError("]],
+     "expect_fail": ["test_forms", "test_cli_refuses_another_windows_head"]},
+    {"name": "自分の窓の 8 字を全長の id に直さない",
+     "pairs": [["    if env.startswith(s): return env\n", "    if env.startswith(s): return s\n"]],
+     "expect_fail": ["test_forms"]},
+    {"name": "request で 8 字の確かめを通さない (main の配線を外す)",
+     "pairs": [["    if a.command=='request':\n        try: a.session=request_session(a)\n", "    if False:\n        try: a.session=request_session(a)\n"]],
+     "expect_fail": ["test_cli_refuses_another_windows_head"]}
+  ]
+}

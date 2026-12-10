@@ -798,6 +798,38 @@ class PickupReleaseCLI(unittest.TestCase):
         ok=self.cli('pickup','--agent','claude','--session',self.LIVE,'--request',self.rid,env={'CLAUDE_CODE_SESSION_ID':self.LIVE})
         self.assertEqual(ok.returncode,0,ok.stdout+ok.stderr)
 
+class RequestSession(unittest.TestCase):
+    """CONTRACT.md#request-session: a request's 8-hex --session becomes this window's full id, another window's head
+    is refused, and everything else is left as given."""
+    WIN='bbbbbbbb-1111-2222-3333-444444444444'
+    def ns(self, session, agent='claude'):
+        import argparse
+        return argparse.Namespace(agent=agent,session=session,command='request')
+    def test_forms(self):
+        import os
+        from unittest import mock
+        with mock.patch.dict(os.environ,{'CLAUDE_CODE_SESSION_ID':self.WIN}):
+            self.assertEqual(board.request_session(self.ns('bbbbbbbb')),self.WIN)          # this window's head = its full id
+            with self.assertRaises(ValueError) as cm: board.request_session(self.ns('cccccccc'))
+            self.assertIn('別の窓',str(cm.exception))                                        # another window's head
+            self.assertEqual(board.request_session(self.ns(self.WIN)),self.WIN)
+            self.assertEqual(board.request_session(self.ns('role-example-desk')),'role-example-desk')
+            self.assertEqual(board.request_session(self.ns('cccccccc',agent='codex')),'cccccccc')
+        env={k:v for k,v in os.environ.items() if k!='CLAUDE_CODE_SESSION_ID'}
+        with mock.patch.dict(os.environ,env,clear=True):
+            self.assertEqual(board.request_session(self.ns('cccccccc')),'cccccccc')      # an unattended run: left as given
+    def test_cli_refuses_another_windows_head(self):
+        import os, sys
+        with tempfile.TemporaryDirectory() as td:
+            p=subprocess.run([sys.executable,str(board.ENGINE/'board.py'),'request','--root',td,'--agent','claude','--session','cccccccc',
+                              '--project','example','--thread','t','--to','claude','--to-session','role-x','--acceptance','x','--summary','s'],
+                             capture_output=True,text=True,env=dict(os.environ,CLAUDE_CODE_SESSION_ID=self.WIN))
+        self.assertEqual(p.returncode,2,p.stdout+p.stderr); self.assertIn('別の窓',p.stderr)   # before anything is read or posted
+    def test_native8_reads_exactly_eight_hex(self):
+        self.assertEqual(board._native8({'session_id':'cccccccc','task':'workflow'}),'cccccccc')
+        for sid in ('cccccccz','cccccccc0','ccccccc','role-cccccccc'):
+            self.assertEqual(board._native8({'session_id':sid,'task':'workflow'}),'',sid)
+
 class SessionState(unittest.TestCase):
     def test_states(self):
         import os, time
@@ -5023,6 +5055,17 @@ class EditApprovalUnit(unittest.TestCase):
         self.refused('--relax-why',relax_why='')
         self.refused('--region',region=['abstract'])
         self.refused('--candidate',candidate=str(self.repo/'missing.txt'))
+
+    def test_eight_character_requester(self):
+        # measured: requests filed with `--session <8 hex>` (and the default session name `workflow`) left the gate
+        # unable to read the requesting window; the 8 characters are the same head the gate compares
+        eight=self.chain(req_actor={'session_id':'cccccccc','task':'workflow'})
+        eight[1]['actor'].update(session_id='cccccccc',task='workflow')             # the requester hands the review over
+        try: self.run_form(events=eight)                                             # an 8-character request is approved
+        except ValueError as ex: self.fail(f'an 8-character request was refused: {ex}')
+        self.refused('指揮役',events=eight,native='cccccccc-1111-2222-3333-444444444444')   # still not by the requesting window
+        self.refused('依頼を出した窓の native',events=self.chain(req_actor={'session_id':'cccccccz','task':'workflow'}))
+        self.refused('依頼を出した窓の native',events=self.chain(req_actor={'session_id':'cccccccc0','task':'workflow'}))
 
     def test_approver_role(self):
         # measured twice: an approval the guard refuses at apply was asked for (a role outside the delegation, or a

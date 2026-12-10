@@ -326,7 +326,13 @@ assignment is sufficient when no work remains with the worker. On an owner board
 worker's assignment and its independently accepted handoff can discharge the old claim while the successor's case
 continues. A transferred review remains visible under the new reviewer. The check uses the same individual receipts
 as the parent's closing check and checks other duties on this board. Missing or inconsistent handoff evidence
-retains the original hold. A Codex role claim uses the full native
+retains the original hold. A request withdrawn (`abandoned`) by its reviewer or its requesting window also settles the
+worker's check, when this window held its claim (the last claim, even after a release) and neither the withdrawal nor
+the worker's last release names another request; a withdrawal or release that names one is a transfer and keeps the
+receipt rule above (measured: a launch request withdrawn and continued in a new request to the same window could
+never pass). Among the other duties, a request this window reviews, or one that waits on it, holds; having made a
+request alone does not (a request reviewed by a role or another window outlives its requesting window). A hold names
+the request, the window's part in it and the next move to make in the wrap turn. A Codex role claim uses the full native
 thread id in its session name. An older short label must resolve uniquely or match the requester's full launch record.
 An unknown thread, pending review, open related work or failed synchronization stops this path. For the matched
 claimant, an open question identifies the designated reviewer and the `update` that must name the blocker. A
@@ -366,7 +372,8 @@ Operating facts (measured):
   successor with `handover --role reviewer`. On the owner's board, a reviewer handover to a role the owner's delegation
   does not let approve protected files prints one line saying so (a notice, not a refusal: most requests touch no
   protected file; [#approver-role-check](#approver-role-check)). A reviewer whose session has died is replaced by a `human` handover on
-  the owner's explicit instruction: `--agent human --session <chat>:<user id>` (a bare name is refused).
+  the owner's explicit instruction: `--agent human --session <chat>:<user id>` (a bare name is refused), or, on a
+  board that names successor roles, by a takeover ([#reviewer-takeover](#reviewer-takeover)).
 
 ## <a id="naming-conventions"></a>Naming conventions
 
@@ -540,6 +547,18 @@ still owes an `update` which names that blocker. After the update, the claimant 
 designated reviewer can do so; the owner may record a `human` handover when that session is unavailable. Agents must
 not use the `human` identity without an explicit owner instruction. An assignee handover clears the old claim (review
 or return a pending submission first); a reviewer handover keeps the submission and moves it to the new inbox.
+<a id="reviewer-takeover"></a>**A successor role may take the reviewer role of a request whose reviewer is one native
+window gone quiet.** Allowed only on a board whose `board.json` lists the role in `reviewer_takeover.roles` (absent =
+no takeover). The successor first posts a `note` on the request, under its role id, saying it will take the review and
+why, and reaches the old reviewer the usual way (`SendMessage` / `codex queue`). After at least 30 minutes, if the old
+reviewer has posted nothing on the request since that note and nothing for 24 hours, it posts `handover --request <id>
+--role reviewer --to <agent> --to-session <its role> --session <its role> --takeover-notice <that note's id>`. Every
+reader checks the same conditions from the events (the reviewer is a native id, the taker a role that hands the role to
+itself, the notice is its own earlier note, the waits); a role reviewer needs no takeover (whoever opens under it
+receives). Readers on an older engine reject the takeover as a non-reviewer handover until they update, so the
+`board.json` field is added only after both machines run the engine that reads it. Measured: a successor that was to
+receive a worker's submission could not, because the request's reviewer was the requesting window's native id, which
+only that window or the owner's `human` handover could move.
 <a id="handover-does-not-reach-launch"></a>`launch --request` reads the addressee after any assignee handover
 (the value the request's state carries), so a request first addressed to a live session and then handed over to a
 Claude role opens that role's worker window (measured: when it read the request's own addressee, such a request was
@@ -667,7 +686,7 @@ Inbox output supplies these ids.
 
 ```sh
 B=<workspace>/example/board      # or --board example; owner boards also need --source/--policy/--project
-python3 board.py request --root $B --agent claude --session CLAUDE_SESSION_ID --thread 2026-01-01-check \
+python3 board.py request --root $B --agent claude --thread 2026-01-01-check \
   --to codex --to-session CODEX_SESSION_ID --summary 'Check the calculation' \
   --acceptance 'Reproduce the result and record unresolved assumptions' --reference 'notes/review-spec.md'
 python3 board.py inbox  --root $B --agent codex --session CODEX_SESSION_ID --sync
@@ -677,6 +696,13 @@ python3 board.py submit --root $B --agent codex --session CODEX_SESSION_ID --req
 python3 board.py accept --root $B --agent claude --session CLAUDE_SESSION_ID --request REQUEST_ID \
   --reply-to SUBMISSION_ID --summary 'Independently checked the result' --reference 'results/receipt.md'
 ```
+
+<a id="request-session"></a>A Claude session leaves `--session` out of `request`: the engine records the window's full id
+(`CLAUDE_CODE_SESSION_ID`). Given as exactly 8 hex characters, `--session` is recorded as this window's full id when
+that id starts with them, and refused when it names another window; anything else is recorded as given (a role id,
+another product, an unattended run with no window id). Measured: requests filed with an 8-character `--session` and
+the default session name left the approval gate unable to read the requesting window
+([#edit-approval](#edit-approval)); the gate now reads 8 hex characters as the window's head.
 
 On an owner board add `--source <workspace>/<project> --policy ordinary --project <project>` (`--source` defaults to
 `<workspace>/<project>`). For encrypted sources use `--policy encrypted-metadata-only`, omit every identifying
@@ -1001,7 +1027,8 @@ a request with no submission waiting; a request that is not an implementation of
 implement` with a `--policy-ref` naming one regular file committed at HEAD in a repository directly under the
 workspace: no `..`, no directory, no symlink; only that the file is committed is checked, the section and the
 owner's confirmation are the reviewer's to read; a request with only the owner's words is outside the delegation); a poster that is not the request's current reviewer, or that is the worker's role; a
-request whose requester window is not recorded by its native id, the window that made the request, or the worker's
+request whose requester window is not recorded by its native id (a full id, exactly 8 hex characters of one, or a
+session name beginning with one; [#request-session](#request-session)), the window that made the request, or the worker's
 window (the requester does not take over a protected approval: with the reviewer's window down, the owner is asked); <a id="approver-role-check"></a>a
 poster role the owner's delegation does not let approve, read through the rule guard itself (claude-config
 `agent-rule-guard.py delegation --json`, so the board and the guard read one setting one way; when the guard cannot

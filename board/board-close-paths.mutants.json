@@ -1,0 +1,30 @@
+{
+  "_comment": "board.py の締めの確かめ (CONTRACT.md#codex-worker-wrap-readiness) の試験 test_board_close_paths.py が、 取り下げを決着に数える・依頼元であるだけでは止めない・止める文に依頼と次の一手を出す、 の直しを 1 つずつ外した版でそれぞれ落ちるか",
+  "target": "board.py",
+  "run": "python3 test_board_close_paths.py -v",
+  "fail_marker": "FAIL: ",
+  "pass_marker": "test_",
+  "mutants": [
+    {"name": "取り下げた元の依頼を決着に数えない (前の形)",
+     "pairs": [["    elif (workflow.get('status') == 'abandoned' and not former", "    elif (False and workflow.get('status') == 'abandoned' and not former"]],
+     "expect_fail": ["test_withdrawal_after_release_settles_the_worker", "test_withdrawal_with_this_windows_claim_settles_it"]},
+    {"name": "取り下げなら別の窓の引き受けでも通す",
+     "pairs": [["          and claim_thread(dict(workflow, claim=workflow.get('claim') or workflow.get('last_claim'))) == native_id):", "          ):"]],
+     "expect_fail": ["test_withdrawal_does_not_settle_another_windows_claim", "test_withdrawal_after_release_settles_the_worker"]},
+    {"name": "後継を名指した取り下げ・手放しも決着に数える",
+     "pairs": [["          and not names_successor(workflow)\n", ""]],
+     "expect_fail": ["test_a_withdrawal_that_names_a_successor_keeps_the_transfer_receipt"]},
+    {"name": "release の後の取り下げで、 前の引き受けを覚えていない",
+     "pairs": [["claim=workflow.get('claim') or workflow.get('last_claim')", "claim=workflow.get('claim')"]],
+     "expect_fail": ["test_withdrawal_after_release_settles_the_worker"]},
+    {"name": "依頼元であるだけでも止める (前の形)",
+     "pairs": [["        reviews_here = any(same_session(addr, w.get('reviewer')) for addr in (role, native))", "        reviews_here = any(same_session(addr, x) for addr in (role, native) for x in (w.get('reviewer'), (w.get('request') or {}).get('actor')))"]],
+     "expect_fail": ["test_a_request_made_here_and_reviewed_elsewhere_does_not_hold"]},
+    {"name": "止める文に依頼の id と次の一手を出さない (前の形)",
+     "pairs": [["            return wrap_duty_line(w, reviews_here and not (belongs_here or assigned_here))", "            return 'この作業窓には、まだ終了を確認できない依頼があります。'"]],
+     "expect_fail": ["test_a_request_reviewed_here_holds_and_names_the_move", "test_a_request_waiting_on_this_role_holds", "test_a_stale_assignment_elsewhere_names_reclaim"]},
+    {"name": "元の依頼がこの窓の番でも次の一手を出さない",
+     "pairs": [["            if workflow.get('status') in {'working', 'stale', 'revision'}:", "            if False:"]],
+     "expect_fail": ["test_own_turn_on_the_original_names_the_next_move"]}
+  ]
+}
