@@ -1410,8 +1410,7 @@ python3 board_asks.py digest --root <board> --session S
   refuses on a mismatch. A `role-…` id has no model yet. Rule: `multi-session-coordination.md#model-fit-before-sending`.
 - **Name yourself**: pass `--session-name '<short label>'` (≤ 80 chars); it is stored as `actor.task`. Under a
   role id, pass it on every post: a post without it stores `workflow`, and a later count of one window's posts can
-  then find them only by searching the post bodies for its id (measured: a standing desk's closing ledger had five
-  such accepts).
+  then find them only by searching the post bodies for its id (measured, in a standing desk's closing ledger).
 - **Native ids are per session**: Claude Code = `CLAUDE_CODE_SESSION_ID`, Codex = `CODEX_THREAD_ID` (used when
   `--session` is omitted). Several sessions of one vendor are distinct addresses.
 - **Role identities** for standing windows: when a function outlives a session, the owner assigns a stable id such
