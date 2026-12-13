@@ -438,7 +438,8 @@ project, thread, person, result or path in a commit subject or branch name.
   command-substituted and vanishes; the writer refuses summaries containing empty backticks.
 - Post only meaningful transitions; no heartbeats. A provisional finding becomes durable only after it is written to
   the owning project; record that destination in `promoted_to`.
-- A post has succeeded only when the command prints `posted <event-id>`. After a timeout
+- A post has succeeded only when the command prints `posted <event-id>` (a request delivered in the background prints
+  `delivery=queued` instead and has succeeded when its deliverer posts it: [#background-delivery](#background-delivery)). After a timeout
   (`AGENT_BOARD_GIT_TIMEOUT`, default 120 s) read the thread with `inbox --sync` before posting again, then
   `retry --event-id <id>` if it is missing: a blind repost leaves two identical events. A shell loop that runs the
   post command again after a failure is the same blind repost: each run saves a new event id, and the attempts that
@@ -455,6 +456,37 @@ project, thread, person, result or path in a commit subject or branch name.
   `show --request <id> --sync`; if `--reviewer` was given and no reviewer handover follows the request, post it with
   `handover --project <key> --thread <thread> --request <id> --role reviewer --to <agent> --to-session <reviewer>
   --summary '…'`, and if the request went to a role with no live window, start it with `launch --request <id>`.
+- <a id="background-delivery"></a>**A request whose worker starts with the desktop app's `start_session` is delivered in
+  the background** (owner boards; a request to a Claude role on the desktop surface): the command saves the request
+  in the outbox, queues it (`<id>.queued`) with its reviewer handover right after it, prints `delivery=queued`, the
+  `start_session` arguments and the watch line, and returns; at exit it starts a deliverer (`deliver --root <board>`,
+  in its own session, output in the outbox's `deliver.log`) that posts this machine's queue for the board in the order
+  it was saved, one deliverer at a time. Why: a post reads the whole board and builds its tree again (seconds per
+  post, growing with the board), so a request whose desk raised two standing requests first, each with its reviewer
+  handover, took minutes (measured); the Bash call went to the background after its default timeout, its result
+  arrived in a turn an automated event started, and the desktop app refuses to start sessions in such a turn
+  (claude-config `conventions/multi-session-coordination.md#chip-in-event-turns`). The arguments need only the saved
+  request.
+  - The requester starts the worker at once. The worker's step 1 is `inbox --sync --wait-request <id>`: it waits until
+    the request is on the board (up to 15 minutes; locally while it is queued on this machine), exits 4 with the
+    failure lines when the deliverer gave up on it and 3 when it did not land, and the worker then reads nothing more
+    and sends that line to the requester.
+  - The deliverer tries a post that failed on the network again after 10, 30 and 60 seconds
+    (`AGENT_BOARD_DELIVER_WAIT_S`); a refusal or a last failure writes `<id>.failed`, and the queued events of the same
+    request after it fail too (a reviewer handover never lands before its request). The requester hears of it from
+    its watch on the request, which waits while the request is queued and ends with exit 4, the 🔴 line and the
+    `retry --event-id` line (the follow-ups of a retried request: the paragraph above); `show --request <id> --sync`
+    waits and reports the same way while the request is queued on this machine. A `retry` that lands clears the record.
+  - A foreground post on the same machine delivers the queue first (it waits for a running deliverer up to 10 minutes),
+    so nothing this machine posts lands before a queued request it may build on. An event built while requests are
+    queued is checked against the board plus the queue, in queue order. The request desk's own requests are queued
+    without a deliverer of their own (`AGENT_BOARD_DELIVER_SPAWN=0` in the desk's environment), and the request that
+    ran the desk starts one deliverer for all of them.
+  - `--foreground-delivery` (one request) or `AGENT_BOARD_BACKGROUND_DELIVERY=0` posts in the command as before. Other
+    requests (`--no-launch` = the requesting window starts no worker now, the CLI line, a Codex role, a native session,
+    a decision request, a routine receipt, a collaborator board, `AGENT_BOARD_TRANSPORT=clone`) are posted in the
+    command as before. `deliver --root <board>` delivers the
+    queue by hand (it waits while another deliverer runs).
 
 - Codex workers check [Git delivery for the current request](#codex-git-delivery) before starting project work.
 - A fresh `show --request <id> --sync` verifies the claim or submission against the board. On an owner board,

@@ -52,6 +52,15 @@ LAUNCH_REMOTE_CONTROL_ENV='AGENT_BOARD_LAUNCH_REMOTE_CONTROL'  # `1` = the worke
 LAUNCH_NO_REMOTE_CONTROL={'remoteControlAtStartup': False}   # --settings JSON: higher than the user settings file, which stays as it is
 LAUNCH_IN_PLACE={'worktree': {'bgIsolation': 'none'}}        # --settings JSON: the worker edits the repository's own working tree (the CLI's background default refuses that until EnterWorktree)
 LAUNCH_SURFACE_ENV='AGENT_BOARD_LAUNCH_SURFACE'          # request to a role: `desktop` = print the desktop app's start_session arguments (the worker shows in the app's list); default `background` = the CLI line
+BACKGROUND_DELIVERY_ENV='AGENT_BOARD_BACKGROUND_DELIVERY' # a request on an owner board that prints the desktop start_session arguments: `0` = post in the foreground as before; default = save locally, print, deliver in the background (CONTRACT.md#background-delivery)
+DELIVER_SPAWN_ENV='AGENT_BOARD_DELIVER_SPAWN'            # `0` = queue only, start no deliverer (the request desk's own requests: the outer request starts one after its own save; tests)
+DELIVER_WAIT_ENV='AGENT_BOARD_DELIVER_WAIT_S'            # the deliverer's waits before posting again after a network failure, comma-separated seconds (default 10,30,60; tests: 0)
+DELIVER_LOCK_WAIT_S=600                                  # a foreground post waits this long for a running deliverer before posting out of order
+WAIT_REQUEST_MIN=15                                      # inbox/show --wait-request: how long a worker waits for its request to land (the hand-off's step 1)
+QUEUED_SUFFIX='.queued'                                  # outbox: `<event id>.queued` = saved for background delivery and not posted yet ({"seq": …} = save order)
+FAILED_SUFFIX='.failed'                                  # outbox: `<event id>.failed` = the deliverer gave up on it ({"why": …, "at": …})
+DELIVER_LOCK='.deliver.lock'                             # outbox: one deliverer per board at a time (flock)
+DELIVER_LOG='deliver.log'                                # outbox: one line per delivered or failed event, and the deliverers' own output
 CODEX_LAUNCHER_ENV='AGENT_BOARD_CODEX_LAUNCHER'          # request to a Codex role: the launcher (default: layer-1 claude-config scripts/codex-app-launch.py next to this engine; tests point it at a stub)
 CODEX_MODEL_ENV='AGENT_BOARD_CODEX_MODEL'                # request to a Codex role: the model when --expect-model is not given (else Codex's own config.toml)
 CODEX_EFFORT_ENV='AGENT_BOARD_CODEX_EFFORT'              # request to a Codex role: the effort when --effort is not given (else Codex's own config.toml)
@@ -584,9 +593,252 @@ def post(root, event, *, before_push=None, landed=None, ack_receipt=None):
     if event['source_policy']=='encrypted-metadata-only':
         if not re.fullmatch(r'r-[a-f0-9]{10,}',event['thread_id']):
             raise ValueError('restricted thread requires an opaque r-<12 hex> identifier (10 or more lowercase hex digits are accepted)')
+    if not _DRAINING: drain_before_post(root)   # this machine's queued events land first: a post never overtakes them
     rel=Path('events')/event['project']['key']/event['thread_id']/(view.compact(view.parse_ts(event['created_at']))+'--'+event['event_id']+'.json')
     if bt.transport()=='clone': return _post_clone(root,event,rel,before_push=before_push,landed=landed,ack_receipt=ack_receipt)
     return _post_fetch(root,event,rel,before_push=before_push,landed=landed,ack_receipt=ack_receipt)
+
+
+# ---- background delivery (CONTRACT.md#background-delivery)
+# A request that prints the desktop start_session arguments is saved in the outbox and queued; the command prints the
+# arguments and returns, and a deliverer (`deliver`, started in its own session) posts the queue in the order it was
+# saved. Why: a post reads the whole board and builds its tree again (seconds per post, growing with the board; three
+# requests with their reviewer handovers took minutes, measured), the Bash call outlived its default timeout and went to
+# the background, and the turn its completion started could not start sessions (the app refuses them in a turn an
+# automated event started). The arguments only need the saved event.
+_DRAINING=False   # this process is the deliverer: its posts do not drain the queue again
+
+
+def queue_event(root, event):
+    """Mark a saved outbox event for background delivery (the marker's seq keeps the save order across processes)."""
+    m=outbox_dir(root)/(event['event_id']+QUEUED_SUFFIX)
+    m.write_text(json.dumps({'seq':time.time_ns(),'pid':os.getpid()})+'\n',encoding='utf-8')
+    m.chmod(0o600)
+
+
+def queued_events(root):
+    """[(event, marker)] saved for background delivery and not posted yet, in the order they were saved."""
+    try: out=outbox_dir(root)
+    except OSError: return []
+    rows=[]
+    for m in out.glob('*'+QUEUED_SUFFIX):
+        try: seq=int((json.loads(m.read_text(encoding='utf-8')) or {}).get('seq') or 0)
+        except (OSError,ValueError,AttributeError,TypeError): seq=0
+        try: ev=json.loads(m.with_suffix('.json').read_text(encoding='utf-8'))
+        except (OSError,ValueError): continue
+        if isinstance(ev,dict) and ev.get('event_id')==m.name[:-len(QUEUED_SUFFIX)]: rows.append((seq,m.name,ev,m))
+    return [(ev,m) for _,_,ev,m in sorted(rows,key=lambda r:(r[0],r[1]))]
+
+
+def delivery_failure(root, event_id):
+    """The deliverer's record of giving up on `event_id` ({"why", "at", …}), or None."""
+    try: return json.loads((outbox_dir(root)/(event_id+FAILED_SUFFIX)).read_text(encoding='utf-8'))
+    except (OSError,ValueError): return None
+
+
+def delivery_state(root, event_id):
+    """'queued' (saved here, not posted yet), 'failed' (the deliverer gave up) or '' (not queued on this machine)."""
+    try: out=outbox_dir(root)
+    except OSError: return ''
+    if (out/(event_id+FAILED_SUFFIX)).is_file(): return 'failed'
+    if (out/(event_id+QUEUED_SUFFIX)).is_file(): return 'queued'
+    return ''
+
+
+def failed_for_request(root, request_id):
+    """[(event id, record)] of the events of `request_id` (the request and its follow-ups) this machine's deliverer
+    gave up on, oldest first."""
+    try: out=outbox_dir(root)
+    except OSError: return []
+    rows=[]
+    for f in sorted(out.glob('*'+FAILED_SUFFIX)):
+        try: rec=json.loads(f.read_text(encoding='utf-8'))
+        except (OSError,ValueError): continue
+        if isinstance(rec,dict) and rec.get('request')==request_id: rows.append((f.name[:-len(FAILED_SUFFIX)],rec))
+    return rows
+
+
+def with_queued(events, root):
+    """The board as it will stand once this machine's queue is delivered: `events` plus the queued events not in it, in
+    queue order (an event built now is checked against what lands before it, as the deliverer posts it)."""
+    q=[ev for ev,_ in queued_events(root)]
+    have={e['event_id'] for e in events}
+    q=[ev for ev in q if ev['event_id'] not in have]
+    if not q: return events
+    out=view.EventList(); out.extend(events); out.invalid=list(getattr(events,'invalid',[]))
+    for ev in q: out.append(dict(ev,_path=outbox_dir(root)/(ev['event_id']+'.json'),_committed=False,_queued=True))
+    return out
+
+
+def failure_lines(root, event_id, rec):
+    """What a requester or worker prints when the deliverer gave up on `event_id`."""
+    eng=ENGINE/'board.py'
+    return [f"🔴 配送に失敗: {event_id} は掲示板に載っていない (この機械の送信箱にだけある)。 理由 = {(rec or {}).get('why') or '?'}",
+            f"   → 依頼元が送り直す: python3 {eng} retry --root {root} --agent {(rec or {}).get('agent') or '<agent>'}"
+            f" --session {(rec or {}).get('session') or '<session>'} --event-id {event_id}"
+            f" --project {(rec or {}).get('project') or '<project>'} --policy {(rec or {}).get('policy') or '<policy>'}"
+            " (同じ依頼の続き = 検収役の引き継ぎも失敗していれば、 その行の retry を後に打つ。 CONTRACT.md#background-delivery)"]
+
+
+def _deliver_log(out, word, ev, why=''):
+    try:
+        with (out/DELIVER_LOG).open('a',encoding='utf-8') as f:
+            f.write(f"{view.iso_z(view.now_utc())} {word} {ev.get('kind')} {ev['event_id']}"
+                    f" {ev['project']['key']}/{ev['thread_id']}{(' — '+why) if why else ''}\n")
+    except OSError: pass
+
+
+def _network_failure(ex):
+    """A post that may land if tried again: a network or git failure, or three pushes lost to other writers."""
+    s=str(ex)
+    return transient_sync_error(ex) or s.startswith('posting failed after three attempts') or 'Could not resolve' in s
+
+
+def _deliver_one(root, ev, out):
+    """Post one queued event; None when it landed, else why it did not (after the network retries)."""
+    proof=out/(ev['event_id']+'.ack')
+    try: receipt=json.loads(proof.read_text(encoding='utf-8'))
+    except FileNotFoundError: receipt=None
+    except (OSError,ValueError): receipt={}
+    waits=[float(x) for x in (os.environ.get(DELIVER_WAIT_ENV) or '10,30,60').split(',') if x.strip()]
+    for attempt in range(len(waits)+1):
+        try:
+            post(root,ev,ack_receipt=receipt); return None
+        except (ValueError,OSError,subprocess.SubprocessError) as ex:
+            why=' '.join(str(ex).split())[:600] or type(ex).__name__
+            if attempt<len(waits) and _network_failure(ex):
+                _deliver_log(out,'retry',ev,why); time.sleep(waits[attempt]); continue
+            return why
+
+
+@contextlib.contextmanager
+def _deliver_lock(out, wait_s=None):
+    """The board's delivery lock (one deliverer at a time); yields False when it was not taken within `wait_s`
+    (None = wait as long as it takes, 0 = do not wait)."""
+    out.mkdir(parents=True,exist_ok=True,mode=0o700)
+    with open(out/DELIVER_LOCK,'a') as fh:
+        try: import fcntl
+        except ImportError: yield True; return           # no flock (Windows): one process at a time is the caller's job
+        deadline=None if wait_s is None else time.time()+wait_s
+        while True:
+            try: fcntl.flock(fh,fcntl.LOCK_EX|(0 if deadline is None else fcntl.LOCK_NB)); break
+            except BlockingIOError:
+                if time.time()>=deadline: yield False; return
+                time.sleep(0.5)
+        try: yield True
+        finally: fcntl.flock(fh,fcntl.LOCK_UN)
+
+
+def deliver_queue(root, *, wait_s=None):
+    """Post this machine's queued events of the board, oldest first, under the delivery lock. A post that fails on the
+    network is tried again after DELIVER_WAIT_ENV waits; a refusal or a last failure writes `<id>.failed`, and the queued
+    events of the same request after it fail too (a reviewer handover never lands before its request). Returns
+    (posted ids, failed ids); ([], []) when the lock was not taken within `wait_s`."""
+    global _DRAINING
+    out=outbox_dir(root); posted=[]; failed=[]
+    with _deliver_lock(out,wait_s) as held:
+        if not held: return posted,failed
+        _DRAINING=True
+        try:
+            dead={}
+            while True:
+                q=queued_events(root)
+                if not q: break
+                ev,marker=q[0]; rid=ev.get('request_id')
+                why=(f"an earlier queued event of request {rid} ({dead[rid]}) was not delivered" if rid in dead
+                     else _deliver_one(root,ev,out))
+                if why is None:
+                    posted.append(ev['event_id']); _deliver_log(out,'posted',ev)
+                else:
+                    failed.append(ev['event_id'])
+                    if rid: dead.setdefault(rid,ev['event_id'])
+                    rec={'why':why,'at':view.iso_z(view.now_utc()),'kind':ev.get('kind'),'request':rid,
+                         'agent':ev['actor'].get('agent'),'session':ev['actor'].get('session_id'),
+                         'project':ev['project']['key'],'policy':ev.get('source_policy')}
+                    f=out/(ev['event_id']+FAILED_SUFFIX); f.write_text(json.dumps(rec,ensure_ascii=False)+'\n',encoding='utf-8'); f.chmod(0o600)
+                    _deliver_log(out,'failed',ev,why)
+                marker.unlink(missing_ok=True)
+        finally:
+            _DRAINING=False
+    return posted,failed
+
+
+def drain_before_post(root):
+    """Before a foreground post: deliver this machine's queue first (waiting for a running deliverer), so the post does
+    not land before a queued request it may build on. After DELIVER_LOCK_WAIT_S the post goes ahead anyway."""
+    if not queued_events(root): return
+    try: posted,failed=deliver_queue(root,wait_s=DELIVER_LOCK_WAIT_S)
+    except OSError: return
+    for eid in failed:
+        print('\n'.join(failure_lines(root,eid,delivery_failure(root,eid))),file=sys.stderr)
+
+
+def spawn_if_queued(root):
+    """At exit of a background-delivery request: start a deliverer when this machine's queue for the board is not empty."""
+    try:
+        if queued_events(root): spawn_deliverer(root)
+    except Exception as ex:   # noqa: BLE001  at exit: say it, never a traceback
+        print(f'⚠️ 配送係を起こせなかった ({ex}) = 送信箱に配送待ちが残る。 送る = deliver --root {root}',file=sys.stderr)
+
+
+def spawn_deliverer(root):
+    """Start `deliver` for this board in its own session: it outlives this command (its output goes to the outbox's
+    deliver.log, so the caller's pipes close when this command ends) and waits on the lock if another one runs."""
+    out=outbox_dir(root); out.mkdir(parents=True,exist_ok=True,mode=0o700)
+    with (out/DELIVER_LOG).open('a',encoding='utf-8') as log:
+        # ENGINE, not __file__: this runs from atexit, where the script's __file__ is already gone (measured: NameError)
+        subprocess.Popen([sys.executable,str(ENGINE/'board.py'),'deliver','--root',str(root)],
+                         stdin=subprocess.DEVNULL,stdout=log,stderr=log,start_new_session=True,cwd=str(root))
+
+
+def request_in_tree(repo, sha, request_id):
+    """Whether the request's event file is in the board's tree at `sha` (a path lookup, no read of the board)."""
+    out=bt.git(repo.top,'ls-tree','-r','--name-only',sha,'--',repo.prefix+'events',check=False).stdout.decode(errors='replace')
+    return any(line.endswith('--'+request_id+'.json') for line in out.splitlines())
+
+
+def wait_request_landed(root, request_id, minutes, interval=10.0):
+    """Wait until `request_id` is on the remote board (a worker started before its background delivery finished). Exit 4
+    with the failure lines when this machine's deliverer gave up on it, exit 3 when it did not land in `minutes`."""
+    deadline=time.time()+minutes*60; said=False
+    repo=bt.Repo(root) if bt.transport()!='clone' else None
+    while True:
+        st=delivery_state(root,request_id)
+        if st=='failed':
+            print('\n'.join(failure_lines(root,request_id,delivery_failure(root,request_id))))
+            print('→ worker: spec を読まない。 上の行を依頼元に SendMessage で 1 通送って止まる (依頼元が送り直したら inbox からやり直す)')
+            sys.exit(4)
+        if st!='queued':
+            if repo is None: return
+            try:
+                sha=repo.fetch(); fetched(root,sha)
+                if request_in_tree(repo,sha,request_id): return
+            except Exception as ex:   # noqa: BLE001  a sync failure is retried like watch does
+                if not transient_sync_error(ex): raise
+        if time.time()+interval>deadline:
+            print(f'⏳ request {request_id} は {minutes:g} 分のうちに掲示板に載らなかった'
+                  + (' (この機械の送信箱で配送待ちのまま = 配送係が動いていない: deliver --root '+str(root)+' で送れる)' if st=='queued' else '')
+                  + '。 spec を読まず、 この行を依頼元に SendMessage で 1 通送って止まる')
+            sys.exit(3)
+        if not said:
+            print(f"⏳ request {request_id} はまだ掲示板に載っていない ({'この機械の送信箱で配送待ち' if st=='queued' else '依頼元の配送待ちか別の機械'})"
+                  f' = 載るまで待つ (最長 {minutes:g} 分)',file=sys.stderr,flush=True); said=True
+        time.sleep(2.0 if st=='queued' else interval)
+
+
+def background_delivery(a, cfg):
+    """Whether this request is saved, printed and delivered in the background (CONTRACT.md#background-delivery): an
+    ordinary-flow request on an owner board to a Claude role whose worker the requester starts with the desktop app's
+    start_session (the case where the arguments must reach the requester's own turn). Off with --foreground-delivery or
+    BACKGROUND_DELIVERY_ENV=0."""
+    if a.command!='request' or a.preview or a.decision_for or a.routine_receipt: return False
+    # --no-launch = this window does not start the worker now (a standing role's request a tool posts, measured: the chore
+    # hand-off tool posts with it and confirms the `posted` line): nothing waits on the arguments, so post in the command.
+    if a.no_launch: return False
+    if getattr(a,'foreground_delivery',False) or os.environ.get(BACKGROUND_DELIVERY_ENV,'').strip()=='0': return False
+    if cfg.get('audience')!='owner' or bt.transport()=='clone' or is_codex_role_request(a): return False
+    if a.to!='claude' or not (a.to_session or '').startswith('role-'): return False
+    return launch_surface(a,cfg['audience'])=='desktop'
 
 
 class PickupTaken(ValueError):
@@ -2561,7 +2813,7 @@ def handoff_text(root, role, request_id, spec, model, effort, surface='backgroun
                +upper_tier_handoff(model,reason=reason))
     return (f"You are the board worker for role `{role}`, request `{request_id}`, spec `{spec or '(the request itself)'}`; execute it yourself.{run}{tree}\n"
             +hold+
-            f"1. `python3 {eng} inbox --root {root} --agent claude --session {role} --sync`; if the request is not visible, do not read the spec — ask the requester or `watch`.\n"
+            f"1. `python3 {eng} inbox --root {root} --agent claude --session {role} --sync --wait-request {request_id}`: the requester's board may still be delivering the request in the background, so this waits until it is on the board (up to {WAIT_REQUEST_MIN:g} minutes); if it ends without the request (it says why), do not read the spec — send its last line to the requester and stop.\n"
             f"2. `python3 {eng} claim --root {root} --agent claude --session {role} --request {request_id}{scope}{src}{claim_tail}`; if refused with *another live claim exists*, stop and say so in one line.\n"
             f"3. {step3}{plain}{ask}\n" + safety_stop_handoff_text())
 
@@ -3059,6 +3311,16 @@ def dialogue_name_note(dialogue, *names):
             ' 研究の対話係の窓なら --dialogue を付けて出し直す (CONTRACT.md#dialogue-worker-handoff)')
 
 
+def launch_surface(a, audience):
+    """How a request's Claude worker starts: `desktop` / `background` / `agent`. Default: on an owner board a desktop
+    requester gets the desktop arguments (the owner sees that worker in the app; a background CLI session is listed
+    nowhere), whatever entry path called the engine (measured: a session that called the engine directly skipped the
+    forwarder's wiring and got the CLI line). Others get the CLI line."""
+    desktop_requester=os.environ.get('CLAUDE_CODE_ENTRYPOINT')=='claude-desktop'
+    return (getattr(a,'surface',None) or os.environ.get(LAUNCH_SURFACE_ENV)
+            or ('desktop' if audience=='owner' and desktop_requester else 'background')).strip()
+
+
 def announce_launch(a, ev, audience):
     """For a request addressed to a Claude role: write the hand-off file, print the launch line, return (argv, env);
     None otherwise. Printed on --preview too (the command is part of what the requester reviews before posting)."""
@@ -3068,14 +3330,9 @@ def announce_launch(a, ev, audience):
     dnote=dialogue_name_note(dialogue,a.to_session,getattr(a,'title',None),ev.get('summary'))
     if dialogue: dialogue=dialogue_desk_in(ev.get('details')) or True   # the desk's role id travels in `dialogue` (handoff_text)
     if dnote: print(dnote)
-    # Default surface: on an owner board a desktop requester gets the desktop arguments (the owner sees that worker in
-    # the app; a background CLI session is listed nowhere), whatever entry path called the engine (measured: a session
-    # that called the engine directly skipped the forwarder's wiring and got the CLI line). Others get the CLI line.
-    desktop_requester=os.environ.get('CLAUDE_CODE_ENTRYPOINT')=='claude-desktop'
     note=premium_note(*launch_settings(a.expect_model,a.session,a.effort),getattr(a,'reason',None))
     if note: print(note)
-    surface=(getattr(a,'surface',None) or os.environ.get(LAUNCH_SURFACE_ENV)
-             or ('desktop' if audience=='owner' and desktop_requester else 'background')).strip()
+    surface=launch_surface(a,audience)
     if surface=='agent':
         # Work the owner does not watch, run as the requester's own subagent: no window to open, so only the record
         # (the claim check compares the subagent's model with it) and the hand-off text the Agent tool's prompt carries.
@@ -4009,7 +4266,7 @@ def launch(argv, env, cwd=None):
 DESK_ENV_KEYS=(DEFAULT_REVIEWER_ENV,SEPARATE_REVIEWER_ENV,DIALOGUE_DESK_ENV)   # the only variables a request desk may set
 
 
-def run_request_desk(a, cfg, argv=None):
+def run_request_desk(a, cfg, argv=None, queue_only=False):
     """An owner board's request desk (board.json `request_desk`, CONTRACT.md#request-desk): a Python script the board's
     owner names, run before a request is built, that may set the request's default reviewer, the separate-reviewer
     mark and, for a research dialogue window, its copy-and-typeset desk (DESK_ENV_KEYS, read from the last stdout line
@@ -4020,7 +4277,8 @@ def run_request_desk(a, cfg, argv=None):
     `--`, the board directory in AGENT_BOARD_ROOT and REQUEST_DESK_ENV=0 (a desk that posts requests of its own does
     not run itself again). Fail-open: no script, a failure or unreadable output leaves the request as before, with one
     line on stderr. An owner desk can explicitly block the request with a short "block" string.
-    This is a decision, rather than a failed process. Returns the variables it set."""
+    This is a decision, rather than a failed process. Returns the variables it set. `queue_only` (a request delivered in
+    the background) passes DELIVER_SPAWN_ENV=0: the desk's own background requests are queued and delivered with this one."""
     spec=cfg.get('request_desk')
     if not spec or cfg.get('audience')!='owner' or os.environ.get(REQUEST_DESK_ENV,'').strip()=='0': return {}
     cmd=list(spec.get('command') or [])
@@ -4029,7 +4287,7 @@ def run_request_desk(a, cfg, argv=None):
     if not script.is_file():
         print(f'ℹ️ {bc.CONFIG} の request_desk の script が無い ({script}) = この依頼に desk の既定 (検収役) を当てていない',file=sys.stderr)
         return {}
-    env=dict(os.environ,**{REQUEST_DESK_ENV:'0','AGENT_BOARD_ROOT':str(root)})
+    env=dict(os.environ,**{REQUEST_DESK_ENV:'0','AGENT_BOARD_ROOT':str(root)},**({DELIVER_SPAWN_ENV:'0'} if queue_only else {}))
     try:
         p=subprocess.run([sys.executable,str(script),*cmd[1:],'--',*(sys.argv[1:] if argv is None else argv)],
                          stdout=subprocess.PIPE,text=True,timeout=240,env=env)
@@ -4431,7 +4689,7 @@ def inbox_show(a, root, *, board_name=None, collect=None):
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('command',choices=sorted(KINDS|{'inbox','show','retry','sessions','watch','touch','untouch','touching','boards','init','launch','pickup','release-ended','approve-edit','edit-approvals','codex-reconcile','git-preflight'}))
+    ap.add_argument('command',choices=sorted(KINDS|{'inbox','show','retry','deliver','sessions','watch','touch','untouch','touching','boards','init','launch','pickup','release-ended','approve-edit','edit-approvals','codex-reconcile','git-preflight'}))
     ap.add_argument('--root',type=Path,help='the board directory (holds board.json and events/)')
     ap.add_argument('--direction-digest', help='digest of the existing, case-specific direction scope')
     ap.add_argument('--routine-receipt', metavar='PROFILE', help='use the registered ordinary receipt window')
@@ -4514,6 +4772,8 @@ def main():
     ap.add_argument('--verify-review-window',metavar='FULL_ID',help='show --sync: verify the legacy standing claim and its two native confirmations')
     ap.add_argument('--wrap-ready',action='store_true',help='show --sync: check only whether the current Codex thread has finished this assignment')
     ap.add_argument('--preview',action='store_true',help='validate and show the proposed event without posting')
+    ap.add_argument('--wait-request',metavar='REQUEST_ID',help=f'inbox / show --sync: first wait until this request is on the board (up to {WAIT_REQUEST_MIN} minutes; exit 4 = its background delivery failed, 3 = it did not land; CONTRACT.md#background-delivery)')
+    ap.add_argument('--foreground-delivery',action='store_true',help='request: post in this command, as before (the default for a request that prints the desktop start_session arguments on an owner board is to deliver it in the background; CONTRACT.md#background-delivery)')
     ap.add_argument('--json',action='store_true',help='inbox: waiting rows; show: one request object; boards: the list; warnings go to stderr')
     ap.add_argument('--include-closed',action='store_true',help='inbox: also show completed requests involving this exact session (not actionable)')
     ap.add_argument('--interval',type=float,default=30,help='watch: seconds between remote checks (default transport: one ls-remote round trip; when the branch moved, a fetch, and a full read only when the watched thread changed; clone transport: a full read)')
@@ -4615,6 +4875,18 @@ def main():
     if a.command=='boards': return cmd_boards(a)
     if a.command=='init': return cmd_init(a,ap)
     if a.command=='edit-approvals': return cmd_edit_approvals(a)
+    if a.command=='deliver':
+        # The background deliverer (CONTRACT.md#background-delivery): posts this machine's queue for the board in the order
+        # it was saved, then exits. Any session may run it by hand; it waits while another deliverer holds the lock.
+        a.root=bc.resolve(a.root,a.board)
+        posted,failed=deliver_queue(a.root)
+        for eid in posted: print('posted '+eid)
+        for eid in failed: print('\n'.join(failure_lines(a.root,eid,delivery_failure(a.root,eid))))
+        if not posted and not failed: print('deliver: 配送待ちは無い')
+        if failed: sys.exit(1)
+        return
+    if a.wait_request and (a.command not in {'inbox','show'} or not a.sync):
+        ap.error('--wait-request is for inbox / show with --sync (a worker waiting for its request to land)')
     edit_cmd=a.command=='approve-edit'   # CONTRACT.md#edit-approval: a note to the submission, built and gated below
     if edit_cmd:
         if not a.request: ap.error('approve-edit needs --request (the request whose submission you reviewed)')
@@ -4756,6 +5028,16 @@ def main():
         # a fetch succeeds, so a failed sync is retried. The clone transport reads every interval.
         repo=bt.Repo(a.root) if bt.transport()!='clone' else None; last_remote=last_note=None; next_remote=0.0
         last_tree=None; moved=False
+        # A request saved here and still in this machine's delivery queue is waited for locally (no network); when the
+        # deliverer gave up on the request or on its follow-ups (the reviewer handover), the watch says so and ends:
+        # that exit is how a requester hears of a failed background delivery (CONTRACT.md#background-delivery).
+        while any(e.get('request_id')==a.request for e,_ in queued_events(a.root)):
+            if time.time()+2>deadline: print('watch: 配送待ちのまま時間切れ (この機械の送信箱 = deliver --root '+str(a.root)+' で送れる)'); sys.exit(3)
+            time.sleep(2)
+        bad=failed_for_request(a.root,a.request)
+        if bad:
+            for eid,rec in bad: print('\n'.join(failure_lines(a.root,eid,rec)))
+            sys.exit(4)
         while True:
             try:
                 if repo is not None and key is not None:
@@ -4848,6 +5130,11 @@ def main():
             print('Known session addresses from history; not a live-process registry. A session is reachable only if its id is known here or handed to you by the owner.')
         return
     if a.command in {'inbox', 'show'}:
+        if a.wait_request: wait_request_landed(a.root,a.wait_request,WAIT_REQUEST_MIN)
+        elif a.command=='show' and a.request and a.sync and delivery_state(a.root,a.request) in ('queued','failed'):
+            # the requester's habit right after a request: its own request still in this machine's delivery queue is
+            # waited for (or its failed delivery said), not reported as missing from the board
+            wait_request_landed(a.root,a.request,WAIT_REQUEST_MIN)
         inbox_show(a,a.root); return
     # ---- posting
     cfg=bc.load(a.root)
@@ -4866,7 +5153,14 @@ def main():
         # request desk write it: their posts carry REQUEST_DESK_ENV=0 (CONTRACT.md#standing-request).
         raise ValueError('--standing は owner の掲示板の窓口 (request_desk) の道具が立てる常駐の依頼だけに付く'
                          f' (ordinary の request で {REQUEST_DESK_ENV}=0 の呼び出し。 CONTRACT.md#standing-request)')
-    if a.command=='request': run_request_desk(a,cfg)   # after the refusals above: a refused request raises nothing
+    bg=background_delivery(a,cfg)
+    if bg and os.environ.get(DELIVER_SPAWN_ENV,'').strip()!='0':
+        # One deliverer for this command's queue, started when it exits: after this request is saved, and also when it
+        # is refused after the desk queued requests of its own (those landed before the request in the foreground flow).
+        import atexit; atexit.register(spawn_if_queued,a.root)
+    # The desk's own requests (a reviewer's standing request, a dialogue window's desk) are queued without a deliverer of
+    # their own: this request queues after them, so nothing lands, and the board read here does not move, while it is built.
+    if a.command=='request': run_request_desk(a,cfg,queue_only=bg)   # after the refusals above: a refused request raises nothing
     if cfg['audience']=='collaborators':
         # A board for one project's collaborators: its project and checkout are the defaults, and the only choice.
         if not a.policy: a.policy='ordinary'
@@ -4918,7 +5212,11 @@ def main():
             receipt=None  # older outboxes; only an empty set of acknowledgments can be established
         except (OSError,ValueError):
             receipt={}  # an exact event already on the board is still idempotent
-        print('posted '+post(a.root,ev,ack_receipt=receipt)); return
+        print('posted '+post(a.root,ev,ack_receipt=receipt))
+        # it landed: the deliverer's record of giving up on it no longer says anything true (a watch would end on it)
+        (outbox/(a.event_id+FAILED_SUFFIX)).unlink(missing_ok=True)
+        (outbox/(a.event_id+QUEUED_SUFFIX)).unlink(missing_ok=True)
+        return
     labels={}
     own_address=(a.session,a.session_name); standing_receipt=None; withdraw_by=None
     for attempt in range(2):
@@ -4926,6 +5224,7 @@ def main():
       # that cannot be built against that read (a request not there yet) is rebuilt after a fresh fetch.
       with snapshot(a.root, optimistic=attempt==0 and not a.decision_for, fresh=attempt>0 or bool(a.decision_for)) as dest:
         events=read(dest)
+        if bg: events=with_queued(events,a.root)   # built against what lands before it (the desk's queued requests)
         if touch_cmd:
             # The note restates the session's whole set in this thread (touch adds, untouch removes; nothing left = `(none)`).
             me=(a.agent,a.session); labels={norm_touch(x,ws):x for x in a.path}; want=list(labels)
@@ -5102,6 +5401,34 @@ def main():
     # a network outcome (measured: an answer aimed at an already answered blocker printed its event id, then ERROR).
     bad=[x for x in reduce_workflow(same+[ev],view.now_utc())['errors'] if x.startswith(ev['event_id']+':')]
     if bad: raise ValueError('; '.join(bad))
+
+    def reviewer_handover_event():
+        # The receipt right moves to a standing id now, as one more event (old readers understand a handover):
+        # the requesting window may close before the submission arrives (measured: most receipts after a
+        # window closed needed a hand-written handover first).
+        import copy
+        h=copy.copy(a); h.command='handover'; h.request=ev['event_id']; h.reply_to=ev['event_id']; h.to=reviewer_agent; h.to_session=reviewer
+        h.role='reviewer'; h.event_id=None; h.touch=None; h.deliverable=[]; h.reference=reviewer_binding; h.acceptance=None
+        h.summary=None if a.policy=='encrypted-metadata-only' else (
+            f'検収役 = {reviewer} (常駐の依頼 = 締めの提出は依頼元 {a.session[:8]} の窓が自分の id で受け取る。 CONTRACT.md#standing-request)'
+            if getattr(a,'standing',False) else
+            f'検収役 = {reviewer} (依頼元 {a.session[:8]} とは別の窓 = 検収係が受け取る。 依頼元の窓は受け取らない = CONTRACT.md#separate-reviewer)'
+            if separate_reviewer() else
+            f'検収役 = {reviewer} (依頼元 {a.session[:8]} の window が閉じても受領できる id。 依頼元が生きていれば同じ id で受領する)')
+        hev=event_from(h,events+[ev])
+        hprobs=errors(hev,schema)+[x for x in reduce_workflow(same+[ev,hev],view.now_utc())['errors'] if x.startswith(hev['event_id']+':')]
+        if hprobs: raise ValueError('reviewer handover: '+'; '.join(hprobs))
+        return hev
+
+    def reviewer_line(word, event_id):
+        return (f'{word} '+event_id+(f' (検収役 = {reviewer_agent}/{reviewer}: 常駐の依頼 = 締めの提出はこの窓が自分の --session で accept / revise する。 CONTRACT.md#standing-request)'
+                if getattr(a,'standing',False) else
+                f' (検収役 = {reviewer_agent}/{reviewer}: 提出は inbox --session {reviewer} に載る。 受領は --session {reviewer} --session-name \'<native id 8 chars> (<model>)\' で accept / revise'
+                +(' = 検収役の窓が打つ。 この窓は受け取らない)' if separate_reviewer() else ')')))
+
+    # A request delivered in the background queues its reviewer handover right after it; both are built and checked now,
+    # before anything is saved (a refused handover leaves no queued request without it).
+    hev=reviewer_handover_event() if bg and reviewer else None
     outbox.mkdir(parents=True,exist_ok=True,mode=0o700)
     saved=outbox/(ev['event_id']+'.json')
     with saved.open('x',encoding='utf-8') as f:
@@ -5113,6 +5440,31 @@ def main():
                 json.dump(ack_receipt,af)
         json.dump(ev,f,ensure_ascii=False,indent=2)
     saved.chmod(0o600)
+    if bg:
+        # CONTRACT.md#background-delivery: the start_session arguments need only the saved request; the deliverer this
+        # command starts at exit posts the request, then its reviewer handover, while the requester starts the worker,
+        # whose step 1 waits for the request to land.
+        if hev:
+            hsaved=outbox/(hev['event_id']+'.json')
+            with hsaved.open('x',encoding='utf-8') as f: json.dump(hev,f,ensure_ascii=False,indent=2)
+            hsaved.chmod(0o600)
+        queue_event(a.root,ev)
+        if hev: queue_event(a.root,hev)
+        print('event_id='+ev['event_id']+'\ndelivery=queued (saved locally; this machine\'s background deliverer posts it'
+              +(f", then the reviewer handover {hev['event_id']}" if hev else '')
+              +' = the board does not have it yet. A failed delivery ends the watch below with 🔴 and the retry line;'
+              f' the deliverer\'s log = {outbox/DELIVER_LOG})',flush=True)
+        if hev: print(reviewer_line('queued',hev['event_id']))
+        plan=announce_launch(a,ev,cfg['audience'])
+        if plan and launch_now(a,cfg['audience']):
+            print('→ 起動した: '+launch(*plan,cwd=bc.workspace(a.root)).replace('\n','\n  '))
+        print(f"→ 相手の書き込みで起こされるように、 background で見張る (Claude = Bash の run_in_background。 配送に失敗したら、 この見張りが"
+              f" 🔴 と送り直しの 1 行で終わる): python3 {Path(__file__).resolve()} watch --root {a.root} --agent {a.agent} --session {a.session}"
+              f" --request {ev['event_id']}")
+        hints=kind_hints(ev,w_before,(a.agent,a.session))+vanishing_path_hints(ev)+spec_hint
+        if hints:
+            sys.stdout.flush(); print('\n'.join(hints),file=sys.stderr)
+        return
     print('event_id='+ev['event_id']+'\ndelivery=pending (saved locally; wait for posted)',flush=True)
     landed=[]
     print('posted '+post(a.root,ev,landed=landed,ack_receipt=ack_receipt))
@@ -5138,21 +5490,7 @@ def main():
     rid = ev['event_id'] if a.command=='request' else a.request
     if a.command=='request' and not (a.decision_for or a.routine_receipt):
         if reviewer:
-            # The receipt right moves to a standing id now, as one more event (old readers understand a handover):
-            # the requesting window may close before the submission arrives (measured: most receipts after a
-            # window closed needed a hand-written handover first).
-            import copy
-            h=copy.copy(a); h.command='handover'; h.request=ev['event_id']; h.reply_to=ev['event_id']; h.to=reviewer_agent; h.to_session=reviewer
-            h.role='reviewer'; h.event_id=None; h.touch=None; h.deliverable=[]; h.reference=reviewer_binding; h.acceptance=None
-            h.summary=None if a.policy=='encrypted-metadata-only' else (
-                f'検収役 = {reviewer} (常駐の依頼 = 締めの提出は依頼元 {a.session[:8]} の窓が自分の id で受け取る。 CONTRACT.md#standing-request)'
-                if getattr(a,'standing',False) else
-                f'検収役 = {reviewer} (依頼元 {a.session[:8]} とは別の窓 = 検収係が受け取る。 依頼元の窓は受け取らない = CONTRACT.md#separate-reviewer)'
-                if separate_reviewer() else
-                f'検収役 = {reviewer} (依頼元 {a.session[:8]} の window が閉じても受領できる id。 依頼元が生きていれば同じ id で受領する)')
-            hev=event_from(h,events+[ev])
-            probs=errors(hev,schema)+[x for x in reduce_workflow(same+[ev,hev],view.now_utc())['errors'] if x.startswith(hev['event_id']+':')]
-            if probs: raise ValueError('reviewer handover: '+'; '.join(probs))
+            hev=reviewer_handover_event()
             try:
                 reviewer_event=post(a.root,hev)
             except (ValueError, OSError, subprocess.SubprocessError) as exc:
@@ -5160,10 +5498,7 @@ def main():
                     raise
                 raise ValueError(f"request {ev['event_id']} was published; reviewer handover {hev['event_id']} is unconfirmed. "
                                  f"Inspect this request with show --sync. Recheck the receiver and finish its handover before launch. {exc}") from exc
-            print('posted '+reviewer_event+(f' (検収役 = {reviewer_agent}/{reviewer}: 常駐の依頼 = 締めの提出はこの窓が自分の --session で accept / revise する。 CONTRACT.md#standing-request)'
-                  if getattr(a,'standing',False) else
-                  f' (検収役 = {reviewer_agent}/{reviewer}: 提出は inbox --session {reviewer} に載る。 受領は --session {reviewer} --session-name \'<native id 8 chars> (<model>)\' で accept / revise'
-                  +(' = 検収役の窓が打つ。 この窓は受け取らない)' if separate_reviewer() else ')')))
+            print(reviewer_line('posted',reviewer_event))
         plan=announce_launch(a,ev,cfg['audience'])
         if plan and launch_now(a,cfg['audience']):
             if getattr(a,'_codex_launch',False): run_codex_launch(a,ev['event_id'],*plan)

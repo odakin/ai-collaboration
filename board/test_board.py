@@ -18,6 +18,10 @@ import sys as _sys
 # The board reads the owner's delegation through the sibling rule guard (delegation_roles); the tests never read the real
 # personal layer: a failing command = "the guard cannot answer" = the role check is left to the guard's apply.
 _os.environ.setdefault(board.DELEGATION_CMD_ENV, json.dumps(['false']))
+# A desktop session running the tests exports CLAUDE_CODE_ENTRYPOINT=claude-desktop, which makes an owner board's request to
+# a role deliver in the background (CONTRACT.md#background-delivery); the tests expect the foreground post unless they
+# turn it on themselves (BackgroundDelivery), so the result does not depend on where they run.
+_os.environ.setdefault(board.BACKGROUND_DELIVERY_ENV, '0')
 
 
 def delegation_stub(roles, enabled=True):
@@ -5934,6 +5938,162 @@ class UpperTierHandoff(unittest.TestCase):
         self.assertIn('max なら --effort を既定の xhigh に戻して',mx)
         self.assertNotIn('#upper-tier-scope-handback',mx)
         self.assertEqual(board.premium_note('claude-opus-5-5','xhigh',None),'')
+
+
+
+class BackgroundDelivery(EffortFlag):
+    """CONTRACT.md#background-delivery: an owner board's request whose worker starts with the desktop app's start_session is
+    saved and queued, the command prints the arguments and returns, and the deliverer posts the queue in save order. Why
+    (measured): a post reads and rebuilds the whole board, three requests with their reviewer handovers outlived the Bash
+    call's default timeout, the call went to the background, and the turn its result started could not start sessions."""
+    test_order = test_three_surfaces = test_preview_writes_nothing_to_the_outbox = test_refusals_and_live_note = None
+    KEYS = EffortFlag.KEYS + ('AGENT_BOARD_BACKGROUND_DELIVERY','AGENT_BOARD_DELIVER_SPAWN','AGENT_BOARD_DELIVER_WAIT_S','AGENT_BOARD_REQUEST_DESK')
+
+    def setUp(self):
+        import os
+        if bt.transport()=='clone':   # off under the previous transport by design (board.background_delivery)
+            self.skipTest('background delivery is for the default transport')
+        EffortFlag.setUp(self)
+        os.environ.update({'AGENT_BOARD_LAUNCH_SURFACE':'desktop','AGENT_BOARD_DEFAULT_REVIEWER':'role-<project>-owner-review',
+                           'AGENT_BOARD_DELIVER_SPAWN':'0','AGENT_BOARD_DELIVER_WAIT_S':'0'})
+
+    def remote_events(self):
+        with board.snapshot(self.root,fresh=True) as snap: return list(board.read(snap))
+
+    def queue(self, thread, *extra):
+        p=self.cli('request',*self.post_args(),'--thread',thread,'--to','claude','--to-session','role-eproj-bgworker',*extra)
+        rid=self.rid(p.stdout)
+        hid=next(l.split()[1] for l in p.stdout.splitlines() if l.startswith('queued '))
+        return p,rid,hid
+
+    def test_queued_then_delivered_in_order(self):
+        p,rid,hid=self.queue('2026-01-01-bg-a')
+        self.assertIn('delivery=queued',p.stdout); self.assertNotIn('\nposted ',p.stdout)
+        self.assertIn('"initiation": "user_asked"',p.stdout)                    # the start_session arguments are printed now
+        self.assertIn(f'--wait-request {rid}',(board.outbox_dir(self.root)/(rid+'.handoff.txt')).read_text())
+        self.assertNotIn(rid,{e['event_id'] for e in self.remote_events()})      # not on the board yet
+        self.assertEqual([e['event_id'] for e,_ in board.queued_events(self.root)],[rid,hid])
+        d=self.cli('deliver','--root',str(self.root))
+        self.assertEqual([l for l in d.stdout.splitlines() if l.startswith('posted ')],[f'posted {rid}',f'posted {hid}'])
+        ids=[e['event_id'] for e in self.remote_events()]
+        self.assertLess(ids.index(rid),ids.index(hid))                             # the handover after its request
+        self.assertEqual(board.queued_events(self.root),[])
+        w=board.view.derive(self.remote_events(),board.view.now_utc())[('eproj','2026-01-01-bg-a')]['workflow']
+        self.assertEqual(w['reviewer']['session_id'],'role-eproj-owner-review')
+        self.assertIn('配送待ちは無い',self.cli('deliver','--root',str(self.root)).stdout)
+
+    def test_worker_waits_for_the_request_then_reads_it(self):
+        import sys, time
+        p,rid,hid=self.queue('2026-01-01-bg-b')
+        waiter=subprocess.Popen([sys.executable,str(board.ENGINE/'board.py'),'inbox','--root',str(self.root),'--agent','claude',
+                                 '--session','role-eproj-bgworker','--sync','--wait-request',rid],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        time.sleep(3)
+        self.assertIsNone(waiter.poll())                                           # still waiting: the request is queued here
+        self.cli('deliver','--root',str(self.root))
+        out,err=waiter.communicate(timeout=120)
+        self.assertEqual(waiter.returncode,0,err); self.assertIn('掲示板に載っていない',err); self.assertIn(rid,out)
+        # already on the board: returns at once
+        q=self.cli('inbox','--root',str(self.root),'--agent','claude','--session','role-eproj-bgworker','--sync','--wait-request',rid)
+        self.assertIn(rid,q.stdout)
+        # the requester's show --sync right after its request waits the same way while the request is queued here
+        p2,rid2,hid2=self.queue('2026-01-01-bg-b2')
+        shower=subprocess.Popen([sys.executable,str(board.ENGINE/'board.py'),'show','--root',str(self.root),'--agent','claude',
+                                 '--session','claude-win-9','--request',rid2,'--sync'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        time.sleep(3); self.assertIsNone(shower.poll())
+        self.cli('deliver','--root',str(self.root))
+        out2,err2=shower.communicate(timeout=120)
+        self.assertEqual(shower.returncode,0,err2); self.assertIn(rid2,out2)
+        bad=self.cli('inbox','--root',str(self.root),'--agent','claude','--session','role-eproj-bgworker','--wait-request',rid,ok=False)
+        self.assertNotEqual(bad.returncode,0); self.assertIn('--wait-request is for inbox / show with --sync',bad.stderr)
+
+    def test_failed_delivery_reaches_requester_and_worker(self):
+        p,rid,hid=self.queue('2026-01-01-bg-c')
+        good=board.run(self.root,'remote','get-url','origin').stdout.decode().strip()
+        board.run(self.root,'remote','set-url','origin',str(self.base/'no-such-remote.git'))
+        try:
+            d=self.cli('deliver','--root',str(self.root),ok=False)
+            self.assertEqual(d.returncode,1); self.assertIn(f'配送に失敗: {rid}',d.stdout)
+            self.assertEqual(board.delivery_state(self.root,rid),'failed'); self.assertEqual(board.delivery_state(self.root,hid),'failed')
+            self.assertIn(rid,board.delivery_failure(self.root,hid)['why'])     # the handover failed because its request did
+            self.assertEqual(board.queued_events(self.root),[])
+            log=(board.outbox_dir(self.root)/board.DELIVER_LOG).read_text()
+            self.assertIn(f'retry request {rid}',log); self.assertIn(f'failed request {rid}',log)
+            w=self.cli('watch','--root',str(self.root),'--agent','claude','--session','claude-win-9','--request',rid,'--max-minutes','1',ok=False)
+            self.assertEqual(w.returncode,4); self.assertIn('🔴 配送に失敗',w.stdout); self.assertIn(f'--event-id {rid}',w.stdout)
+            k=self.cli('inbox','--root',str(self.root),'--agent','claude','--session','role-eproj-bgworker','--sync','--wait-request',rid,ok=False)
+            self.assertEqual(k.returncode,4); self.assertIn('spec を読まない',k.stdout)
+        finally:
+            board.run(self.root,'remote','set-url','origin',good)
+        r=self.cli('retry','--root',str(self.root),'--agent','claude','--session','claude-win-9','--event-id',rid,'--project','eproj','--policy','ordinary')
+        self.assertIn(f'posted {rid}',r.stdout); self.assertIn(rid,{e['event_id'] for e in self.remote_events()})
+        self.assertEqual(board.delivery_state(self.root,rid),'')                 # a landed retry clears the record
+        h=self.cli('retry','--root',str(self.root),'--agent','claude','--session','claude-win-9','--event-id',hid,'--project','eproj','--policy','ordinary')
+        self.assertIn(f'posted {hid}',h.stdout); self.assertEqual(board.failed_for_request(self.root,rid),[])
+
+    def test_foreground_post_delivers_the_queue_first(self):
+        p,rid,hid=self.queue('2026-01-01-bg-d')
+        n=self.cli('note','--root',str(self.root),'--agent','claude','--session','claude-win-9','--source',str(self.base/'eproj'),
+                   '--policy','ordinary','--project','eproj','--thread','2026-01-01-bg-other','--summary','別の thread の note')
+        nid=self.rid(n.stdout)
+        ids=[e['event_id'] for e in self.remote_events()]
+        self.assertLess(ids.index(rid),ids.index(hid)); self.assertLess(ids.index(hid),ids.index(nid))
+        self.assertEqual(board.queued_events(self.root),[])
+
+    def test_off_switches_and_out_of_scope(self):
+        import os
+        b=self.post_args()
+        f=self.cli('request',*b,'--thread','2026-01-01-bg-e','--to','claude','--to-session','role-eproj-bgworker','--foreground-delivery')
+        self.assertIn('delivery=pending',f.stdout); self.assertIn('\nposted ',f.stdout)
+        os.environ['AGENT_BOARD_BACKGROUND_DELIVERY']='0'
+        g=self.cli('request',*b,'--thread','2026-01-01-bg-f','--to','claude','--to-session','role-eproj-bgworker')
+        self.assertIn('\nposted ',g.stdout)
+        os.environ.pop('AGENT_BOARD_BACKGROUND_DELIVERY')
+        h=self.cli('request',*b,'--thread','2026-01-01-bg-g','--to','claude','--to-session','claude-worker-native')   # not a role: no start_session
+        self.assertIn('\nposted ',h.stdout)
+        os.environ['AGENT_BOARD_LAUNCH_SURFACE']='background'                    # the CLI line: posted in the foreground as before
+        i=self.cli('request',*b,'--thread','2026-01-01-bg-h','--to','claude','--to-session','role-eproj-bgworker','--no-launch')
+        self.assertIn('\nposted ',i.stdout)
+        os.environ['AGENT_BOARD_LAUNCH_SURFACE']='desktop'
+        j=self.cli('request',*b,'--thread','2026-01-01-bg-k','--to','claude','--to-session','role-eproj-bgworker','--no-launch')
+        self.assertIn('\nposted ',j.stdout)                                      # --no-launch: this window starts nobody now
+        pv=self.cli('request',*b,'--thread','2026-01-01-bg-i','--to','claude','--to-session','role-eproj-bgworker','--preview')
+        self.assertNotIn('delivery=queued',pv.stdout)
+        self.assertEqual(board.queued_events(self.root),[])
+
+    def test_desk_requests_queue_first_and_one_deliverer_posts_all(self):
+        """The request desk's own request (a reviewer's standing request) is queued without a deliverer of its own; the
+        outer request is built against it and starts the one deliverer at exit, which posts them in save order."""
+        import os, time, textwrap
+        flag=self.base/'desk-spawn-env.txt'
+        desk=self.root/'desk.py'
+        desk.write_text(textwrap.dedent(f"""\
+            import json, os, subprocess, sys
+            open({str(flag)!r},'w').write(os.environ.get('AGENT_BOARD_DELIVER_SPAWN',''))
+            r=subprocess.run([sys.executable,{str(board.ENGINE/'board.py')!r},'request','--root',os.environ['AGENT_BOARD_ROOT'],
+                '--agent','claude','--session','claude-win-9','--source',{str(self.base/'eproj')!r},'--policy','ordinary',
+                '--project','eproj','--thread','2026-01-01-bg-j-desk','--to','claude','--to-session','role-eproj-reviewer',
+                '--summary','検収係','--acceptance','常駐','--expect-model','claude-opus-5-5'],capture_output=True,text=True)
+            sys.stderr.write(r.stdout+r.stderr)
+            print(json.dumps({{'env':{{'AGENT_BOARD_DEFAULT_REVIEWER':'role-eproj-reviewer'}}}}))
+        """))
+        self.post_args()
+        cfg=json.loads((self.root/'board.json').read_text()); cfg['request_desk']={'command':['desk.py']}
+        (self.root/'board.json').write_text(json.dumps(cfg))
+        board.run(self.root,'add','board.json','desk.py'); board.run(self.root,'commit','-q','-m','desk'); board.run(self.root,'push','-q','origin','main')
+        os.environ.pop('AGENT_BOARD_DELIVER_SPAWN')                               # the real path: the outer request starts the deliverer
+        p=self.cli('request',*self.post_args(),'--thread','2026-01-01-bg-j','--to','claude','--to-session','role-eproj-bgworker')
+        self.assertEqual(flag.read_text(),'0')                                    # the desk's own requests only queue
+        rid=self.rid(p.stdout); self.assertIn('delivery=queued',p.stdout)
+        deadline=time.time()+120
+        while board.queued_events(self.root) and time.time()<deadline: time.sleep(1)
+        log=board.outbox_dir(self.root)/board.DELIVER_LOG
+        self.assertEqual(board.queued_events(self.root),[],log.read_text() if log.exists() else '(no deliver.log)')
+        evs=self.remote_events(); ids=[e['event_id'] for e in evs]
+        desk_req=next(e['event_id'] for e in evs if e['kind']=='request' and e['thread_id']=='2026-01-01-bg-j-desk')
+        self.assertLess(ids.index(desk_req),ids.index(rid))                       # the desk's request landed first
+        w=board.view.derive(evs,board.view.now_utc())[('eproj','2026-01-01-bg-j')]['workflow']
+        self.assertEqual(w['reviewer']['session_id'],'role-eproj-reviewer')
+        self.assertFalse(list(board.outbox_dir(self.root).glob('*'+board.FAILED_SUFFIX)))
 
 
 if __name__=='__main__': unittest.main()
