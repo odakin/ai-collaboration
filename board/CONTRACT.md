@@ -1044,7 +1044,10 @@ checked across the reviewer's whole transcript, commands from before the pickup 
 was narrowed to writes, a long-running reviewer window lost the ability to approve through unrelated earlier reading
 commands and a common line it had typed). A candidate whose path ends with the target's repository-relative path
 makes that relative name count before the pickup too, so the worker names candidates flatly (`<repo>__<dir>__<name>`)
-in a new directory (measured). That directory is the request's own: it holds only that submission's files (its candidates and
+in a new directory (measured). <a id="candidate-outside-repo-copies"></a>The worker writes and edits the candidate there, not in a copy of the
+repository: a copy that keeps `.git` (`git clone`, `cp -R`) is the same repository to the guard, which stops an editing
+tool on its protected files (measured). To run the tests, copy the repository without `.git`, copy the candidate into
+that tree with `cp`, and compare the tested file with the candidate (`cmp`) before submitting. That directory is the request's own: it holds only that submission's files (its candidates and
 the absolute paths the submit lists as deliverables; `.DS_Store` aside). When that directory sits inside a Git repository,
 keep a full candidate untracked until it is applied, or follow the placement rules in claude-config
 `conventions/closing-sweep.md#protected-files-need-ruling`: a committed `.md` candidate keeps the link targets written
