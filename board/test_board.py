@@ -3493,6 +3493,113 @@ class CodexLaunchCLI(Transport):
                     self.assertIn('live `git ls-remote`',show)
                     self.assertNotIn('The requester explicitly owns commit and push',show)
 
+    def test_app_project_opens_under_it_and_writes_only_the_work(self):
+        """board.json `codex_app_project` (CONTRACT.md#codex-app-project): the window opens in the app project's folder, so
+        the request's work directory is passed as the one thing it writes, the hand-off says where the work is and checks
+        the turn's permission, the launch note says the placement, and a launch that already made a window (or was cut off
+        while making one) is not repeated. Measured: workers started in `<workspace>/<repo>` were listed outside the
+        owner's project, and a start in the workspace itself could write every repository."""
+        import sys, os
+        script=board.ENGINE/'board.py'
+        def cli(*args, ok=True):
+            p=subprocess.run([sys.executable,str(script),*args],capture_output=True,text=True)
+            if ok: self.assertEqual(p.returncode,0,p.stderr)
+            return p
+        def rid_of(out): return next(l.split('=',1)[1] for l in out.splitlines() if l.startswith('event_id='))
+        def config(**cap):
+            cfg=json.loads((self.root/'board.json').read_text()); cfg.pop('codex_app_project',None)
+            if cap: cfg['codex_app_project']=cap
+            (self.root/'board.json').write_text(json.dumps(cfg))
+        repos=[]
+        for name in ('qproj','other','third'):
+            d=self.base/name; repos.append(d)
+            if not d.exists(): subprocess.run(['git','init','-q','-b','main',str(d)],check=True)
+        src,other,third=repos
+        base=['--root',str(self.root),'--agent','claude','--session','claude-win-9','--source',str(src),'--policy','ordinary',
+              '--project','qproj','--summary','表の崩れを直す。 仕様 = 参照','--acceptance','直った commit','--to','codex']
+        launch=['launch','--root',str(self.root),'--agent','claude','--session','claude-win-9','--request']
+        git=['--launch-writable-root',str(src/'.git')]
+        wiring={k:os.environ.pop(k,None) for k in self.KEYS}
+        log=self.base/'stub-argv.jsonl'; stub=self.base/'codex-launch-stub.py'
+        stub.write_text('import json,os,sys\na=sys.argv[1:]\nopen(%r,"a").write(json.dumps(a)+"\\n")\n'
+                        'rec=a[a.index("--record")+1]; mark=os.environ.get("STUB_STOP")\n'
+                        'if mark:\n d=json.load(open(rec)); d[mark]="01dddddd-0000-7000-8000-000000000004"; json.dump(d,open(rec,"w")); sys.exit(8)\n'
+                        'o={"thread_id":"01dddddd-0000-7000-8000-000000000004","host":"fixture","model":"gpt-fixture","effort":"xhigh",'
+                        '"revealed":True,"instruction_sources":[]}\n'
+                        'if "--app-project" in a: o["placement"]={"project":a[a.index("--app-project")+1],"work":a[a.index("--cwd")+1]}\n'
+                        'print(json.dumps(o))\n' % str(log))
+        os.environ.update({'AGENT_BOARD_LAUNCH_DEFAULT':'1','AGENT_BOARD_CODEX_LAUNCHER':str(stub),'AGENT_BOARD_CODEX_MODEL':'gpt-fixture',
+                           'AGENT_BOARD_CODEX_EFFORT':'xhigh','CODEX_HOME':str(self.base/'no-codex-home')})
+        calls=lambda: [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
+        val=lambda argv,flag: argv[argv.index(flag)+1]
+        roots_of=lambda argv: [argv[i+1] for i,x in enumerate(argv) if x=='--writable-root'][3:]   # after the board's own three
+        real=lambda d: str(Path(d).resolve())
+        n=0
+        def ask(*extra, ok=True):
+            nonlocal n; n+=1
+            return cli('request',*base,'--thread',f'2026-01-01-ap-{n}','--to-session',f'role-qproj-ap{n}',*extra,ok=ok)
+        def hand(argv): return Path(val(argv,'--prompt-file')).read_text()
+        try:
+            # no setting: as before, and the note does not claim a placement
+            out=ask('--launch-cwd',str(src),*git).stdout; argv=calls()[-1]
+            self.assertNotIn('--app-project',argv); self.assertNotIn('--folder-read-only',hand(argv)); self.assertIn('所属 = 指定なし',out)
+            config(name='Fixture',hosts=['fixture-other-mac'])   # another machine's setting does not apply here
+            ask('--launch-cwd',str(src),*git); self.assertNotIn('--app-project',calls()[-1])
+            config(name='Fixture',hosts=[board.this_host()])
+            # a named work directory: it is what the window writes, and the hand-off says where the work is
+            out=ask('--launch-cwd',str(src),*git).stdout; argv=calls()[-1]
+            self.assertEqual((val(argv,'--app-project'),val(argv,'--cwd'),roots_of(argv)),('Fixture',real(src),[str(src/'.git')]))
+            text=hand(argv)
+            self.assertIn('check-self --model gpt-fixture --effort xhigh --folder-read-only',text)
+            self.assertIn(f'Your work directory is `{real(src)}`',text); self.assertIn(f'`{real(src)}/AGENTS.md`',text)
+            self.assertIn('表示先 = アプリの「Fixture」 の下',out)
+            with board.snapshot(self.root,fresh=True) as snap: es=board.read(snap)
+            note=board.codex_launched(es,rid_of(out))[-1]['summary']
+            self.assertIn('所属 = アプリの「Fixture」 の中',note)
+            self.assertRegex(note,r'^起動した: Codex thread 01dddddd-0000-7000-8000-000000000004 \(')   # other readers match this head
+            self.assertNotIn('app-project',next(e for e in es if e['event_id']==rid_of(out))['details'])
+            # no --launch-cwd: the project's checkout, never the whole workspace
+            ask(*git); self.assertEqual((val(calls()[-1],'--cwd'),roots_of(calls()[-1])),(real(src),[str(src/'.git')]))
+            # the same without naming its .git (the requester commits)
+            ask('--git-delivery','requester'); self.assertEqual((val(calls()[-1],'--cwd'),roots_of(calls()[-1])),(real(src),[]))
+            # several write targets: the first is the work directory, the others are writable; a read-only one is not
+            ask('--git-target','worker',str(src),'--git-target','requester',str(other),'--git-target','read-only',str(third),*git)
+            argv=calls()[-1]
+            self.assertEqual((val(argv,'--cwd'),roots_of(argv)),(real(src),[real(other),str(src/'.git')]))
+            # a second repository named by its .git alone: its checkout is writable too, as it was with the whole workspace
+            ask(*git,'--launch-writable-root',str(other/'.git')); argv=calls()[-1]
+            self.assertEqual((val(argv,'--cwd'),roots_of(argv)),(real(src),[real(other),str(src/'.git'),str(other/'.git')]))
+            # with --launch-cwd that window could not write a second checkout before, so nothing is added
+            ask('--launch-cwd',str(src),*git,'--launch-writable-root',str(other/'.git')); argv=calls()[-1]
+            self.assertEqual((val(argv,'--cwd'),roots_of(argv)),(real(src),[str(src/'.git'),str(other/'.git')]))
+            # a read-only request names no checkout to write
+            ask('--git-delivery','read-only'); argv=calls()[-1]
+            self.assertEqual((val(argv,'--cwd'),roots_of(argv)),(real(self.base),[]))
+            self.assertIn('names no checkout to write',hand(argv)); self.assertNotIn('Your work directory is',hand(argv))
+            # a request posted before the setting takes it when it is launched
+            config(); out=ask('--launch-cwd',str(src),*git,'--no-launch').stdout; before=len(calls())
+            config(name='Fixture'); cli(*launch,rid_of(out))
+            self.assertEqual(len(calls()),before+1); self.assertIn('--app-project',calls()[-1])
+            # a launch that made a window and stopped, or was cut off while making one, is not repeated
+            for mark,words in (('codex_thread','作ってある'),('creating_at','途中で切れた')):
+                out=ask('--launch-cwd',str(src),*git,'--no-launch').stdout; rid=rid_of(out)
+                os.environ['STUB_STOP']=mark
+                self.assertNotEqual(cli(*launch,rid,ok=False).returncode,0); os.environ.pop('STUB_STOP'); before=len(calls())
+                p=cli(*launch,rid,ok=False)
+                self.assertNotEqual(p.returncode,0); self.assertIn(words,p.stderr); self.assertEqual(len(calls()),before)
+        finally:
+            os.environ.pop('STUB_STOP',None); config()
+            for k in self.KEYS: os.environ.pop(k,None)
+            os.environ.update({k:v for k,v in wiring.items() if v is not None})
+
+    def test_app_project_setting(self):
+        bc=board.bc; ok={'board_format':1,'audience':'owner','encryption':'none'}
+        for good in ({'name':'P'},{'name':'P','hosts':['m'],'rule':'x.md#y'}): bc.validate({**ok,'codex_app_project':good})
+        for bad in ({},{'name':''},{'name':' P'},{'name':'P','hosts':'m'},{'name':'P','hosts':['']},{'name':'P','x':1},'P'):
+            with self.assertRaisesRegex(ValueError,'codex_app_project'): bc.validate({**ok,'codex_app_project':bad})
+        with self.assertRaisesRegex(ValueError,'owner boards'):
+            bc.validate({'board_format':1,'audience':'collaborators','encryption':'none','sources':['p'],'codex_app_project':{'name':'P'}})
+
     def test_launch_writable_root_request_to_argv(self):
         """--launch-writable-root: an unattended Codex thread cannot be given a writable dir once it runs (measured: a
         worker that had to write outside its working directory stopped with a blocker and was started again). Each dir is

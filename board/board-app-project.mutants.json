@@ -1,0 +1,165 @@
+{
+ "_comment": "board.py の codex_app_project (Codex の窓をアプリのプロジェクトの下で起こす) の検査を 1 つずつ外した版で、 試験が落ちるか (unittest の FAIL 行で読む)",
+ "target": "board.py",
+ "run": "python3 test_board.py -v CodexLaunchCLI.test_app_project_opens_under_it_and_writes_only_the_work",
+ "pass_marker": "test_",
+ "fail_marker": "FAIL: ",
+ "mutants": [
+  {
+   "name": "機械の一覧を見ない",
+   "pairs": [
+    [
+     "    return cap.get('name') if not hosts or any(same_host(h,host) for h in hosts) else None",
+     "    return cap.get('name')"
+    ]
+   ],
+   "expect_fail": [
+    "test_app_project_opens_under_it"
+   ]
+  },
+  {
+   "name": "作業先が無いとき project の checkout にしない",
+   "pairs": [
+    [
+     "    else: dirs=[(workspace/project).resolve()] if project and git_delivery_mode(f)!='read-only' else []",
+     "    else: dirs=[]"
+    ]
+   ],
+   "expect_fail": [
+    "test_app_project_opens_under_it"
+   ]
+  },
+  {
+   "name": "読むだけの依頼にも checkout を書かせる",
+   "pairs": [
+    [
+     "if project and git_delivery_mode(f)!='read-only' else []",
+     "if project else []"
+    ]
+   ],
+   "expect_fail": [
+    "test_app_project_opens_under_it"
+   ]
+  },
+  {
+   "name": "読むだけの対象も書かせる",
+   "pairs": [
+    [
+     "dirs=[path.resolve() for mode,path in targets if mode!='read-only']",
+     "dirs=[path.resolve() for mode,path in targets]"
+    ]
+   ],
+   "expect_fail": [
+    "test_app_project_opens_under_it"
+   ]
+  },
+  {
+   "name": "2 つ目の対象を渡さない",
+   "pairs": [
+    [
+     "    for r in [*map(str,more),*(f.get('writable-root') or [])]:",
+     "    for r in f.get('writable-root') or []:"
+    ]
+   ],
+   "expect_fail": [
+    "test_app_project_opens_under_it"
+   ]
+  },
+  {
+   "name": "turn の権限の確かめを手順に入れない",
+   "pairs": [
+    [
+     "    if f.get('app-project'): selector+=' --folder-read-only'\n",
+     ""
+    ]
+   ],
+   "expect_fail": [
+    "test_app_project_opens_under_it"
+   ]
+  },
+  {
+   "name": "仕事をする dir を起動文に書かない",
+   "pairs": [
+    [
+     "+hold+wrap+codex_placed_handoff(root,f,project)+",
+     "+hold+wrap+"
+    ]
+   ],
+   "expect_fail": [
+    "test_app_project_opens_under_it"
+   ]
+  },
+  {
+   "name": "作った窓があっても 2 つ目を作る",
+   "pairs": [
+    [
+     "    if f.get('app-project'): refuse_second_window(root,request_id)\n",
+     ""
+    ]
+   ],
+   "expect_fail": [
+    "test_app_project_opens_under_it"
+   ]
+  },
+  {
+   "name": "途中で切れた印を見ない",
+   "pairs": [
+    [
+     "    if old.get('creating_at'):",
+     "    if False:"
+    ]
+   ],
+   "expect_fail": [
+    "test_app_project_opens_under_it"
+   ]
+  },
+  {
+   "name": "設定の前の依頼に設定を当てない",
+   "pairs": [
+    [
+     "    if f.get('surface')!='background' and codex_app_project(a.root,this_host()):",
+     "    if False:"
+    ]
+   ],
+   "expect_fail": [
+    "test_app_project_opens_under_it"
+   ]
+  },
+  {
+   "name": "表示先を依頼の details に写す",
+   "pairs": [
+    [
+     "for k,v in f.items() if k!='app-project'",
+     "for k,v in f.items() if True"
+    ]
+   ],
+   "expect_fail": [
+    "test_app_project_opens_under_it"
+   ]
+  },
+  {
+   "name": ".git だけ名指した 2 つ目の repo の作業木を足さない",
+   "pairs": [
+    [
+     "    dirs+=[Path(r).expanduser().resolve().parent for r in f.get('writable-root') or [] if Path(r).name=='.git']\n",
+     ""
+    ]
+   ],
+   "expect_fail": [
+    "test_app_project_opens_under_it"
+   ]
+  },
+  {
+   "name": "--launch-cwd の依頼にも 2 つ目の作業木を足す (今より広がる)",
+   "pairs": [
+    [
+     "    if cwd!=workspace: return cwd,[]\n",
+     "    if cwd!=workspace: return cwd,[Path(r).expanduser().resolve().parent for r in f.get('writable-root') or [] if Path(r).name=='.git' and Path(r).expanduser().resolve().parent!=cwd]\n"
+    ]
+   ],
+   "expect_fail": [
+    "test_app_project_opens_under_it"
+   ]
+  }
+ ]
+}

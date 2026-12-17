@@ -228,7 +228,7 @@ best-model --family <word>` reads Codex's model list there; a request for anothe
 machine's `launch` resolves it; an unreadable list or a family it does not list stops the request, no id is guessed),
 and a versioned id is used as given (measured: a procedure that wrote a fixed id started workers one version behind
 once the newer one was out); effort = `--effort`, else `AGENT_BOARD_CODEX_EFFORT`, else the
-same file; working directory = `--launch-cwd`, else the workspace; directories outside it that the work writes (a
+same file; working directory = `--launch-cwd`, else the workspace (under an app project: [#codex-app-project](#codex-app-project)); directories outside it that the work writes (a
 blind-review sandbox, another working place) = `--launch-writable-root <dir>`, repeatable, named in the request because a
 running thread cannot be given one (they join the board's own cache, checkout and git dir; `~` is expanded on the
 machine that starts the worker; a directory missing there, `/`, the home directory and its parents are refused before
@@ -271,6 +271,27 @@ falls back to the app's network default), so literature goes into the sandbox be
 writer (`--writer daemon`) shows no progress in the app and takes `--daemon-reason`; without a reason the launcher does
 not start it. `codex resume <thread id>` attaches a terminal view to a daemon run, and the app can open and continue it
 some 40–60 seconds after its turn ends (measured).
+
+<a id="codex-app-project"></a>**Where the app lists the worker.** The app lists a window under one of its local projects only
+when the window's own folder is exactly a registered folder of that project, or when the app assigned it there; a worker
+started in `<registered folder>/<repository>` is listed outside, though it runs and shows its progress (measured: the launch
+reports success either way, so nothing but a look at the app's list showed it). On an owner board whose
+`board.json` has `codex_app_project` (the project's name, the machines it applies to), `request` and `launch` therefore
+open the window in the registered folder and pass the work directory separately: `--launch-cwd` names it, else the
+request's write targets, else the project's own checkout (none for a read-only request); without `--launch-cwd`, the
+checkout of each `.git` the request names as a write root counts as a target too. The window can write that directory, the other write targets, the `--launch-writable-root` directories and the board's own, not the registered
+folder itself. Assigning a window to the project afterwards is no substitute: the app refuses to move a window whose
+project it cannot tell, and every window it had assigned could write the whole registered folder (measured).
+The launcher stops before it makes a window when the project is missing or doubled on the machine, and sends no hand-off
+to a window whose folder or write folders came back different; the request's launch record keeps that window's id, and a
+second `launch` of the request is refused, so close that window and post the request again. The hand-off names the work
+directory, has step 0 check that the current turn cannot write the registered folder, and has the worker look itself up in
+the app's own listing once. The launch note says the placement; without the setting it says that none was asked.
+Starting a worker again by hand with the launcher takes the same `--app-project <name>`. A sealed review sandbox stays
+outside on purpose (the launcher refuses the two options together): a judge inside the registered folder would read the
+instructions there. Windows that did not come through the board are named by claude-config
+`scripts/check-codex-window-placement.py --board <board>`. How the listing rule and the permission were read and
+measured: claude-config `scripts/lib/codex_placement.py`.
 
 ### <a id="codex-git-delivery"></a>Git delivery for each Codex assignment
 

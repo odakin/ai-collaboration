@@ -3553,6 +3553,31 @@ def codex_launch_fields(fields):
     return f
 
 
+def codex_app_project(root, host):
+    """The app's local project a Codex worker started on `host` opens under (board.json `codex_app_project`), or None."""
+    cap=bc.load(root).get('codex_app_project') or {}
+    hosts=cap.get('hosts') or []
+    return cap.get('name') if not hosts or any(same_host(h,host) for h in hosts) else None
+
+
+def codex_work_dirs(root, f, project):
+    """(the directory the worker works in, the other checkouts it writes) for a window that opens in the app project's
+    folder. --launch-cwd names the work directory; without it (the workspace) it is the request's write targets, else the
+    project's own checkout when the worker writes it, and the checkout of every `.git` the request names as a write root
+    (measured on past requests: a second repository was often named by its `.git` alone, which worked while the whole
+    workspace was writable). With --launch-cwd nothing is added: that window could not write a second checkout before
+    either. A read-only request gets no checkout: the workspace is returned, and the launcher keeps the project folder
+    itself read-only."""
+    cwd=Path(f['cwd']).expanduser().resolve(); workspace=touch_base(root).resolve()
+    if cwd!=workspace: return cwd,[]
+    targets=git_delivery_targets(f)
+    if targets: dirs=[path.resolve() for mode,path in targets if mode!='read-only']
+    else: dirs=[(workspace/project).resolve()] if project and git_delivery_mode(f)!='read-only' else []
+    dirs+=[Path(r).expanduser().resolve().parent for r in f.get('writable-root') or [] if Path(r).name=='.git']
+    dirs=[d for d in dict.fromkeys(dirs) if d.is_dir() and d!=workspace]
+    return (dirs[0],dirs[1:]) if dirs else (workspace,[])
+
+
 def codex_fields(a):
     """How a Codex role's worker starts (CONTRACT.md#codex-worker-launch): the machine, model, effort, working directory
     and surface. Written into the request's `details` (one `launch-<key>: <value>` line each), so a session on another
@@ -3577,6 +3602,7 @@ def codex_fields(a):
     if roots: f['writable-root']=roots   # dirs outside cwd the worker writes: an unattended thread cannot be given one later
     if getattr(a,'git_target',None): f['git-target']=a.git_target
     if getattr(a,'title',None): f['title']=' '.join(a.title.split())   # the thread's name in the app (measured: --title was ignored)
+    if f['surface']=='codex-app' and codex_app_project(a.root,host): f['app-project']=codex_app_project(a.root,host)
     if a.surface=='background': f['headless-reason']=' '.join((a.headless_reason or '').split())
     if a.surface=='agent':
         if not governed: f.update(model=(a.expect_model or '').strip(),effort=(a.effort or '').strip())
@@ -3597,7 +3623,8 @@ GIT_DELIVERY_MODES=('worker','requester','read-only')
 
 def codex_details(f):
     """The request's `launch-<key>: <value>` lines; a list value (the writable roots) gives one line per item."""
-    return '\n'.join(f'launch-{k}: {x}' for k,v in f.items() for x in (v if isinstance(v,list) else [v]) if x)
+    return '\n'.join(f'launch-{k}: {x}' for k,v in f.items() if k!='app-project'   # the launching machine reads the board's setting
+                     for x in (v if isinstance(v,list) else [v]) if x)
 
 
 def parse_codex_details(text):
@@ -3777,6 +3804,7 @@ def codex_handoff_text(root, role, request_id, spec, f, project=None, policy=Non
     # explicitly requested wrap through a separate readiness check and the applicable wrap model in that turn.
     selector=(f" --latest-family {fam}" if mode=='latest' else " --exact-model" if mode=='exact' else '')
     if mode: selector+=f" --board-root {shlex.quote(str(Path(root).resolve()))}"
+    if f.get('app-project'): selector+=' --folder-read-only'
     hold=(f"0. At launch and at the start of each later assignment turn, run `python3 {launcher} check-self --model {m}"
           +(f" --effort {e}" if e else '')+selector+"`: if it does not print ✅,"
           " stop at once without reading the request or its materials and say so in one line."
@@ -3797,7 +3825,7 @@ def codex_handoff_text(root, role, request_id, spec, f, project=None, policy=Non
               "A Git exception from a prior assignment does not carry over."
               if policy=='ordinary' else '')
     return (f"You are the board worker for role `{role}`, request `{request_id}`, spec `{spec or '(the request itself)'}`; execute it yourself.{run}\n"
-            +hold+wrap+
+            +hold+wrap+codex_placed_handoff(root,f,project)+
             f"1. `python3 {eng} inbox --root {root} --agent codex --session {role} --sync`; if the request is not visible, do not read the spec — say so in one line and stop.\n"
             f"2. `python3 {eng} claim --root {root} --agent codex --session {role} --request {request_id}{scope}{src}{claim_tail}`"
             +('' if restricted else " (read the thread id first with a separate `echo $CODEX_THREAD_ID`)")
@@ -3820,6 +3848,22 @@ def codex_handoff_text(root, role, request_id, spec, f, project=None, policy=Non
             + safety_stop_handoff_text())
 
 
+def codex_placed_handoff(root, f, project):
+    """For a window that opens under an app project: it starts in the project's folder, not where the work is."""
+    if not f.get('app-project'): return ''
+    work,more=codex_work_dirs(root,f,project)
+    if work==touch_base(root).resolve():
+        return ("   This window opens in the app's project folder, which is read-only here; this request names no checkout to write."
+                " If the work needs one, stop and report it as a `blocker`.\n")
+    also=f" You may also write {', '.join(f'`{d}`' for d in more)}." if more else ''
+    return (f"   This window opens in the app's project folder, which is read-only here. Your work directory is `{work}`:"
+            f" read `{work}/AGENTS.md` first when it exists, run every command with that directory as its working directory,"
+            f" and write git commands as `git -C {shlex.quote(str(work))} …` (the ones that need the"
+            f" network, `git push` and `git ls-remote`, alone and without `-C`, with that directory as the working directory).{also} A write refused elsewhere is the intended limit: report a missing directory as a"
+            " `blocker`, do not look for another way. If the app's `list_threads` tool is available, look up this thread's own"
+            f" row once: when it has no `projectId`, write \"not listed under {f['app-project']}\" in your claim's summary and go on.\n")
+
+
 def codex_launcher():
     return Path(os.environ.get(CODEX_LAUNCHER_ENV) or ENGINE.parent.parent/'claude-config'/'scripts'/'codex-app-launch.py')
 
@@ -3834,6 +3878,7 @@ def codex_plan(root, role, request_id, spec, f, project=None, policy=None, title
     unattended, so the dirs outside cwd it writes, the request's --launch-writable-root, are named here, at the start).
     The thread's name = the request's --title (else the summary's first clause) and the model."""
     codex_git_launch_check(root,f,project,policy)
+    if f.get('app-project'): refuse_second_window(root,request_id)
     text=codex_handoff_text(root,role,request_id,spec,f,project=project,policy=policy,source=source)
     hpath=write_outbox(root,request_id+'.handoff.txt',text)
     model_policy=({'work':f['work'],'mode':f['model-mode'],'selector':f['model-selector']} if f.get('model-mode') else None)
@@ -3841,8 +3886,10 @@ def codex_plan(root, role, request_id, spec, f, project=None, policy=None, title
                             launch_host=f.get('host'),cwd=f.get('cwd'),**({'model_policy':model_policy} if model_policy else {}))
     label=' '.join(x for x in (f.get('model'),f.get('effort')) if x)
     name=titled((title or role)[:60],label,f.get('model'),f.get('effort'))
-    argv=[sys.executable,str(codex_launcher()),'start','--cwd',os.path.expanduser(f['cwd']),'--prompt-file',str(hpath),
+    work,more=codex_work_dirs(root,f,project) if f.get('app-project') else (os.path.expanduser(f['cwd']),[])
+    argv=[sys.executable,str(codex_launcher()),'start','--cwd',str(work),'--prompt-file',str(hpath),
           '--name',name,'--host',f['host'],'--record',str(rec),'--json']
+    if f.get('app-project'): argv+=['--app-project',f['app-project']]
     if f.get('model'): argv+=['--model',f['model']]
     if model_policy and model_policy['mode']=='latest': argv+=['--latest-family',model_policy['selector']]
     if model_policy and model_policy['mode']=='exact': argv+=['--exact-model']
@@ -3852,10 +3899,23 @@ def codex_plan(root, role, request_id, spec, f, project=None, policy=None, title
     cache=Path(os.environ.get('AGENT_BOARD_CACHE_DIR') or Path.home()/'.cache'/'agent-board')
     gd=run(root,'rev-parse','--path-format=absolute','--git-common-dir',check=False).stdout.decode().strip()
     argv+=['--network','--writable-root',str(cache),'--writable-root',str(Path(root).resolve())]+(['--writable-root',gd] if gd else [])
-    for r in f.get('writable-root') or []: argv+=['--writable-root',os.path.expanduser(r)]   # the request's own (--launch-writable-root)
+    for r in [*map(str,more),*(f.get('writable-root') or [])]: argv+=['--writable-root',os.path.expanduser(r)]   # the request's own (--launch-writable-root)
     argv+=['--allow-board-engine',str(Path(__file__).resolve())]
     line=' '.join(shlex.quote(x) for x in ['python3',*argv[1:]] if x!='--json')
     return argv,line,hpath
+
+
+def refuse_second_window(root, request_id):
+    """A launch that made a window and then stopped (a permission that came back wrong, a prompt that was not queued, a
+    lost answer) leaves the window's id, or the mark that one was being made, in the launch record; a second launch would
+    overwrite it and make another window."""
+    old=launch_record(root,request_id) or {}
+    if old.get('codex_thread'):
+        raise ValueError(f"この依頼の窓 {old['codex_thread']} は作ってある (起動文が届いたかは分からない) = 2 つ目を作らない。"
+                         ' アプリでその窓を見て、 動いていなければ閉じてから依頼を出し直す')
+    if old.get('creating_at'):
+        raise ValueError(f"前の起動 ({old['creating_at']}) が窓を作る途中で切れた = 2 つ目を作らない。 アプリの一覧で同じ題の窓を探し、"
+                         ' あれば閉じてから依頼を出し直す')
 
 
 def codex_headless_line(root, request_id, f, hpath):
@@ -3914,6 +3974,8 @@ def codex_announce(a, ev, audience):
     extra=f' / 作業 dir の外に書く dir {", ".join(f["writable-root"])}' if f.get('writable-root') else ''
     print('→ 受け手を Codex アプリに出る形で起こす (thread を作って起動文を予約し、 アプリに開かせる = アプリが走らせる。'
           f' model {f.get("model") or "既定"} / effort {f.get("effort") or "既定"} / cwd {f["cwd"]}{extra} / 機械 {f["host"]} を固定):\n  {line}')
+    if f.get('app-project'):
+        print(f'  表示先 = アプリの「{f["app-project"]}」 の下 (窓は登録フォルダで起こし、 書けるのは仕事をする dir と名指した dir だけ)')
     print(f'  (hand-off 文 = {hpath}。 進行はアプリに出て、 その窓から話しかけられる)')
     a._codex_launch=True
     return argv,dict(os.environ)
@@ -3947,7 +4009,11 @@ def run_codex_launch(a, request_id, argv, env):
     print(f"→ 起動した: Codex thread {tid} ({out.get('host')}, model {out.get('model')} / effort {out.get('effort')}"
           f"{', アプリに開かせた' if out.get('revealed') else ''})。 読んだ指示 file: {', '.join(out.get('instruction_sources') or []) or '(なし)'}")
     if p.returncode==1: print('  ⚠️ thread の model・effort が頼んだ値と違う (起動の道具の出力を見る)')
-    summary=f"{CODEX_LAUNCHED} {tid} ({out.get('host')}, {out.get('model')} {out.get('effort')})。 同じ依頼を別の機械で起こさない"
+    placed=out.get('placement') or {}
+    place=(f" 所属 = アプリの「{placed['project']}」 の中 (仕事をする dir = {home_tilde(placed['work'])})。" if placed else
+           ' 所属 = 指定なし (アプリのどのプロジェクトの下かは確かめていない)。')
+    print(' '+place)
+    summary=f"{CODEX_LAUNCHED} {tid} ({out.get('host')}, {out.get('model')} {out.get('effort')})。{place} 同じ依頼を別の機械で起こさない"
     try: post_request_note(a,request_id,summary)
     except Exception as ex:  # the worker runs; only the record is missing
         print(f'⚠️ 起動の記録 (note) を掲示板に載せられなかった: {ex}。 手で note を出す: summary = {summary}',file=sys.stderr)
@@ -4130,6 +4196,8 @@ def cmd_launch(a):
     if f.get('surface')=='agent':
         raise ValueError('この依頼は親の同じターンで使う小さな照合。 launch で別窓を開かない')
     if f.get('writable-root'): normalize_writable_roots(f['writable-root'])   # this machine starts it: each root must be a dir here
+    if f.get('surface')!='background' and codex_app_project(a.root,this_host()):   # also for a request posted before the setting
+        f['app-project']=codex_app_project(a.root,this_host())
     a.policy=req['source_policy']; a.project=req['project']['key']
     cfg=bc.load(a.root)
     if same_host(req['actor'].get('instance'),this_host()):

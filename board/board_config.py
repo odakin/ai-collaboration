@@ -31,6 +31,11 @@ board.json (format 1):
   stage mark (`--stage`), an implementation quoting no confirmed policy, and a reply-drafting request with neither a
   policy stage nor a confirmed policy; `confirmed_words` adds the board's own words that say a policy was confirmed.
   Absent = no notice (the engine's default).
+- `codex_app_project` (optional, owner boards) — `{"name": "<the app's local project>", "hosts": ["<machine>", ...],
+  "rule": "<where the rule is written>"}`: a Codex worker started on one of `hosts` (absent = every machine) opens under
+  that project in the Codex app: its window starts in the project's registered folder and writes only its work directory
+  and the named ones (CONTRACT.md#codex-app-project). Absent = the window starts in its work directory and the app may
+  list it outside every project.
 - `reviewer_takeover` (optional) — `{"roles": ["role-…", ...], "rule": "<where the rule is written>"}`: the successor
   role ids that may take the reviewer role of a request whose reviewer is one native window gone quiet
   (CONTRACT.md#reviewer-takeover). Absent = no takeover from this board (the engine's default); the owner's `human`
@@ -84,7 +89,7 @@ CONFIG = 'board.json'
 GITCRYPT_MAGIC = b'\x00GITCRYPT'
 AUDIENCES = {'owner', 'collaborators'}
 ENCRYPTIONS = {'git-crypt', 'none'}
-FIELDS = {'board_format', 'name', 'audience', 'encryption', 'branch', 'sources', 'readable', 'labels', 'description', 'launch_effort_floor', 'launch_model_allow', 'policy_stage_check', 'accept_review_form', 'request_desk', 'delegation_roles', 'ask_prior_search', 'title_fallback', 'owner_names', 'codex_model_policy', 'review_routes', 'review_claim_receipts', 'decision_requests', 'receipt_profiles', 'reviewer_takeover'}
+FIELDS = {'board_format', 'name', 'audience', 'encryption', 'branch', 'sources', 'readable', 'labels', 'description', 'launch_effort_floor', 'launch_model_allow', 'policy_stage_check', 'accept_review_form', 'request_desk', 'delegation_roles', 'ask_prior_search', 'title_fallback', 'owner_names', 'codex_model_policy', 'review_routes', 'review_claim_receipts', 'decision_requests', 'receipt_profiles', 'reviewer_takeover', 'codex_app_project'}
 EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')   # a worker's reasoning effort, lowest first
 KEY_RE = re.compile(r'[a-z0-9][a-z0-9-]{1,63}')
 
@@ -173,6 +178,16 @@ def validate(cfg: dict) -> dict:
         if cfg.get('audience') != 'owner':
             raise ValueError('review_routes is available only on an owner board')
         validate_routes(cfg['review_routes'])
+    cap = cfg.get('codex_app_project')
+    if cap is not None:
+        if not (isinstance(cap, dict) and set(cap) <= {'name', 'hosts', 'rule'}
+                and isinstance(cap.get('name'), str) and cap['name'].strip() == cap['name'] != ''
+                and isinstance(cap.get('hosts', []), list)
+                and all(isinstance(h, str) and h.strip() for h in cap.get('hosts', []))
+                and isinstance(cap.get('rule', ''), str)):
+            problems.append('codex_app_project is {"name": "<the app\'s local project>", "hosts": ["<machine>", ...], "rule": "<where the rule is written>"}')
+        elif cfg.get('audience') != 'owner':
+            problems.append("codex_app_project is for owner boards (it names a project in the owner's own app)")
     floor = cfg.get('launch_effort_floor')
     if floor is not None and not (isinstance(floor, dict) and set(floor) <= {'effort', 'rule'} and floor.get('effort') in EFFORTS
                                   and isinstance(floor.get('rule', ''), str)):
