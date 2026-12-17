@@ -1051,7 +1051,10 @@ that tree with `cp`, and compare the tested file with the candidate (`cmp`) befo
 the absolute paths the submit lists as deliverables; `.DS_Store` aside). When that directory sits inside a Git repository,
 keep a full candidate untracked until it is applied, or follow the placement rules in claude-config
 `conventions/closing-sweep.md#protected-files-need-ruling`: a committed `.md` candidate keeps the link targets written
-for the target's place, so the repository's link check stops the commit (measured). The guard refuses a candidate kept in a shared
+for the target's place, so the repository's link check stops the commit (measured). A full candidate that carries the
+rule guard's lock mark (the owner-approval mark in the file itself) stays outside every repository, untracked or not:
+the guard's check after a shell command reports the copy as an unapproved protected file (measured). Put a diff against
+a named base commit and the SHA-256 of the patched file in the repository instead; those placement rules give the steps. The guard refuses a candidate kept in a shared
 folder before it reads the reviewer's transcript, because a note the reviewer writes into that folder would count as
 writing the candidate (measured). Name the file and the candidate only in reading commands (the rule text lists
 them; a `python3 -c` whose code opens the file counts as writing it); review against copies made with `cp` to an
