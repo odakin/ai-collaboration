@@ -31,6 +31,12 @@ per-thread ACLs and no branch tricks.
 - `readable` (collaborator boards only, optional) — further checkouts the readers can see anyway (public
   repositories such as this engine): their names, paths and links pass the gate; posting from them or touching their
   files does not. `init` writes this engine's checkout here by default; `init --readable a,b` replaces the list.
+- <a id="options-file"></a>`board.options.json` (optional, beside it) — an object of the same optional fields, read on top of `board.json`. An engine
+  that does not know a name there skips it, so a new setting reaches the machines that have the new engine without
+  stopping the board on the others (in `board.json` an unknown name stops every command, measured). Only
+  display settings and where windows open may stand there (`SKIPPABLE` in `board_config.py`); the board's readers and
+  every check stay in `board.json`, and no name stands in both. `board_config.py options <board>` lists what this engine skipped (run it after an edit: a
+  misspelled name is skipped like a newer one).
 - optional: `name` (default: the checkout, or the project for `<project>/board`), `labels` (display names for agents
   in the HTML viewer, e.g. `{"codex": "..."}`), `description`, `launch_effort_floor` (the lowest effort a Claude
   role's worker starts on from this board, [#launch-effort-floor](#launch-effort-floor)), `launch_model_allow` (the
@@ -276,7 +282,7 @@ some 40–60 seconds after its turn ends (measured).
 when the window's own folder is exactly a registered folder of that project, or when the app assigned it there; a worker
 started in `<registered folder>/<repository>` is listed outside, though it runs and shows its progress (measured: the launch
 reports success either way, so nothing but a look at the app's list showed it). On an owner board whose
-`board.json` has `codex_app_project` (the project's name, the machines it applies to), `request` and `launch` therefore
+`board.json` or [`board.options.json`](#options-file) has `codex_app_project` (the project's name, the machines it applies to), `request` and `launch` therefore
 open the window in the registered folder and pass the work directory separately: `--launch-cwd` names it, else the
 request's write targets, else the project's own checkout (none for a read-only request); without `--launch-cwd`, the
 checkout of each `.git` the request names as a write root counts as a target too. The window can write that directory, the other write targets, the `--launch-writable-root` directories and the board's own, not the registered

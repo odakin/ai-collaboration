@@ -3973,6 +3973,45 @@ class DialogueWorker(EffortFlag):
         self.assertNotIn(board.DIALOGUE_LINE,self.details(rid))
 
 
+class OptionsFile(unittest.TestCase):
+    """board.options.json: a setting an older engine does not know must not stop the board there (measured: an unknown
+    field of board.json stopped every command), and the file must not move the board's boundary."""
+    def setUp(self):
+        td=tempfile.TemporaryDirectory(); self.addCleanup(td.cleanup); self.root=Path(td.name)
+        self.base={'board_format':1,'audience':'owner','encryption':'none','labels':{'a':'b'}}
+        (self.root/'board.json').write_text(json.dumps(self.base))
+    def put(self, v): (self.root/'board.options.json').write_text(v if isinstance(v,str) else json.dumps(v))
+    def test_known_names_are_read_and_unknown_ones_skipped(self):
+        import board_config as bc
+        before=bc.load(self.root)
+        self.put({'codex_app_project':{'name':'P','hosts':['m']},'a_setting_of_a_later_engine':{'x':1}})
+        self.assertEqual(bc.load(self.root),{**before,'codex_app_project':{'name':'P','hosts':['m']}})
+        self.assertEqual(bc.options(self.root,self.base)[1],['a_setting_of_a_later_engine'])
+        (self.root/'board.options.json').unlink(); self.assertEqual(bc.load(self.root),before)
+    def test_a_known_name_is_still_checked(self):
+        import board_config as bc
+        self.put({'codex_app_project':{'name':''}})
+        with self.assertRaisesRegex(ValueError,'codex_app_project'): bc.load(self.root)
+    def test_the_boundary_and_doubles_are_refused(self):
+        import board_config as bc
+        for bad in ({'audience':'owner'},{'sources':['p']},{'readable':['x']},{'branch':'other'},{'labels':{'a':'c'}},
+                    {'launch_effort_floor':{'effort':'low'}},{'delegation_roles':[]},{'accept_review_form':{}}):
+            self.put(bad)
+            with self.assertRaisesRegex(ValueError,'belong in board.json',msg=str(bad)): bc.load(self.root)
+        for bad in ('[]','{'):
+            self.put(bad)
+            with self.assertRaisesRegex(ValueError,'board.options.json'): bc.load(self.root)
+    def test_the_launch_reads_it(self):
+        self.put({'codex_app_project':{'name':'P','hosts':[board.this_host()]}})
+        self.assertEqual(board.codex_app_project(self.root,board.this_host()),'P')
+        self.assertIsNone(board.codex_app_project(self.root,'another-machine'))
+    def test_the_command_names_what_it_skipped(self):
+        import sys
+        run=lambda: subprocess.run([sys.executable,str(Path(board.__file__).with_name('board_config.py')),'options',str(self.root)],capture_output=True,text=True)
+        self.put({'codex_app_project':{'name':'P'}}); ok=run(); self.assertEqual((ok.returncode,'codex_app_project' in ok.stdout),(0,True),ok.stderr)
+        self.put({'codex_app_projct':{'name':'P'}}); typo=run(); self.assertEqual((typo.returncode,'codex_app_projct' in typo.stdout),(1,True),typo.stderr)
+
+
 class TitleLabel(unittest.TestCase):
     """The worker's title in the app's list = the title + ' · ' + the model and effort, unless the title already ends
     with the same model and effort (measured: a --title written with '· fable xhigh' got it twice): then once, with one

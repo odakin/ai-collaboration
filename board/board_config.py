@@ -47,10 +47,15 @@ board.json (format 1):
   the request, and the reviewing window's count and compactions. A missing part is refused in one message naming
   `rule`. Absent = an accept needs one `--reference` only (the engine's default).
 
-Adding a field: `validate` refuses a field it does not know, and every command reads board.json from the remote, so a
-board.json that names a field newer than a machine's engine stops every board command on that machine until its
-engine is pulled (measured). Push the engine first, let the other machines pull it (their session start does), then
-add the field to board.json.
+Adding a field: `validate` refuses a field of board.json it does not know, and every command reads board.json from the
+remote, so a board.json that names a field newer than a machine's engine stops every board command on that machine
+until its engine is pulled (measured). A new optional setting therefore goes into `board.options.json` beside it: an
+object of the same fields, read by `load` on top of board.json. A name this engine does not know is skipped there, so
+a machine with an older engine keeps working and only lacks the setting. `board_config.py options ROOT` lists the
+skipped names (a misspelled one looks the same as a newer one, so run it after editing the file). Of the names this
+engine knows, only those in SKIPPABLE may stand there: how things are shown and where windows open. The board's readers
+and every check belong in board.json, where an engine that lacks one stops instead of letting a post through; so when
+a new field is a check, leave it out of SKIPPABLE.
 """
 from __future__ import annotations
 
@@ -86,10 +91,12 @@ def utf8_env(env=None) -> dict:
     out.update(PYTHONUTF8='1', PYTHONIOENCODING='utf-8')
     return out
 CONFIG = 'board.json'
+OPTIONS = 'board.options.json'
 GITCRYPT_MAGIC = b'\x00GITCRYPT'
 AUDIENCES = {'owner', 'collaborators'}
 ENCRYPTIONS = {'git-crypt', 'none'}
 FIELDS = {'board_format', 'name', 'audience', 'encryption', 'branch', 'sources', 'readable', 'labels', 'description', 'launch_effort_floor', 'launch_model_allow', 'policy_stage_check', 'accept_review_form', 'request_desk', 'delegation_roles', 'ask_prior_search', 'title_fallback', 'owner_names', 'codex_model_policy', 'review_routes', 'review_claim_receipts', 'decision_requests', 'receipt_profiles', 'reviewer_takeover', 'codex_app_project'}
+SKIPPABLE = {'name', 'labels', 'description', 'title_fallback', 'codex_app_project'}   # what board.options.json may set
 EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')   # a worker's reasoning effort, lowest first
 KEY_RE = re.compile(r'[a-z0-9][a-z0-9-]{1,63}')
 
@@ -280,7 +287,29 @@ def load(root) -> dict:
         cfg = json.loads(raw)
     except ValueError as ex:
         raise ValueError(f'{CONFIG}: not JSON ({ex})') from None
-    return validate(cfg)
+    more, _ = options(root, cfg)
+    return validate({**cfg, **more} if more else cfg)
+
+
+def options(root, cfg) -> tuple[dict, list]:
+    """(the settings of board.options.json this engine knows, the names it skipped). {} and [] without the file."""
+    p = Path(root) / OPTIONS
+    if not p.is_file():
+        return {}, []
+    raw = p.read_bytes()
+    if raw.startswith(GITCRYPT_MAGIC):
+        raise ValueError('board is git-crypt locked on this machine (unlock its repository first)')
+    try:
+        more = json.loads(raw)
+    except ValueError as ex:
+        raise ValueError(f'{OPTIONS}: not JSON ({ex})') from None
+    if not isinstance(more, dict):
+        raise ValueError(f'{OPTIONS}: top level must be an object')
+    known = set(more) & FIELDS
+    wrong = sorted((known - SKIPPABLE) | (known & set(cfg if isinstance(cfg, dict) else ())))
+    if wrong:
+        raise ValueError(f'{OPTIONS}: {wrong} belong in {CONFIG} (a field is set in one file; readers and checks only there)')
+    return {k: v for k, v in more.items() if k in FIELDS}, sorted(set(more) - FIELDS)
 
 
 def name_of(root, cfg=None) -> str:
@@ -486,3 +515,16 @@ Usage and rules: {engine_url}.
 """
     (root / 'README.md').write_text(readme)
     return [root / CONFIG, root / 'README.md']
+
+
+if __name__ == '__main__':
+    if len(sys.argv) != 3 or sys.argv[1] != 'options':
+        sys.exit('usage: board_config.py options ROOT')
+    try:
+        _root = Path(sys.argv[2]).expanduser()
+        _known, _skipped = options(_root, json.loads((_root / CONFIG).read_bytes()))
+        load(_root)
+    except (OSError, ValueError) as _ex:
+        sys.exit(f'{_ex}')
+    print(f'{OPTIONS}: in use {sorted(_known)}' + (f' / skipped, unknown to this engine {_skipped}' if _skipped else ''))
+    sys.exit(1 if _skipped else 0)
