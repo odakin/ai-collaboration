@@ -1,0 +1,114 @@
+{
+ "_comment": "1 台の見張りがリモートの照会と取り込みを分け合う所 (board_transport の ls_remote・fetch・notified) を 1 か所ずつ外した版で、 試験が落ちるか",
+ "target": "board_transport.py",
+ "run": "python3 -B -m unittest -v test_board_remote_share",
+ "fail_marker": "FAIL: ",
+ "pass_marker": "test_",
+ "mutants": [
+  {
+   "name": "ほかの見張りの答えを使わない",
+   "pairs": [
+    [
+     "if head and (age < young or (not held",
+     "if head and ((not held"
+    ]
+   ],
+   "expect_fail": [
+    "test_one_question_serves_every_watch"
+   ],
+   "expect_pass": [
+    "test_a_caller_without_news_always_asks"
+   ]
+  },
+  {
+   "name": "古い答えも使う",
+   "pairs": [
+    [
+     "        young = min(SHARE_MAX_S, 0.8 * gap)",
+     "        young = float('inf')"
+    ]
+   ],
+   "expect_fail": [
+    "test_an_old_answer_is_not_reused"
+   ],
+   "expect_pass": [
+    "test_one_question_serves_every_watch"
+   ]
+  },
+  {
+   "name": "間隔の短い見張りも長く使い回す",
+   "pairs": [
+    [
+     "        young = min(SHARE_MAX_S, 0.8 * gap)",
+     "        young = SHARE_MAX_S"
+    ]
+   ],
+   "expect_fail": [
+    "test_a_watch_with_a_short_interval_asks_itself"
+   ],
+   "expect_pass": [
+    "test_one_question_serves_every_watch"
+   ]
+  },
+  {
+   "name": "待っている間に届いたかを見直さない",
+   "pairs": [
+    [
+     "                if self._here(news): return self.remote_sha()\n                return self._fetch()",
+     "                return self._fetch()"
+    ]
+   ],
+   "expect_fail": [
+    "test_many_watches_bring_one_commit_once"
+   ],
+   "expect_pass": [
+    "test_a_post_from_this_machine_is_not_fetched"
+   ]
+  },
+  {
+   "name": "手元に無くても取りに行かない",
+   "pairs": [
+    [
+     "            if self._here(news): return self.remote_sha()\n            with self._lock",
+     "            if True: return self.remote_sha()\n            with self._lock"
+    ]
+   ],
+   "expect_fail": [
+    "test_news_that_is_not_here_is_fetched"
+   ],
+   "expect_pass": [
+    "test_a_caller_without_news_always_asks"
+   ]
+  },
+  {
+   "name": "学んだ先頭を知らせに出さない",
+   "pairs": [
+    [
+     "        return f'{note} {head}'.strip()",
+     "        return note"
+    ]
+   ],
+   "expect_fail": [
+    "test_what_one_learns_reaches_the_others_without_asking"
+   ],
+   "expect_pass": [
+    "test_one_question_serves_every_watch"
+   ]
+  },
+  {
+   "name": "聞いている見張りが固まると、 ほかも黙る",
+   "pairs": [
+    [
+     "(not held and fcntl and age < SHARE_STALE_S)",
+     "(not held and fcntl)"
+    ]
+   ],
+   "expect_fail": [
+    "test_a_watch_stuck_on_a_dead_line_does_not_silence_the_others"
+   ],
+   "expect_pass": [
+    "test_one_question_serves_every_watch"
+   ]
+  }
+ ]
+}

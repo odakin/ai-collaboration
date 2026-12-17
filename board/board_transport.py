@@ -26,6 +26,8 @@ commit when its HEAD is an ancestor of it and its tracked files are clean, under
 other sessions on this machine read the post from the checkout without `--sync`. A board inside a shared project is
 never fast-forwarded (the collaborators' checkouts are theirs). `notify` writes the pushed commit to
 `<cache>/last-push`, which `board.py watch` polls between remote checks (same-machine wake in seconds).
+The watches of one machine share their questions to the remote: what any process learned of the branch is kept in
+`<cache>/remote-head`, and a watch fetches only a commit that no other process brought here (`Repo.ls_remote`, `fetch`).
 
 Codex: inside its sandbox there is no network, so fetch and push fail there exactly as the clone did.
 """
@@ -37,6 +39,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -54,6 +57,11 @@ ORDER_FILE = '.order'   # materialised board: `<commit sha10>|<date>|<author>|<p
 BASE_FILE = '.base'     # materialised board: the commit it was read from
 NOTIFY_FILE = 'last-push'
 LAST_FETCH_FILE = 'last-fetch'   # when this machine last fetched or pushed the branch (any process): an optimistic post trusts a young one
+HEAD_FILE = 'remote-head'    # the branch's commit on the remote as this machine last learned it (any process): `<sha> <time>`
+ASK_LOCK = 'remote-head.lock'    # held by the one watch that is asking the remote now
+NEWS_LOCK = 'news-fetch.lock'    # held by the one watch that is bringing a new commit over
+SHARE_MAX_S = 25.0      # an answer older than this is never reused (a watch asks every 30 s by default)
+SHARE_STALE_S = 120.0   # while another watch is asking, an answer up to this old still stands; after it, this watch asks too
 FF_LOG_FILE = 'fast-forward-failures.log'   # the last failed fast-forwards of the checkout, with git's message (machine-local)
 FF_LOG_KEEP = 50
 FF_FIRST_FILE = 'fast-forward-first-failure.log'   # the first failed fast-forward since the last one that went through (one line)
@@ -195,6 +203,8 @@ class Repo:
         self.remote = git(self.root, 'remote', 'get-url', 'origin').stdout.decode().strip()
         try: self.branch = bc.load(self.root)['branch']
         except ValueError: self.branch = 'main'
+        self._asked = time.time()    # when this reader last put the question of ls_remote
+        self._news = set()           # commits a watch heard of (ls_remote, notified) and has not looked at yet
 
     @property
     def prefix(self) -> str:
@@ -216,7 +226,61 @@ class Repo:
     # ---------------------------------------------------------------- remote
 
     def fetch(self) -> str:
-        """Fetch the board's branch; returns the commit now at origin/<branch>."""
+        """Fetch the board's branch; returns the commit now at origin/<branch>.
+
+        A watch calls this because it heard of a commit. When another process already brought that commit here (the
+        post was pushed from this machine, or another watch fetched it), nothing is asked of the remote; otherwise the
+        watches take turns. Measured: every post woke all watches of the machine within two seconds and each fetched,
+        over one shared SSH connection whose session limit then refused some of them and slowed every other git call.
+        A caller that heard of nothing (a post, `--sync`) always asks the remote."""
+        news, self._news = self._news, set()
+        if news:
+            if self._here(news): return self.remote_sha()
+            with self._lock(NEWS_LOCK, 30.0):
+                if self._here(news): return self.remote_sha()
+                return self._fetch()
+        return self._fetch()
+
+    def _here(self, commits) -> bool:
+        """Whether every commit is in the tracking branch (a commit this clone has never seen is not)."""
+        return all(git(self.top, 'merge-base', '--is-ancestor', c, self.tracking, check=False).returncode == 0 for c in commits)
+
+    @contextlib.contextmanager
+    def _lock(self, name, wait: float):
+        """An flock in the board's cache; yields whether it is held. No lock (Windows, a filesystem without it) = False:
+        the caller goes on alone, as before this lock existed."""
+        fh = None
+        try:
+            if fcntl: fh = open(self.cache_dir() / name, 'a')
+        except OSError: pass
+        if fh is None:
+            yield False; return
+        with fh:
+            deadline, held = time.monotonic() + wait, False
+            while True:
+                try: fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB); held = True; break
+                except OSError as e:
+                    if e.errno not in (errno.EWOULDBLOCK, errno.EAGAIN) or time.monotonic() >= deadline: break
+                    time.sleep(0.1)
+            try: yield held
+            finally:
+                if held: fcntl.flock(fh, fcntl.LOCK_UN)
+
+    def _head(self) -> tuple:
+        """(the branch's commit on the remote as this machine last learned it, seconds since); ('', inf) when never."""
+        try:
+            sha, at = (self.cache_dir() / HEAD_FILE).read_text().split()
+            return sha, max(0.0, time.time() - float(at))
+        except (OSError, ValueError): return '', float('inf')
+
+    def _learned(self, sha: str) -> None:
+        if not sha: return
+        path = self.cache_dir() / HEAD_FILE
+        tmp = path.with_name(f'{HEAD_FILE}.{os.getpid()}')
+        try: tmp.write_text(f'{sha} {time.time()}\n'); os.replace(tmp, path)
+        except OSError: pass
+
+    def _fetch(self) -> str:
         for i in range(FETCH_RETRIES):
             p = git(self.top, 'fetch', '--quiet', 'origin', f'+refs/heads/{self.branch}:{self.tracking}', check=False)
             if p.returncode == 0: break
@@ -225,7 +289,9 @@ class Repo:
                 time.sleep(1 + i); continue
             raise ValueError('git fetch failed: ' + err[:1200])
         self._stamp(LAST_FETCH_FILE)
-        return self.remote_sha()
+        sha = self.remote_sha()
+        self._learned(sha)
+        return sha
 
     def _stamp(self, name):
         try: (self.cache_dir() / name).write_text(str(time.time()) + '\n')
@@ -250,9 +316,28 @@ class Repo:
         return p.stdout.decode().strip() if p.returncode == 0 else ''
 
     def ls_remote(self) -> str:
-        """The branch's commit on the remote, read without transfer (watch: one round trip, no fetch when unchanged)."""
-        out = git(self.top, 'ls-remote', '--heads', 'origin', self.branch).stdout.decode().split()
-        return out[0] if out else ''
+        """The branch's commit on the remote, read without transfer (watch: one round trip, no fetch when unchanged).
+
+        The watches of one machine ask together: an answer (or a fetch, or a push) any of them got since this one last
+        asked serves this one too, and while one is asking the others keep the last answer. What the asking watch
+        learns reaches the others through notified() within two seconds, so nobody hears of a post later than when each
+        asked alone. Measured: eleven watches, each asking every 30 s. A failed question raises in the watch that put
+        it; the next one to ask finds no young answer and puts it again, so a dead line is noticed by every watch."""
+        now, gap = time.time(), time.time() - self._asked
+        self._asked = now
+        young = min(SHARE_MAX_S, 0.8 * gap)    # a watch with a short interval (tests) reuses only for a fraction of it
+        head, age = self._head()
+        with self._lock(ASK_LOCK, 0.0 if head and age < SHARE_STALE_S else 60.0) as held:
+            head, age = self._head()
+            if head and (age < young or (not held and fcntl and age < SHARE_STALE_S)): return self._heard(head)
+            out = git(self.top, 'ls-remote', '--heads', 'origin', self.branch).stdout.decode().split()
+            sha = out[0] if out else ''
+            self._learned(sha)
+        return self._heard(sha)
+
+    def _heard(self, sha: str) -> str:
+        if sha: self._news.add(sha)
+        return sha
 
     # ---------------------------------------------------------------- read
 
@@ -380,6 +465,7 @@ class Repo:
             raise ValueError('git push failed: ' + err[:1200])
         git(self.top, 'update-ref', self.tracking, sha, check=False)
         self._stamp(LAST_FETCH_FILE)
+        self._learned(sha)
         return True
 
     def notify_local(self, sha: str) -> None:
@@ -409,8 +495,14 @@ class Repo:
             except OSError: pass
 
     def notified(self) -> str:
-        try: return (self.cache_dir() / NOTIFY_FILE).read_text().strip()
-        except OSError: return ''
+        """What this machine knows of the branch without asking the remote: the last push announced here and the last
+        head any process learned. A watch looks every two seconds; a change means there may be something to read."""
+        try: note = (self.cache_dir() / NOTIFY_FILE).read_text().strip()
+        except OSError: note = ''
+        head = self._head()[0]
+        for c in (note, head):
+            if re.fullmatch(r'[0-9a-f]{40,64}', c): self._news.add(c)
+        return f'{note} {head}'.strip()
 
     def fast_forward(self, new: str, audience: str) -> bool:
         """Owner board that is a whole repository: move the checkout to `new` when HEAD is its ancestor and the tracked
