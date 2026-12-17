@@ -1,0 +1,15 @@
+{
+ "_comment": "board.py の、 手元に無く arXiv に在る文献を worker が HTML 版で読み、 file は依頼元に頼む文 (CONTRACT.md#source-fetch-handoff) を、 足した所を 1 つずつ外した・変えた版で試験がそれぞれ落とすか (unittest の FAIL 行で読む)",
+ "target": "board.py",
+ "run": "python3 test_board.py -v SourceFetchHandoff",
+ "fail_marker": "FAIL: ",
+ "pass_marker": "test_",
+ "mutants": [
+  {"name": "Claude の hand-off に文を足さない", "pairs": [["               +upper_tier_handoff(model,reason=reason)+source_fetch_handoff())", "               +upper_tier_handoff(model,reason=reason))"]], "expect_fail": ["test_every_claude_worker"], "expect_pass": ["test_every_codex_worker"]},
+  {"name": "Codex の hand-off に文を足さない", "pairs": [["fam or '')+source_fetch_handoff(codex=True)", "fam or '')"]], "expect_fail": ["test_every_codex_worker"], "expect_pass": ["test_every_claude_worker"]},
+  {"name": "Codex にも SendMessage と書く", "pairs": [["fam or '')+source_fetch_handoff(codex=True)", "fam or '')+source_fetch_handoff()"]], "expect_fail": ["test_every_codex_worker"], "expect_pass": ["test_every_claude_worker"]},
+  {"name": "上位の段落の前に置く", "pairs": [["               +upper_tier_handoff(model,reason=reason)+source_fetch_handoff())", "               +source_fetch_handoff()+upper_tier_handoff(model,reason=reason))"]], "expect_fail": ["test_every_claude_worker"], "expect_pass": ["test_every_codex_worker"]},
+  {"name": "本人の言葉が無くても自分で取らせる", "pairs": [["Download it in this window only if the\"\n            \" owner says so here", "Download it in this window\"\n            \" without asking"]], "expect_fail": ["test_every_claude_worker"], "expect_pass": ["test_dialogue_window_without_it"]},
+  {"name": "研究の対話係の窓にも足す", "pairs": [["        step3=dialogue_step_three(scope,src,submit_tail,desk)", "        step3=dialogue_step_three(scope,src,submit_tail,desk)+source_fetch_handoff()"]], "expect_fail": ["test_dialogue_window_without_it"], "expect_pass": ["test_every_claude_worker"]}
+ ]
+}

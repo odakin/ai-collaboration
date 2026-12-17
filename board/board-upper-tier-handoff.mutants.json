@@ -6,11 +6,11 @@
  "pass_marker": "test_",
  "mutants": [
   {"name": "Claude の hand-off に段落を足さない",
-   "pairs": [["               +upper_tier_handoff(model,reason=reason))", "               )"]],
+   "pairs": [["               +upper_tier_handoff(model,reason=reason)+source_fetch_handoff())", "               +source_fetch_handoff())"]],
    "expect_fail": ["test_claude_upper_tier_only"],
    "expect_pass": ["test_codex_astra_only"]},
   {"name": "Codex の hand-off に段落を足さない",
-   "pairs": [["            +upper_tier_handoff(codex_family_word=fam or '')\n", ""]],
+   "pairs": [["            +upper_tier_handoff(codex_family_word=fam or '')+source_fetch_handoff(codex=True)", "            +source_fetch_handoff(codex=True)"]],
    "expect_fail": ["test_codex_astra_only"],
    "expect_pass": ["test_claude_upper_tier_only"]},
   {"name": "Claude はどの model にも段落を足す",

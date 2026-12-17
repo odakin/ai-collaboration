@@ -1544,6 +1544,24 @@ POLICY_FIRST_HANDOFF=("If the spec asks for an implementation (making or changin
 UPPER_TIER_SCOPE_REF="claude-config conventions/multi-session-coordination.md#upper-tier-scope-handback"
 
 
+# A paper the work needs, not on disk but on arXiv (claude-config conventions/web-tools.md#arxiv-source-fetch): the worker
+# reads on and the requester's window gets the file. Measured, in one request: the spec said to mark what is not on disk
+# as unverified, and the worker handed arXiv papers back as work packages; with the spec changed to fetch them on the
+# spot, quoting the owner, the worker still did not, because the desktop app's windows download a file only after the
+# owner allows it in that window's own chat, where neither a quoted word nor another session's message counts. So this
+# text never tells a worker to download: it names what the worker can do without it. It stands in every worker's hand-off
+# (a test on the spec's words for literature would miss specs), after the upper-tier paragraph, whose work-package rule
+# it limits.
+def source_fetch_handoff(codex=False):
+    tell="in a `note`" if codex else "in one line (SendMessage)"
+    return (" If the work needs a paper that is not on disk but is on arXiv, do not leave it as unverified or write a work"
+            " package for it, on any model tier: read its HTML version without saving a file (claude-config"
+            " scripts/page-text.py on https://arxiv.org/html/<id>vN); where the file itself is needed or this window"
+            " cannot reach arXiv, name it to the requester "+tell+" (file name, URL with the version, size) and go on with the"
+            " rest while the requester gets it and returns the path. Download it in this window only if the"
+            " owner says so here (claude-config conventions/web-tools.md#arxiv-source-fetch).")
+
+
 def upper_tier_handoff(model=None, *, codex_family_word=None, reason=None):
     """The upper-tier paragraph for a hand-off, or '' for any other model. Claude: model_tier(model) == 'fable'. Codex:
     the family word is 'astra'. The work package names what a worker that never saw the upper window's conversation
@@ -2810,7 +2828,7 @@ def handoff_text(root, role, request_id, spec, model, effort, surface='backgroun
         step3=dialogue_step_three(scope,src,submit_tail,desk)
     else:
         step3=(f"{POLICY_FIRST_HANDOFF}; when done, `submit` with the same --root, --session, --request{scope}{src},{submit_tail}"
-               +upper_tier_handoff(model,reason=reason))
+               +upper_tier_handoff(model,reason=reason)+source_fetch_handoff())
     return (f"You are the board worker for role `{role}`, request `{request_id}`, spec `{spec or '(the request itself)'}`; execute it yourself.{run}{tree}\n"
             +hold+
             f"1. `python3 {eng} inbox --root {root} --agent claude --session {role} --sync --wait-request {request_id}`: the requester's board may still be delivering the request in the background, so this waits until it is on the board (up to {WAIT_REQUEST_MIN:g} minutes); if it ends without the request (it says why), do not read the spec — send its last line to the requester and stop.\n"
@@ -3790,7 +3808,7 @@ def codex_handoff_text(root, role, request_id, spec, f, project=None, policy=Non
             " via a synced show on the posting host."
             " The requester can coordinate an approved retry with the original identity."+delivery+"\n"
             f"3. {POLICY_FIRST_HANDOFF}; when done, `submit` with the same --root, --agent, --session, --request{scope}{src},{submit_tail}"
-            +upper_tier_handoff(codex_family_word=fam or '')
+            +upper_tier_handoff(codex_family_word=fam or '')+source_fetch_handoff(codex=True)
             +('' if restricted else " Write every `submit` and `note` summary in plain words: do not use labels made up during the work (option letters, item"
             " or finding numbers); if you keep one, say what it refers to right after it.")
             +" Verify the submission with `posted <event-id>` and a synced show of the same request."

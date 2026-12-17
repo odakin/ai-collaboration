@@ -24,7 +24,7 @@
 |---|---|---|
 | A | … | `curl -sL -o pdfs/<id>v<N>.pdf https://arxiv.org/pdf/<id>v<N>` (+ `/html/<id>v<N>`) |
 
-Pin the version (`v<N>`) and write the sha256 of the PDF and the HTML here; the worker re-fetches and compares if the files are missing. At filing time put an equation inventory in `notes/equation-inventory.json` (layer-1 `arxiv-equation-inventory.py` on the HTML). The inventory is a **transcription (tier 📄)**: signs and indices are confirmed on the PDF rendering before use, and blocks the HTML collapses or rows it duplicates are fixed from the PDF.
+Pin the version (`v<N>`) and write the sha256 of the PDF and the HTML here. The requester fetches the files before filing; if one is missing, the worker asks the requester for it and compares the sha256 (which window fetches, and reading the HTML version without saving a file = claude-config `conventions/web-tools.md#arxiv-source-fetch`). At filing time put an equation inventory in `notes/equation-inventory.json` (layer-1 `arxiv-equation-inventory.py` on the HTML). The inventory is a **transcription (tier 📄)**: signs and indices are confirmed on the PDF rendering before use, and blocks the HTML collapses or rows it duplicates are fixed from the PDF.
 
 ## Pre-registered rubric (fixed before the run; do not change afterwards)
 

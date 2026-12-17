@@ -5941,6 +5941,42 @@ class UpperTierHandoff(unittest.TestCase):
 
 
 
+class SourceFetchHandoff(unittest.TestCase):
+    """CONTRACT.md#source-fetch-handoff: every worker's step 3, on any model tier, tells it to read a paper that is not on
+    disk but on arXiv in the HTML version and to ask the requester for the file, after the upper-tier paragraph whose
+    work-package rule the text limits. It never tells the worker to download without the owner's word in that window. A
+    research dialogue window keeps its own step 3."""
+    MARK='not on disk but is on arXiv, do not leave it as unverified or write a work package for it, on any model tier'
+    RID=UpperTierHandoff.RID; claude=UpperTierHandoff.claude; codex=UpperTierHandoff.codex
+
+    def step3(self, text, upper, tell):
+        s=text.split('\n3. ',1)[1].split('\n4. ',1)[0]
+        self.assertEqual(s.count(self.MARK),1,s[:400])
+        own=s[s.index(self.MARK):].split('#arxiv-source-fetch)',1)[0]
+        for w in ('without saving a file','https://arxiv.org/html/<id>vN',tell+' (file name, URL with the version, size)',
+                  'the requester gets it and returns the path','Download it in this window only if the owner says so here'):
+            self.assertIn(w,own)
+        self.assertNotIn('without asking',own)
+        self.assertEqual('SendMessage' in own,'SendMessage' in tell)
+        self.assertTrue(s.startswith('If the spec asks for an implementation'),s[:80])
+        self.assertEqual(UpperTierHandoff.MARK in s,upper)
+        if upper: self.assertLess(s.index('#upper-tier-scope-handback'),s.index(self.MARK))
+
+    def test_every_claude_worker(self):
+        tell='name it to the requester in one line (SendMessage)'
+        for m,upper in (('claude-fable-5-2',True),('claude-opus-5-5',False),('fixture-model',False)):
+            for stage in ('policy','implement-ref','other'): self.step3(self.claude(m,stage=stage),upper,tell)
+        self.step3(board.handoff_text(Path('/fixture/board'),'role-fixture-worker',self.RID,None,'claude-opus-5-5','xhigh',
+                                      project='fixture',policy='encrypted-metadata-only'),False,tell)
+
+    def test_every_codex_worker(self):
+        for m,upper in (('gpt-6.3-astra',True),('gpt-6.2-sol',False)):
+            self.step3(self.codex(m),upper,'name it to the requester in a `note`')
+
+    def test_dialogue_window_without_it(self):
+        self.assertNotIn(self.MARK,self.claude('claude-fable-5-2',dialogue=True))
+
+
 class BackgroundDelivery(EffortFlag):
     """CONTRACT.md#background-delivery: an owner board's request whose worker starts with the desktop app's start_session is
     saved and queued, the command prints the arguments and returns, and the deliverer posts the queue in save order. Why

@@ -1503,7 +1503,14 @@ python3 board_asks.py digest --root <board> --session S
   and place, what to change, the check that shows it done, what not to touch), and lists in its submit any lower-tier
   item it did itself (claude-config `conventions/multi-session-coordination.md#upper-tier-scope-handback`). The board
   decides by the model's family only and never judges the work from its words; the requester's `--reason`, when
-  given, names the upper-tier work. <a id="claude-model-floor"></a>A tier word (`opus`, `fable`) is passed as
+  given, names the upper-tier work. <a id="source-fetch-handoff"></a>Every worker's step 3, on any tier, also says
+  what to do with a paper the work needs that is not on disk but is on arXiv: read its HTML version without saving a
+  file, and where the file itself is needed name it to the requester (one `SendMessage` line; a `note` from a Codex
+  worker), which gets it and returns the path; the worker downloads only when the owner says so in its own window
+  (claude-config `conventions/web-tools.md#arxiv-source-fetch`). A research dialogue window keeps its own step 3
+  without it. Measured: a worker handed arXiv papers back as work packages because the spec said so, and after the
+  spec was changed to fetch them on the spot it still did not, because its window needs the owner's word there.
+  <a id="claude-model-floor"></a>A tier word (`opus`, `fable`) is passed as
   it is to `start_session` and the CLI, which resolve it to the newest version (measured: a desktop worker started with
   "opus" ran claude-opus-5-5), and the hand-off's step 0 checks the newest version of that tier this machine's Claude
   CLIs list (claude-config `scripts/lib/model_versions.py`, the same as `session-model.py best-model --family <tier>`)
