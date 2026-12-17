@@ -1028,7 +1028,8 @@ Write it as one simple command with literal paths (a line continuation `\` and a
 `&&`, `|`, other redirects, variables or substitution): the guard counts only that form as the reviewer's posting, and
 only when its tool result shows `posted <event id>` = let it finish in the foreground (a long tool timeout; a posting
 moved to the background leaves no such line in the transcript, and piping it into `tail` both breaks the form and can
-hide the line, measured). Approve the candidates of the worker's final submission: the board takes one submission
+hide the line, measured). <a id="approval-needs-a-submission"></a>The approval answers a worker's submission, so a request addressed to the reviewer role itself cannot carry one: there the reviewer is the assignee (measured). A worker whose own finding leads to another protected edit, after its request was accepted or outside its scope, asks its requester for a new implementation request addressed to the worker's own role (`--stage implement --policy-ref <the policy file>`), claims it and submits the candidates there.
+Approve the candidates of the worker's final submission: the board takes one submission
 at a time, so a partial submission made only to get an approval needs a `revise` before the final one can be posted
 (measured). <a id="approve-apply-then-accept"></a>Accept the request only after the worker has applied the approved
 file and committed it: the guard does not use an approval that a later accept, revise, withdrawal, release or
