@@ -725,7 +725,7 @@ def _selftest() -> int:
                and head_of() == c4 and not (root / rel6).exists(), 'tracked: reads events the checkout has not reached')
         _check(set(tb.tree('events/p')) == set(got) and tb.tree('events/q') == {} and tracked(base / 'not-a-repo') is None,
                'tracked: tree by prefix, None outside a repository')
-        r.notify(c3); assert r.notified() == c3
+        r.notify(c3); assert r.notified().split()[0] == c3                                   # the push note, then the last known head
         assert r.fetched_age() < 60                                                          # push stamped the machine
         # persistent materialisation: built once, hard-linked, reused by path; a second commit gets its own directory
         d1 = r.materialized(c3); assert (d1 / BASE_FILE).read_text().strip() == c3 and d1 == r.materialized(c3)
@@ -748,7 +748,7 @@ def _selftest() -> int:
         os.environ.pop(NOTIFY_HOSTS_ENV); os.environ.pop(NOTIFY_SSH_ENV)
         # --touch-notify = the remote end of that call
         subprocess.run([sys.executable, __file__, '--touch-notify', str(root), 'cafe0000'], check=True, env=dict(os.environ))
-        assert r.notified() == 'cafe0000'
+        assert r.notified().split()[0] == 'cafe0000'
         # a board that is a subdirectory of a project: prefix in paths, project checkout never fast-forwarded
         proj = base / 'proj'; subprocess.run(['git', 'init', '-q', '-b', 'main', str(proj)], check=True)
         for k, v in [('user.name', 'Fixture'), ('user.email', 'fixture@example.invalid')]: git(proj, 'config', k, v)
