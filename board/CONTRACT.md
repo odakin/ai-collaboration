@@ -363,8 +363,14 @@ executing window, or list of write targets changes. Record any target that still
 <a id="codex-worker-wrap-readiness"></a>**A separate wrap turn.** A direct owner request to wrap this thread, or a
 verified wrap handoff, uses the applicable wrap skill's model and effort. For an ordinary request, use
 `show --sync --wrap-ready --agent codex`
-with the same `--root`, `--session` and `--request` as the worker's handoff. This read returns a readiness verdict
-without request materials. It matches the claimant to the current `CODEX_THREAD_ID`. Formal acceptance of the
+with the same `--root`, `--session` and `--request` as the worker's handoff. This read lists what the thread still holds
+on this board, without request materials, and its exit status gives one of three answers: 0 = nothing remains; 3 = the
+thread is matched and work remains, each item with the request, the window's part in it and the next move; 1 = the
+thread cannot be matched or the board cannot be read. Open work stops only the closing of the thread (the last step of
+`wrap-close`, an archive), never the wrap itself: the wrap is carried through, every open assignment and review is kept as
+it is, and the list goes into the wrap report, as for a Claude window's `/wrap` (measured: an owner's plain wrap stopped
+on a review the window held, while the next move was another window's). The closing tool counts only 0 as ready to close,
+and a wrap that ended with 3 only when the turn did wrap work. It matches the claimant to the current `CODEX_THREAD_ID`. Formal acceptance of the
 assignment is sufficient when no work remains with the worker. On an owner board, a verified transfer of that
 worker's assignment and its independently accepted handoff can discharge the old claim while the successor's case
 continues. A transferred review remains visible under the new reviewer. The check uses the same individual receipts
@@ -373,15 +379,16 @@ retains the original hold. A request withdrawn (`abandoned`) by its reviewer or 
 worker's check, when this window held its claim (the last claim, even after a release) and neither the withdrawal nor
 the worker's last release names another request; a withdrawal or release that names one is a transfer and keeps the
 receipt rule above (measured: a launch request withdrawn and continued in a new request to the same window could
-never pass). Among the other duties, a request this window reviews, or one that waits on it, holds; having made a
-request alone does not (a request reviewed by a role or another window outlives its requesting window). A hold names
-the request, the window's part in it and the next move to make in the wrap turn. A Codex role claim uses the full native
+never pass). Among the other duties, a request this window reviews, or one that waits on it, counts; having made a
+request alone does not (a request reviewed by a role or another window outlives its requesting window). Each item names
+the request, the window's part in it and the next move to make before the thread closes. A Codex role claim uses the full native
 thread id in its session name. An older short label must resolve uniquely or match the requester's full launch record.
-An unknown thread, pending review, open related work or failed synchronization stops this path. For the matched
+An unknown thread or failed synchronization makes the answer 1; a pending review or open related work makes it 3;
+either keeps the thread open, and neither stops the wrap. For the matched
 claimant, an open question identifies the designated reviewer and the `update` that must name the blocker. A
 pending review identifies the reviewer and submission awaiting acceptance. The status check gives those routing
-details without showing the question, answer or request text. Confirm remaining closing conditions and check the prescribed
-wrap model and effort in that turn, before the skill performs work. The owner or workspace supplies the wrap model
+details without showing the question, answer or request text. Check the prescribed wrap model and effort in that turn,
+before the skill performs work; confirm the closing conditions again just before the thread is closed. The owner or workspace supplies the wrap model
 policy. A restricted request verifies readiness through its own source, which can identify the claimant. A routine
 queued notice, quoted command or return to assigned work uses the assignment's step 0.
 When the blocker has no verified route to its reviewer, recover the delivery through [reviewer reply delivery](#reviewer-reply-delivery).

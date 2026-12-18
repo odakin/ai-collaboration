@@ -141,5 +141,42 @@ class OtherDuties(unittest.TestCase):
         self.assertIn('claim し直し', why)
 
 
+class AllDuties(unittest.TestCase):
+    """A wrap reads every duty this window holds; the closing check keeps its first one (wrap_ready_error)."""
+    accepted_original = OtherDuties.accepted_original
+    made_here = OtherDuties.made_here
+
+    def test_every_duty_is_listed_and_the_closing_check_keeps_the_first(self):
+        reviewed = self.made_here({'agent': 'codex', 'session_id': NATIVE})
+        waiting = self.made_here(DESK, status='working')
+        waiting.update(assigned_to=ROLE, waiting_on=ROLE)
+        waiting['request'] = dict(waiting['request'], event_id='20990101T000003Z-codex-000003', thread_id='2099-01-01-second')
+        why, duties = board.wrap_readiness(self.accepted_original(), [reviewed, waiting], ROLE, NATIVE, verify)
+        self.assertIsNone(why)
+        self.assertEqual(len(duties), 2)
+        self.assertIn('この窓 = 検収役', duties[0])
+        self.assertIn('この窓 = 担当', duties[1])
+        self.assertEqual(board.wrap_ready_error(self.accepted_original(), [reviewed, waiting], ROLE, NATIVE, verify), duties[0])
+
+    def test_the_original_request_still_open_is_a_duty_and_the_others_follow(self):
+        r = tb.event('request', 0)
+        r['assignee'] = ROLE
+        c = as_worker(tb.event('claim', 1))
+        sub = as_worker(tb.event('submit', 2, reply=c))
+        reviewed = self.made_here({'agent': 'codex', 'session_id': NATIVE})
+        why, duties = board.wrap_readiness(state([r, c, sub]), [reviewed], ROLE, NATIVE, verify)
+        self.assertIsNone(why)
+        self.assertEqual(len(duties), 2)
+        self.assertIn('正式受領の確認待ち', duties[0])
+        self.assertEqual(board.wrap_ready_error(state([r, c, sub]), [reviewed], ROLE, NATIVE, verify), duties[0])
+
+    def test_a_thread_that_cannot_be_matched_is_unread_not_a_duty(self):
+        why, duties = board.wrap_readiness(self.accepted_original(), [], ROLE, OTHER_NATIVE, lambda p: None)
+        self.assertIsNotNone(why)
+        self.assertEqual(duties, [])
+        why, duties = board.wrap_readiness(self.accepted_original(), [], ROLE, 'not-a-native-id', verify)
+        self.assertIsNotNone(why)
+
+
 if __name__ == '__main__':
     unittest.main()

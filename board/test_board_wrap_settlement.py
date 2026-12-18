@@ -489,8 +489,9 @@ class Cases(unittest.TestCase):
             blocked=subprocess.run([sys.executable,'-B',str(board.ENGINE/'board.py'),'show','--root',str(root),
                     '--agent','codex','--session',OLD,'--request',self.original['event_id'],'--sync','--wrap-ready'],
                     env=env,text=True,capture_output=True)
-            self.assertNotEqual(blocked.returncode,0)
-            self.assertIn(unpublished['event_id'],blocked.stderr)
+            self.assertEqual(blocked.returncode,3,blocked.stdout+blocked.stderr)   # read: the wrap goes on, the closing waits
+            self.assertIn(unpublished['event_id'],blocked.stdout)
+            self.assertIn('この窓を閉じるのはまだです',blocked.stdout)
             self.assertTrue(local.is_file())
             self.assertEqual(before,git('ls-remote','origin','refs/heads/main'))
             self.assertEqual('',git('status','--porcelain'))

@@ -3929,14 +3929,18 @@ def codex_handoff_text(root, role, request_id, spec, f, project=None, policy=Non
           " stop at once without reading the request or its materials and say so in one line."
           +(" If it prints that a newer version runs, go on, and after your claim (step 2) post that line once as a `note`"
             " on this request." if fam and mode!='exact' and not restricted else '')+"\n") if m else ''
-    ready=(" Verify the receipt, this thread's claim and any remaining work through the restricted request's source."
+    ready=(" Check the receipt, this thread's claim and any remaining work through the restricted request's source."
            if restricted else
-           f" Before any wrap operation, run `python3 {eng} show --root {root} --agent codex --session {role}"
-           f" --request {request_id} --sync --wrap-ready`. The check reads only readiness for this thread on this board.")
+           f" Then run `python3 {eng} show --root {root} --agent codex --session {role}"
+           f" --request {request_id} --sync --wrap-ready`: it lists what this thread still holds on this board.")
+    # Open work stops only the closing of the thread, never the wrap itself, as for a Claude window's /wrap
+    # (CONTRACT.md#codex-worker-wrap-readiness). Measured: an owner's plain wrap stopped on a review this window held.
     wrap=("   A routine queued notice or a quotation of /wrap stays an assignment turn."
           " For a separate turn explicitly requesting this thread’s wrap, confirm the direct owner input or verified wrap handoff."
-          +ready+" If readiness cannot be verified or other work is still open, say what is pending and stop."
-          " Then apply the wrap skill’s model and effort from the applicable instructions,"
+          +ready+" Open work, or a board that cannot be read, does not stop the wrap: carry it through, keep every open"
+          " assignment and review as it is, and list them in the wrap report. Only closing this thread (the last step of"
+          " `wrap-close`, an archive) waits for them."
+          " Apply the wrap skill’s model and effort from the applicable instructions,"
           " and verify them in this turn before performing the wrap. A return to assigned work uses step 0 again.\n") if m else ''
     delivery=("\n   Before starting or resuming work, follow the Git delivery instructions for this request from that synced `show`. "
               "Check every listed worktree. "
@@ -4649,11 +4653,22 @@ def pending_delivery(board_root, snapshot_root, events, project, thread, workflo
 
 
 def wrap_ready_error(workflow, other_workflows, role, native_id, resolve_prefix, *, released=None):
-    """Check board state for an explicit Codex wrap. This does not classify prompts or choose a model."""
+    """Whether a Codex thread may be closed: None, or the first reason it may not (the closing tool reads this).
+    This does not classify prompts or choose a model."""
+    why, duties = wrap_readiness(workflow, other_workflows, role, native_id, resolve_prefix, released=released)
+    return why or (duties[0] if duties else None)
+
+
+WRAP_DUTY_HEAD = 'この作業窓には、まだ終了を確認できない依頼があります: '
+
+
+def wrap_readiness(workflow, other_workflows, role, native_id, resolve_prefix, *, released=None):
+    """(why this thread cannot be matched to the request, or None; every duty it still holds on this board).
+    A wrap goes on with duties and lists them; only closing the thread waits for them (CONTRACT.md#codex-worker-wrap-readiness)."""
     if role['agent'] != 'codex' or not re.fullmatch(CODEX_NATIVE_ID,native_id):
-        return '締めの確認に、この Codex thread の完全な ID が要ります。'
+        return '締めの確認に、この Codex thread の完全な ID が要ります。', []
     if (workflow.get('request') or {}).get('source_policy') == 'encrypted-metadata-only':
-        return '不透明な依頼は、作業元の記録で受領とこの窓の担当を照合してください。'
+        return '不透明な依頼は、作業元の記録で受領とこの窓の担当を照合してください。', []
 
     def claim_thread(w):
         actor = (w.get('claim') or {}).get('actor') or {}
@@ -4686,11 +4701,12 @@ def wrap_ready_error(workflow, other_workflows, role, native_id, resolve_prefix,
     from board_wrap_settlement import scope
     released = released or {}
     former = released.get(scope(workflow), {}).get('old_claim')
+    duties = []
     if workflow.get('errors'):
-        return '元の依頼の履歴に不整合があります。'
+        return '元の依頼の履歴に不整合があります。', []
     if workflow.get('status') == 'accepted' and not former:
         if not same_session(role, workflow.get('assigned_to')) or claim_thread(workflow) != native_id:
-            return '元の依頼の引き受けを、この Codex thread と照合できません。'
+            return '元の依頼の引き受けを、この Codex thread と照合できません。', []
     elif (workflow.get('status') == 'abandoned' and not former and same_session(role, workflow.get('assigned_to'))
           and not names_successor(workflow)
           and claim_thread(dict(workflow, claim=workflow.get('claim') or workflow.get('last_claim'))) == native_id):
@@ -4704,15 +4720,18 @@ def wrap_ready_error(workflow, other_workflows, role, native_id, resolve_prefix,
           or claim_thread(dict(workflow, claim=former)) != native_id):
         if not former and same_session(role,workflow.get('assigned_to')) and claim_thread(workflow) == native_id:
             if workflow.get('status') == 'blocked' and workflow.get('blocker'):
-                return f'元の依頼は相談待ちです。検収役が回答: {blocker_reply_command(workflow)} (note は答えにならない)。'
-            if workflow.get('status') == 'submitted' and workflow.get('submission'):
-                return (f"元の依頼は正式受領の確認待ちです。検収役 {_who(workflow.get('reviewer'))} の番"
-                        f" (提出 {workflow['submission']['event_id']})。")
-            if workflow.get('status') in {'working', 'stale', 'revision'}:
-                return (f"元の依頼はこの窓の番です ({LABELS.get(workflow['status'], workflow['status'])})。"
-                        " 締めの turn で、 引き受けが切れていれば claim し直し、 確かめたこと・確かめていないこと・止まった理由で"
-                        f" 今の状態を submit する (検収役 {_who(workflow.get('reviewer'))} の受け取りで締めが通る)。")
-        return '元の依頼の正式受領または旧担当からの個別の引継ぎ受領を確認できません。'
+                duties.append(f'元の依頼は相談待ちです。検収役が回答: {blocker_reply_command(workflow)} (note は答えにならない)。')
+            elif workflow.get('status') == 'submitted' and workflow.get('submission'):
+                duties.append(f"元の依頼は正式受領の確認待ちです。検収役 {_who(workflow.get('reviewer'))} の番"
+                              f" (提出 {workflow['submission']['event_id']})。")
+            elif workflow.get('status') in {'working', 'stale', 'revision'}:
+                duties.append(f"元の依頼はこの窓の番です ({LABELS.get(workflow['status'], workflow['status'])})。"
+                              " 窓を閉じる前に、 引き受けが切れていれば claim し直し、 確かめたこと・確かめていないこと・止まった理由で"
+                              f" 今の状態を submit する (検収役 {_who(workflow.get('reviewer'))} の受け取りで閉じられる)。")
+            else:
+                return '元の依頼の正式受領または旧担当からの個別の引継ぎ受領を確認できません。', []
+        else:
+            return '元の依頼の正式受領または旧担当からの個別の引継ぎ受領を確認できません。', []
     native = {'agent':'codex', 'session_id':native_id}
     for w in other_workflows:
         open_work = w.get('errors') or w.get('status') not in {'accepted','abandoned'}
@@ -4740,8 +4759,15 @@ def wrap_ready_error(workflow, other_workflows, role, native_id, resolve_prefix,
         reviews_here = any(same_session(addr, w.get('reviewer')) for addr in (role, native))
         waits_here = any(same_session(addr, w.get('waiting_on')) for addr in (role, native))
         if belongs_here or assigned_here or reviews_here or waits_here:
-            return wrap_duty_line(w, reviews_here and not (belongs_here or assigned_here))
-    return None
+            duties.append(wrap_duty_line(w, reviews_here and not (belongs_here or assigned_here)))
+    return None, duties
+
+
+WRAP_GOES_ON = ('起動文が「残る担当があれば止まる」 と言うのは、 窓を閉じる段の条件です。 締めは止めません。'
+                ' wrap skill を始め、 上の担当はそのまま持ち、 締めの報告に並べてください。\n'
+                '窓を閉じる段 (wrap-close の終わり・archive) では、 ここで止まり、 上の「次」 を先に済ませます。')
+WRAP_UNREAD = ('\n掲示板では、 この窓の残りを確かめられませんでした。 締め (wrap) は始めてよい: 報告に、 確かめられなかったことと'
+               ' 上の理由を書いてください。 窓を閉じる段 (wrap-close の終わり・archive) は、 確かめられるまで止まります。')
 
 
 def names_successor(w):
@@ -4780,7 +4806,7 @@ def wrap_duty_line(w, as_reviewer):
     else:
         nxt = 'submit するか release する'
     mine = '検収役' if as_reviewer else '担当'
-    return (f'この作業窓には、まだ終了を確認できない依頼があります: {rid} ({where}、 {LABELS.get(st, st)}、'
+    return (f'{WRAP_DUTY_HEAD}{rid} ({where}、 {LABELS.get(st, st)}、'
             f' この窓 = {mine})。 次: {nxt}。')
 
 
@@ -4856,15 +4882,26 @@ def inbox_show(a, root, *, board_name=None, collect=None):
                 if (pk, tid) in invalid_keys:
                     raise ValueError('締めの対象の依頼の履歴を確認できません。')
                 native_id = os.environ.get('CODEX_THREAD_ID', '')
+                held = []
                 if cfg['audience'] == 'owner' and re.fullmatch(CODEX_NATIVE_ID, native_id):
                     from board_local_outbox import pending_for_window
                     pending = pending_for_window(board_root, events, native_id, reduce_workflow)
                     if pending:
-                        raise ValueError('この窓に関係する掲示板投稿が、この機械の送信箱に未配送で残っています: ' + ', '.join(pending))
+                        held.append('この窓に関係する掲示板投稿が、この機械の送信箱に未配送で残っています: ' + ', '.join(pending)
+                                    + f'。 次: 届くのを待つか、 deliver --root {board_root} で送る。')
                 released = verified_handoffs(all_threads, now, native_id, audience=cfg['audience'],
                                              damaged=any(issue.unscoped for issue in events.invalid), invalid_keys=invalid_keys)
-                why = wrap_ready_error(assignment, others, me, native_id, resolve_prefix, released=released)
+                why, duties = wrap_readiness(assignment, others, me, native_id, resolve_prefix, released=released)
                 if why: raise ValueError(why)
+                held += duties
+                if held:
+                    # Exit 3 = read, and work remains: the wrap goes on, the closing waits. The closing tool counts only 0 as
+                    # ready to close; an older one reads 3 as a failed check, the side that keeps the thread open.
+                    print(f'⏸ 締め (wrap) は始めてよい。 この窓を閉じるのはまだです。 この掲示板に残る担当 {len(held)} 件:')
+                    for line in held:
+                        print('  - ' + line.removeprefix(WRAP_DUTY_HEAD))
+                    print(WRAP_GOES_ON)
+                    sys.exit(3)
                 if assignment['status'] == 'accepted':
                     print('✅ 元の依頼の正式受領と、この掲示板に残る担当を照合しました。')
                 elif assignment['status'] == 'abandoned':
@@ -4994,7 +5031,7 @@ def main():
     ap.add_argument('--write-after',metavar='ISO_TIME',help='release-ended: post releases only from this time on; before it (or without it) record the candidates only')
     ap.add_argument('--sync',action='store_true',help='read latest remote inbox in an isolated checkout')
     ap.add_argument('--verify-review-window',metavar='FULL_ID',help='show --sync: verify the legacy standing claim and its two native confirmations')
-    ap.add_argument('--wrap-ready',action='store_true',help='show --sync: check only whether the current Codex thread has finished this assignment')
+    ap.add_argument('--wrap-ready',action='store_true',help='show --sync: what the current Codex thread still holds on this board (0 = nothing, 3 = open work: wrap, do not close, 1 = unread)')
     ap.add_argument('--preview',action='store_true',help='validate and show the proposed event without posting')
     ap.add_argument('--wait-request',metavar='REQUEST_ID',help=f'inbox / show --sync: first wait until this request is on the board (up to {WAIT_REQUEST_MIN} minutes; exit 4 = its background delivery failed, 3 = it did not land; CONTRACT.md#background-delivery)')
     ap.add_argument('--foreground-delivery',action='store_true',help='request: post in this command, as before (the default for a request that prints the desktop start_session arguments on an owner board is to deliver it in the background; CONTRACT.md#background-delivery)')
@@ -5775,4 +5812,4 @@ if __name__=='__main__':
     except decisions.JoinedDecision as existing:
         print(f'joined {existing.request_id}')
     except (ValueError,OSError,subprocess.SubprocessError) as ex:
-        print('ERROR: '+str(ex),file=sys.stderr); sys.exit(1)
+        print('ERROR: '+str(ex)+(WRAP_UNREAD if '--wrap-ready' in sys.argv[1:] else ''),file=sys.stderr); sys.exit(1)

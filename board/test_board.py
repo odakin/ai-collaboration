@@ -3098,6 +3098,9 @@ class CodexLaunchCLI(Transport):
             p=subprocess.run(command,env=input_env,capture_output=True,text=True)
             self.assertEqual(p.returncode,expected,p.stdout+p.stderr)
             self.assertEqual('✅' in p.stdout,expected==0)
+            # 3 = read, work remains: the wrap goes on and only the closing waits. 1 = unread: the wrap goes on too.
+            self.assertEqual('締め (wrap) は始めてよい' in p.stdout+p.stderr,expected in (1,3))
+            self.assertEqual('この窓を閉じるのはまだです' in p.stdout,expected==3)
             self.assertNotIn(r['summary'],p.stdout+p.stderr)
             self.assertNotIn(r['acceptance'],p.stdout+p.stderr)
             self.assertNotIn(blocker['summary'],p.stdout+p.stderr)
@@ -3112,16 +3115,16 @@ class CodexLaunchCLI(Transport):
             self.assertEqual('✅' in p.stdout,expected==0)
 
         for e in (r,handover,c,blocker,note): board.post(self.root,e)
-        blocked=check_ready(1)
+        blocked=check_ready(3)
         self.assertIn('相談待ち',blocked)
         self.assertIn(f"update --request {r['event_id']} --reply-to {blocker['event_id']}"
                       " --agent claude --session role-example-reviewer",blocked)
         self.assertNotIn(blocker['event_id'],check_ready(1,dict(env,CODEX_THREAD_ID='bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee')))
         board.post(self.root,answer)
-        self.assertNotIn('相談待ち',check_ready(1))
+        self.assertNotIn('相談待ち',check_ready(3))
         board.post(self.root,sub,ack_receipt={'base':c['event_id'],'ids':[note['event_id'],answer['event_id']]})
         check_model('gpt-6.2-astra',0)
-        submitted=check_ready(1)
+        submitted=check_ready(3)
         self.assertIn('確認待ち',submitted)
         self.assertIn(sub['event_id'],submitted)
         self.assertIn(reviewer['session_id'],submitted)
@@ -3138,7 +3141,7 @@ class CodexLaunchCLI(Transport):
         next_request=event('request',8,thread='2026-09-06-next-wrap-fixture')
         next_request.update(request_id=next_request['event_id'],assignee=role)
         board.post(self.root,next_request)
-        check_ready(1)
+        self.assertIn(next_request['event_id'],check_ready(3))
 
     def test_codex_role_request_launch_host_and_relaunch(self):
         import sys, os
@@ -6006,6 +6009,9 @@ class NewestModelOfFamily(unittest.TestCase):
         self.assertIn('A routine queued notice or a quotation of /wrap stays an assignment turn',text)
         self.assertIn('--request 20990101T000000Z-codex-000001 --sync --wrap-ready',text)
         self.assertIn('the wrap skill’s model and effort',text)
+        self.assertIn('does not stop the wrap',text)        # open work stops only the closing (CONTRACT.md#codex-worker-wrap-readiness)
+        self.assertIn('Only closing this thread',text)
+        self.assertNotIn('other work is still open, say what is pending and stop',text)
         self.assertNotIn('start of every later turn',text)
         self.assertIn('--session-name \'<your full thread id, typed out>',text)
         self.assertIn('post that line once as a `note`',text)
