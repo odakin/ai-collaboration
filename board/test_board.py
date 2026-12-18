@@ -55,6 +55,13 @@ def chain():
     r=event('request',0); c=event('claim',1); sub=event('submit',2,reply=c)
     return r,c,sub
 
+def need_companions(case, *names):
+    """Skip a test that reads layer-1 claude-config companions next to this engine when one is absent (a checkout
+    without claude-config beside it): without this the test fails with an unrelated message (measured)."""
+    missing=[n for n in names if not (board.ENGINE.parent.parent/'claude-config'/'scripts'/n).is_file()]
+    if missing: case.skipTest('the claude-config companion is not next to this engine: '+', '.join(missing))
+
+
 class TargetModel(unittest.TestCase):
     """request/handover print the addressed session's actual model (transcript) and --expect-model can refuse."""
     def _fixture(self):
@@ -2909,6 +2916,7 @@ class CodexLaunchCLI(Transport):
 
     def test_codex_review_preflight_refuses_unstaffed_role_before_publication(self):
         import os, sqlite3, subprocess, sys
+        need_companions(self, 'lib/codex_threads.py')
 
         parent='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
         project=self.base/'example'
@@ -3056,6 +3064,7 @@ class CodexLaunchCLI(Transport):
 
     def test_wrap_ready_reads_only_status_from_the_synced_board(self):
         import os, sqlite3, sys
+        need_companions(self, 'lib/codex_threads.py', 'codex-app-launch.py')
 
         native='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
         role={'agent':'codex', 'session_id':'role-example-worker'}
@@ -6053,6 +6062,7 @@ class NewestModelOfFamily(unittest.TestCase):
         self.assertIsNone(board.wrap_ready_error(accepted, [assigned_elsewhere], role, native, verify))
     def test_claude_tier_word_gets_the_newest_as_step_zero_floor(self):
         import os
+        need_companions(self, 'lib/session_model.py')
         text=board.handoff_text(Path('/fixture/board'),'role-fixture-worker','20990101T000000Z-claude-000001',None,'opus','xhigh',surface='desktop')
         self.assertIn('must run on the newest opus (claude-opus-5-5 when this was written) or a newer opus at xhigh effort',text)
         self.assertIn('self --expect-model claude-opus-5-5 --expect-effort xhigh',text)
@@ -6067,6 +6077,7 @@ class NewestModelOfFamily(unittest.TestCase):
         self.assertIn('must run on opus at xhigh effort',bare); self.assertIn('self --expect-model opus ',bare)
     def test_claude_start_arguments_keep_the_tier_word(self):
         # the app and the CLI resolve the word to the newest version; a pinned id would start the next release one behind
+        need_companions(self, 'lib/session_model.py')
         root=self.tmp/'b'; root.mkdir()
         (root/'.local').mkdir()
         args,_=board.desktop_plan(root,'role-proj-x','20990101T000000Z-claude-0000aa','(the request itself)','opus','sess-1',
