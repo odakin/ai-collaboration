@@ -101,6 +101,23 @@ def takeover_problem(s, e, at):
         return f'the reviewer has been quiet on this request for less than {int(TAKEOVER_SILENCE.total_seconds() // 3600)} hours'
     return ''
 
+def request_first(events):
+    """The order given, with a request moved ahead of the events written in the same second.
+
+    created_at counts seconds and an event id ends in random characters. The board reads its history in commit order;
+    every other reader sorts by (created_at, event_id), and half the time that puts the reviewer handover `request` posts
+    together with a request before the request itself. It was then dropped as "request missing", the review stayed with
+    the requester, and the desk's acceptance was refused: an accepted request read as submitted (measured). With this,
+    both orders gave the same state for every request in the history measured."""
+    out = []
+    for e in events:
+        at = len(out)
+        if isinstance(e, dict) and e.get('kind') == 'request' and e.get('schema_version') == 2:
+            while at and isinstance(out[at-1], dict) and out[at-1].get('created_at') == e.get('created_at'):
+                at -= 1
+        out.insert(at, e)
+    return out
+
 def reduce_workflow(events, now):
     state = {'status':'invalid', 'request':None, 'claim':None, 'submission':None,
              'blocker':None, 'question':None, 'answer':None, 'review':None,
@@ -110,6 +127,7 @@ def reduce_workflow(events, now):
     seen = set()
     # Legacy (v1) events cannot move a request, so they are errors only once a v2 request exists in the
     # thread. Before that (v1 status thread later joined by v2 notes) they stay live and inert.
+    events = request_first(events)
     has_request = any(e.get('kind') == 'request' and e.get('schema_version') == 2 for e in events)
     for e in events:
         if e.get('schema_version') != 2 and not has_request:

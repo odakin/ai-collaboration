@@ -1,0 +1,21 @@
+{
+ "_comment": "同じ秒に書かれた依頼と検収役の引き継ぎを、 どの順で渡しても同じに読む所 (board_workflow.request_first) の試験に歯があることを確かめる spec (check-foil-teeth.py が読む)。",
+ "target": "board_workflow.py",
+ "run": "python3 -B -m unittest -v test_board_same_second",
+ "fail_marker": "FAIL: ",
+ "pass_marker": "test_",
+ "mutants": [
+  {
+   "name": "渡された順のまま読む",
+   "pairs": [["    events = request_first(events)\n", ""]],
+   "expect_fail": ["test_either_order_within_the_second_gives_one_state"],
+   "expect_pass": ["test_the_rest_keeps_its_order"]
+  },
+  {
+   "name": "秒が違っても依頼を先頭へ動かす",
+   "pairs": [["while at and isinstance(out[at-1], dict) and out[at-1].get('created_at') == e.get('created_at'):", "while at:"]],
+   "expect_fail": ["test_an_event_of_an_earlier_second_is_not_moved"],
+   "expect_pass": ["test_either_order_within_the_second_gives_one_state"]
+  }
+ ]
+}
