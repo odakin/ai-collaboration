@@ -1050,7 +1050,10 @@ ones too, and these withdrawals can be counted apart from the reviewer's. `--sum
 stops (12 characters or more). The engine refuses it and names the reason when a submission, a question or a live
 claim waits, or when the reviewer is another window's own ID (that window withdraws). Nothing else changes: another
 window's address, the requester's address from another window, and a requester that is itself the reviewer go the
-ordinary way, and the reducer is the same. The requesting window does not post under the reviewer's role id itself to
+ordinary way, and the reducer is the same. The window is matched against the request's own actor (its native session id,
+else the first word of its session name), so a request posted under a role id names its window only when it was posted
+with `--session-name '<native 8 characters> (<model>)'`; one posted without it cannot be withdrawn by its window
+(measured: the refusal named the reviewer's role id, the same as for another window's address). The requesting window does not post under the reviewer's role id itself to
 withdraw; the reducer's refusal names this route instead. Measured: a requesting window could not withdraw two
 unclaimed requests before closing; the reducer's refusal pointed it at the reviewer's role id, auto mode refused that
 post as undermining oversight, the reviewer window had been closed first, and the window could not close.
