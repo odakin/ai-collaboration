@@ -1,0 +1,21 @@
+{
+ "_comment": "受け取りの --ack-newer の断りが、 名指す組を 2 行目に 1 行で出し、 要約を 1 行に詰める所 (board.py ack_newer_lines) の試験に歯があることを確かめる spec (check-foil-teeth.py が読む)。",
+ "target": "board.py",
+ "run": "python3 -B -m unittest -v test_board_ack_newer_line",
+ "fail_marker": "FAIL: ",
+ "pass_marker": "test_",
+ "mutants": [
+  {
+   "name": "名指す組の行を出さない",
+   "pairs": [["               \"  name exactly: \"+(' '.join(f'--ack-newer {i}' for i in want) or '(none: leave --ack-newer off)')]", "               ]"]],
+   "expect_fail": ["test_the_whole_set_comes_second_on_one_line"],
+   "expect_pass": ["test_the_right_set_still_passes"]
+  },
+  {
+   "name": "要約の改行を詰めない",
+   "pairs": [["{' '.join(str(e.get('summary') or '').split())[:160]}", "{str(e.get('summary') or '')[:160]}"]],
+   "expect_fail": ["test_a_summary_stays_on_its_line"],
+   "expect_pass": ["test_the_right_set_still_passes"]
+  }
+ ]
+}

@@ -2638,10 +2638,13 @@ def ack_newer_lines(kind, events, req, reply_to, poster, given, *, prepared_base
         extra=[g for g in given if g not in want]
         lines=[f"{kind} refused: the thread has posts written after {what} {base} by someone else."
                " Read each (show --request "+req['event_id']+" --sync), then name every one with --ack-newer <event id>"
-               " (repeatable) and post again."]
+               " (repeatable) and post again.",
+               # the whole set to name, first and on one line: a long refusal is cut in the middle where tool output is
+               # shown, and the ids sat among the posts' summaries (measured: a review desk posted three times)
+               "  name exactly: "+(' '.join(f'--ack-newer {i}' for i in want) or '(none: leave --ack-newer off)')]
         for e in missing:
             who=address_label(_actor(e))
-            lines.append(f"  not named: {e['event_id']} ({e['kind']}, {who}): {str(e.get('summary') or '')[:300]}")
+            lines.append(f"  not named: {e['event_id']} ({e['kind']}, {who}): {' '.join(str(e.get('summary') or '').split())[:160]}")
         for g in extra:
             lines.append(f"  named but not a post after {what} by someone else: {g}")
         if not want:
