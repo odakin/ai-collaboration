@@ -6,7 +6,7 @@
   "pass_marker": "test_",
   "mutants": [
     {"name": "起動の argv に request の dir を足さない",
-     "pairs": [["    for r in f.get('writable-root') or []: argv+=['--writable-root',os.path.expanduser(r)]", "    pass"]],
+     "pairs": [["    for r in [*map(str,more),*(f.get('writable-root') or [])]: argv+=['--writable-root',os.path.expanduser(r)]   # the request's own (--launch-writable-root)", "    pass"]],
      "expect_fail": ["test_launch_writable_root_request_to_argv"]},
     {"name": "launch --request が起こす前に dir の有無を見ない",
      "pairs": [["    if f.get('writable-root'): normalize_writable_roots(f['writable-root'])", "    pass"]],
