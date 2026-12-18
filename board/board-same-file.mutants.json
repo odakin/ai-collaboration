@@ -1,0 +1,81 @@
+{
+ "_comment": "request と submit に、 同じ file を変える別の開いた依頼を知らせる所 (board_same_file.py) の試験に歯があることを確かめる spec (check-foil-teeth.py が読む)。",
+ "target": "board_same_file.py",
+ "run": "python3 -B -m unittest -v test_board_same_file",
+ "fail_marker": "FAIL: ",
+ "pass_marker": "test_",
+ "mutants": [
+  {
+   "name": "候補の名前を当てる先に読み替えない",
+   "pairs": [["    if len(parts) < 2 or parts[0] not in repos or not all(parts):\n        return None\n    reads", "    if True:\n        return None\n    reads"]],
+   "expect_fail": ["test_a_second_request_on_a_file_with_a_submitted_candidate_sees_it", "test_a_candidate_name_without_a_suffix_stands_for_its_target"],
+   "expect_pass": ["test_a_submit_sees_a_file_another_open_request_declared"]
+  },
+  {
+   "name": "末尾の付かない候補の名前を読み違える",
+   "pairs": [["    reads.append('/'.join(parts))\n", "    reads.append('/'.join(parts) + '.txt')\n"]],
+   "expect_fail": ["test_a_candidate_name_without_a_suffix_stands_for_its_target"],
+   "expect_pass": ["test_a_second_request_on_a_file_with_a_submitted_candidate_sees_it"]
+  },
+  {
+   "name": "commit の参照を読まない",
+   "pairs": [["        return [(p, 'commit') for p in commit_files(d, ws, repos)]\n", "        return []\n"]],
+   "expect_fail": ["test_a_commit_reference_stands_for_the_files_it_changed"],
+   "expect_pass": ["test_a_second_request_on_a_file_with_a_submitted_candidate_sees_it"]
+  },
+  {
+   "name": "終わった依頼も出す",
+   "pairs": [["        if (w or {}).get('status') in CLOSED:\n            continue\n", ""]],
+   "expect_fail": ["test_closed_own_and_restricted_requests_are_not_listed"],
+   "expect_pass": ["test_a_submit_sees_a_file_another_open_request_declared"]
+  },
+  {
+   "name": "自分の thread も出す",
+   "pairs": [["        if k != own_key:\n", "        if True:\n"]],
+   "expect_fail": ["test_closed_own_and_restricted_requests_are_not_listed"],
+   "expect_pass": ["test_a_submit_sees_a_file_another_open_request_declared"]
+  },
+  {
+   "name": "相手の依頼が暗号の thread でも出す",
+   "pairs": [["        if req is None or req.get('source_policy', 'ordinary') != 'ordinary':\n", "        if req is None:\n"]],
+   "expect_fail": ["test_closed_own_and_restricted_requests_are_not_listed"],
+   "expect_pass": ["test_a_submit_sees_a_file_another_open_request_declared"]
+  },
+  {
+   "name": "節の引用 (#anchor 付き) も変える file に数える",
+   "pairs": [["        if text.startswith('#', m.end()):\n            continue\n", ""]],
+   "expect_fail": ["test_a_section_citation_is_not_a_changed_file"],
+   "expect_pass": ["test_a_second_request_on_a_file_with_a_submitted_candidate_sees_it"]
+  },
+  {
+   "name": "実在しない提出の欄も file に数える",
+   "pairs": [["    return [(p, '提出')] if p and os.path.exists(p) else []\n", "    return [(p, '提出')] if p else []\n"]],
+   "expect_fail": ["test_what_is_not_a_file_matches_nothing"],
+   "expect_pass": ["test_a_submit_sees_a_file_another_open_request_declared"]
+  },
+  {
+   "name": "repo だけの宣言・提出も file に数える",
+   "pairs": [["        if t.startswith('h:') or '/' in t:\n", "        if True:\n"]],
+   "expect_fail": ["test_what_is_not_a_file_matches_nothing"],
+   "expect_pass": ["test_a_submit_sees_a_file_another_open_request_declared"]
+  },
+  {
+   "name": "依頼の参照 (読む依頼書) も変える file に数える",
+   "pairs": [["        return _tokens(text_paths(ev, ws, repos), norm) - refs\n", "        return _tokens(text_paths(ev, ws, repos), norm)\n"]],
+   "expect_fail": ["test_a_request_that_names_no_file_or_only_its_spec_is_quiet"],
+   "expect_pass": ["test_a_second_request_on_a_file_with_a_submitted_candidate_sees_it"]
+  },
+  {
+   "name": "宣言を読まない",
+   "pairs": [["    for t in _tokens(_held(thread_events, now, hours, touch_state), lambda x: x):\n        out.setdefault(t, '宣言')\n", ""]],
+   "expect_fail": ["test_a_submit_sees_a_file_another_open_request_declared"],
+   "expect_pass": ["test_a_commit_reference_stands_for_the_files_it_changed"]
+  },
+  {
+   "name": "知らせる依頼の数に上限を置かない",
+   "pairs": [["    for req, w, hits in found[:max_requests]:\n", "    for req, w, hits in found:\n"]],
+   "expect_fail": ["test_the_notice_names_at_most_four_requests"],
+   "expect_pass": ["test_a_second_request_on_a_file_with_a_submitted_candidate_sees_it"]
+  }
+ ]
+}
