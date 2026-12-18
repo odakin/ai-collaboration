@@ -3557,6 +3557,16 @@ class CodexLaunchCLI(Transport):
             self.assertIn('check-self --model gpt-fixture --effort xhigh --folder-read-only',text)
             self.assertIn(f'Your work directory is `{real(src)}`',text); self.assertIn(f'`{real(src)}/AGENTS.md`',text)
             self.assertIn('表示先 = アプリの「Fixture」 の下',out)
+            # the sections of the sidebar: only with the setting, only where the tool is, never for a window asked to stay in sight
+            self.assertNotIn('codex-window-section',text); cfg=json.loads((self.root/'board.json').read_text())
+            cfg['codex_sections']={'hosts':[board.this_host()],'folded':{'name':'雑務','projects':['qproj']}}; (self.root/'board.json').write_text(json.dumps(cfg))
+            tool=stub.parent/'codex-window-section.py'
+            ask('--launch-cwd',str(src),*git); self.assertNotIn(tool.name,hand(calls()[-1])); tool.write_text('')
+            ask('--launch-cwd',str(src),*git); self.assertIn(f'{tool} place --board {self.root.resolve()} --project qproj`',hand(calls()[-1]))
+            listed=ask('--launch-cwd',str(src),*git,'--listed').stdout; self.assertNotIn(tool.name,hand(calls()[-1]))
+            with board.snapshot(self.root,fresh=True) as snap:
+                self.assertIn('launch-listed: yes',next(e for e in board.read(snap) if e['event_id']==rid_of(listed))['details'])
+            cfg.pop('codex_sections'); (self.root/'board.json').write_text(json.dumps(cfg)); tool.unlink()
             with board.snapshot(self.root,fresh=True) as snap: es=board.read(snap)
             note=board.codex_launched(es,rid_of(out))[-1]['summary']
             self.assertIn('所属 = アプリの「Fixture」 の中',note)
@@ -4014,6 +4024,48 @@ class OptionsFile(unittest.TestCase):
         run=lambda: subprocess.run([sys.executable,str(Path(board.__file__).with_name('board_config.py')),'options',str(self.root)],capture_output=True,text=True)
         self.put({'codex_app_project':{'name':'P'}}); ok=run(); self.assertEqual((ok.returncode,'codex_app_project' in ok.stdout),(0,True),ok.stderr)
         self.put({'codex_app_projct':{'name':'P'}}); typo=run(); self.assertEqual((typo.returncode,'codex_app_projct' in typo.stdout),(1,True),typo.stderr)
+
+
+class OwnerAppSettings(unittest.TestCase):
+    """What the owner's own Codex app shows is written on the owner board only; a worker started from a board shared with
+    collaborators reads it there (a shared board cannot name one person's app, so its workers opened outside the project)."""
+    def setUp(self):
+        from unittest import mock
+        td=tempfile.TemporaryDirectory(); self.addCleanup(td.cleanup); self.ws=Path(td.name).resolve(); self.mock=mock
+        self.app={'codex_app_project':{'name':'P','hosts':[board.this_host()]},'codex_sections':{'hosts':[board.this_host()]}}
+        self.owner={'board_format':1,'audience':'owner','encryption':'none',**self.app}
+        self.mine=self.make('mine',self.owner)
+        self.shared=self.make('paper/board',{'board_format':1,'audience':'collaborators','encryption':'none','sources':['paper']})
+        env=mock.patch.dict('os.environ',{'AGENT_BOARD_WORKSPACE':str(self.ws)}); env.start(); self.addCleanup(env.stop)
+    def make(self, path, cfg):
+        d=self.ws/path; d.mkdir(parents=True); subprocess.run(['git','init','-q','-b','main',str(self.ws/path.split('/')[0])],check=True)
+        (d/'board.json').write_text(json.dumps(cfg)); return d
+    def test_a_shared_board_takes_the_owner_boards(self):
+        here=board.this_host()
+        self.assertEqual(board.codex_app_project(self.shared,here),'P')
+        self.assertIsNone(board.codex_app_project(self.shared,'another-machine'))
+        self.assertEqual(board.codex_app_setting(self.shared,here,'codex_sections')[0],self.mine)
+        self.make('second',self.owner)
+        self.assertIsNone(board.codex_app_project(self.shared,here))   # two owner boards say it: none is taken
+        self.assertEqual(board.codex_app_project(self.mine,here),'P')  # an owner board speaks for itself
+    def test_without_an_owner_board(self):
+        (self.mine/'board.json').unlink(); self.assertIsNone(board.codex_app_project(self.shared,board.this_host()))
+    def test_the_hand_off_names_the_owner_board(self):
+        (self.ws/'codex-window-section.py').write_text('')
+        with self.mock.patch.dict('os.environ',{'AGENT_BOARD_CODEX_LAUNCHER':str(self.ws/'launcher.py')}):
+            self.assertIn(f'place --board {self.mine} --project paper`',board.codex_section_handoff(self.shared,{},'paper'))
+            self.assertEqual(board.codex_section_handoff(self.shared,{'listed':'yes'},'paper'),'')
+    def test_the_shared_note_has_no_name_from_the_app(self):
+        placed={'project':'P','work':str(self.ws/'paper')}
+        self.assertIn('「P」',board.codex_place_words(self.mine,placed)); self.assertNotIn('「P」',board.codex_place_words(self.shared,placed))
+        self.assertIn('中 (仕事をする dir',board.codex_place_words(self.shared,placed)); self.assertIn('指定なし',board.codex_place_words(self.shared,None))
+    def test_the_sections_setting(self):
+        bc=board.bc; ok={'board_format':1,'audience':'owner','encryption':'none'}
+        for good in ({},{'hosts':['m'],'folded':{'name':'雑務','projects':['a']},'rule':'x.md#y'}): bc.validate({**ok,'codex_sections':good})
+        for bad in ('x',{'hosts':'m'},{'folded':{'name':'雑務'}},{'folded':{'name':' ','projects':[]}},{'folded':{'name':'a'*31,'projects':[]}},{'more':1}):
+            with self.assertRaisesRegex(ValueError,'codex_sections',msg=str(bad)): bc.validate({**ok,'codex_sections':bad})
+        with self.assertRaisesRegex(ValueError,'owner boards'):
+            bc.validate({'board_format':1,'audience':'collaborators','encryption':'none','sources':['p'],'codex_sections':{'hosts':['m']}})
 
 
 class TitleLabel(unittest.TestCase):

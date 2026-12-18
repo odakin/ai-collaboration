@@ -33,6 +33,10 @@ board.json (format 1):
   Absent = no notice (the engine's default).
 - `case_names` (optional) — `{"<project>": "<the words its windows show>"}`: the case in a standing window's name
   (`window_name.py`); a project that is not listed shows its own key.
+- `codex_sections` (optional, owner boards) — `{"hosts": ["<machine>", ...], "folded": {"name": "<section>", "projects":
+  ["<project>", ...]}, "rule": "<where the rule is written>"}`: on those machines a Codex worker's window puts itself in
+  a section of the app's sidebar: the desks of a case (named by `case_names`) and that case's workers in one, the workers
+  of the `folded` projects in the one the owner keeps folded (CONTRACT.md#codex-sections). Absent = no sections.
 - `codex_app_project` (optional, owner boards) — `{"name": "<the app's local project>", "hosts": ["<machine>", ...],
   "rule": "<where the rule is written>"}`: a Codex worker started on one of `hosts` (absent = every machine) opens under
   that project in the Codex app: its window starts in the project's registered folder and writes only its work directory
@@ -97,8 +101,8 @@ OPTIONS = 'board.options.json'
 GITCRYPT_MAGIC = b'\x00GITCRYPT'
 AUDIENCES = {'owner', 'collaborators'}
 ENCRYPTIONS = {'git-crypt', 'none'}
-FIELDS = {'board_format', 'name', 'case_names', 'audience', 'encryption', 'branch', 'sources', 'readable', 'labels', 'description', 'launch_effort_floor', 'launch_model_allow', 'policy_stage_check', 'accept_review_form', 'request_desk', 'delegation_roles', 'ask_prior_search', 'title_fallback', 'owner_names', 'codex_model_policy', 'review_routes', 'review_claim_receipts', 'decision_requests', 'receipt_profiles', 'reviewer_takeover', 'codex_app_project'}
-SKIPPABLE = {'name', 'case_names', 'labels', 'description', 'title_fallback', 'codex_app_project'}   # what board.options.json may set
+FIELDS = {'board_format', 'name', 'case_names', 'codex_sections', 'audience', 'encryption', 'branch', 'sources', 'readable', 'labels', 'description', 'launch_effort_floor', 'launch_model_allow', 'policy_stage_check', 'accept_review_form', 'request_desk', 'delegation_roles', 'ask_prior_search', 'title_fallback', 'owner_names', 'codex_model_policy', 'review_routes', 'review_claim_receipts', 'decision_requests', 'receipt_profiles', 'reviewer_takeover', 'codex_app_project'}
+SKIPPABLE = {'name', 'case_names', 'labels', 'description', 'title_fallback', 'codex_app_project', 'codex_sections'}   # what board.options.json may set
 EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')   # a worker's reasoning effort, lowest first
 KEY_RE = re.compile(r'[a-z0-9][a-z0-9-]{1,63}')
 
@@ -200,6 +204,16 @@ def validate(cfg: dict) -> dict:
             problems.append('codex_app_project is {"name": "<the app\'s local project>", "hosts": ["<machine>", ...], "rule": "<where the rule is written>"}')
         elif cfg.get('audience') != 'owner':
             problems.append("codex_app_project is for owner boards (it names a project in the owner's own app)")
+    sec = cfg.get('codex_sections')
+    if sec is not None:
+        words = lambda v: isinstance(v, list) and all(isinstance(x, str) and x.strip() for x in v)
+        fold = sec.get('folded', {}) if isinstance(sec, dict) else None
+        if not (isinstance(sec, dict) and set(sec) <= {'hosts', 'folded', 'rule'} and words(sec.get('hosts', [])) and isinstance(sec.get('rule', ''), str)
+                and isinstance(fold, dict) and (not fold or set(fold) == {'name', 'projects'} and isinstance(fold['name'], str)
+                                                and 0 < len(fold['name'].strip()) <= 30 and words(fold['projects']))):
+            problems.append('codex_sections is {"hosts": ["<machine>", ...], "folded": {"name": "<section>", "projects": ["<project>", ...]}, "rule": "<where the rule is written>"}')
+        elif cfg.get('audience') != 'owner':
+            problems.append("codex_sections is for owner boards (it names sections in the owner's own app)")
     floor = cfg.get('launch_effort_floor')
     if floor is not None and not (isinstance(floor, dict) and set(floor) <= {'effort', 'rule'} and floor.get('effort') in EFFORTS
                                   and isinstance(floor.get('rule', ''), str)):

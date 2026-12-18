@@ -2478,7 +2478,7 @@ def approval_landed(repo, rel, sha, since, fetch=True):
         rc,out=_git_out(repo,'log','--format=%H',f'--since={since}','-n','60',ref,'--',rel)
         if any(_text_sha(repo,f'{c}:{rel}')==sha for c in (out.decode().split() if rc==0 else [])): return True
         if attempt or not fetch or ref=='HEAD': return False
-        try: subprocess.run(['git','fetch','-q','origin'],cwd=repo,capture_output=True,timeout=60)
+        try: bt.run_stop_first(['git','-C',str(repo),'fetch','-q','origin'],timeout=60)   # a git killed at the limit leaves its lock
         except (OSError,subprocess.SubprocessError): return False
     return False
 
@@ -3661,11 +3661,21 @@ def codex_launch_fields(fields):
     return f
 
 
+def codex_app_setting(root, host, key):
+    """(the board whose settings say it, the setting `key` that holds on `host`) for the owner's own Codex app, or None.
+    A board shared with collaborators cannot carry it (board_config refuses: it names things in one person's app), so
+    the owner board checked out beside it speaks for a worker started here; two owner boards that both do = none."""
+    cfg=bc.load(root)
+    boards=[(Path(root),cfg)] if cfg.get('audience')=='owner' else [(b['root'],b['config']) for b in bc.discover(bc.workspace(root))
+                                                                     if b['config'] and b['config'].get('audience')=='owner']
+    found=[(r,c[key]) for r,c in boards if c.get(key) and (not c[key].get('hosts') or any(same_host(h,host) for h in c[key]['hosts']))]
+    return found[0] if len(found)==1 else None
+
+
 def codex_app_project(root, host):
-    """The app's local project a Codex worker started on `host` opens under (board.json `codex_app_project`), or None."""
-    cap=bc.load(root).get('codex_app_project') or {}
-    hosts=cap.get('hosts') or []
-    return cap.get('name') if not hosts or any(same_host(h,host) for h in hosts) else None
+    """The app's local project a Codex worker started on `host` opens under (`codex_app_project`), or None."""
+    found=codex_app_setting(root,host,'codex_app_project')
+    return found and found[1].get('name')
 
 
 def codex_work_dirs(root, f, project):
@@ -3711,6 +3721,7 @@ def codex_fields(a):
     if getattr(a,'git_target',None): f['git-target']=a.git_target
     if getattr(a,'title',None): f['title']=' '.join(a.title.split())   # the thread's name in the app (measured: --title was ignored)
     if f['surface']=='codex-app' and codex_app_project(a.root,host): f['app-project']=codex_app_project(a.root,host)
+    if getattr(a,'listed',False): f['listed']='yes'
     if a.surface=='background': f['headless-reason']=' '.join((a.headless_reason or '').split())
     if a.surface=='agent':
         if not governed: f.update(model=(a.expect_model or '').strip(),effort=(a.effort or '').strip())
@@ -3969,7 +3980,21 @@ def codex_placed_handoff(root, f, project):
             f" and write git commands as `git -C {shlex.quote(str(work))} …` (the ones that need the"
             f" network, `git push` and `git ls-remote`, alone and without `-C`, with that directory as the working directory).{also} A write refused elsewhere is the intended limit: report a missing directory as a"
             " `blocker`, do not look for another way. If the app's `list_threads` tool is available, look up this thread's own"
-            f" row once: when it has no `projectId`, write \"not listed under {f['app-project']}\" in your claim's summary and go on.\n")
+            f" row once: when it has no `projectId`, write \"not listed under {f['app-project']}\" in your claim's summary and go on.\n"
+            +codex_section_handoff(root,f,project))
+
+
+def codex_section_handoff(root, f, project):
+    """The window puts itself in its section of the app's sidebar (`codex_sections`, CONTRACT.md#codex-sections): only the
+    app's own tools do it, and only display changes, so no answer of it stops the work."""
+    found=codex_app_setting(root,this_host(),'codex_sections')
+    tool=codex_launcher().parent/'codex-window-section.py'
+    if not found or f.get('listed') or not tool.is_file(): return ''
+    ask=f"python3 {tool} place --board {shlex.quote(str(found[0].resolve()))}"+(f" --project {project}" if project else '')
+    return (f"   Before the claim, place this window in the app's sidebar: after that `list_threads` call run `{ask}`, make the"
+            " one call it prints, and run it again, four rounds at most. Only the list's display changes: whatever it"
+            " answers, go on with the work, and when it did not end with `よい` or `あとで`, write one line about it in your"
+            " claim's summary. If it ended with `あとで`, run it once more with `--final` before you submit.\n")
 
 
 def codex_launcher():
@@ -4103,6 +4128,13 @@ def codex_launched(events, request_id):
             and (e.get('summary') or '').startswith(CODEX_LAUNCHED)]
 
 
+def codex_place_words(root, placed):
+    """What the launch note says about the app's project. The readers of a shared board get no name from the owner's app."""
+    if not placed: return ' 所属 = 指定なし (アプリのどのプロジェクトの下かは確かめていない)。'
+    where=f"アプリの「{placed['project']}」" if bc.load(root).get('audience')=='owner' else 'アプリの決めたプロジェクト'
+    return f" 所属 = {where} の中 (仕事をする dir = {home_tilde(placed['work'])})。"
+
+
 def run_codex_launch(a, request_id, argv, env):
     """Run the launcher, print what started, and post the launch note on the request (the record another machine's
     session reads before it would start the same worker). A refused launch (another machine, sealed sandbox leaking
@@ -4116,9 +4148,7 @@ def run_codex_launch(a, request_id, argv, env):
     print(f"→ 起動した: Codex thread {tid} ({out.get('host')}, model {out.get('model')} / effort {out.get('effort')}"
           f"{', アプリに開かせた' if out.get('revealed') else ''})。 読んだ指示 file: {', '.join(out.get('instruction_sources') or []) or '(なし)'}")
     if p.returncode==1: print('  ⚠️ thread の model・effort が頼んだ値と違う (起動の道具の出力を見る)')
-    placed=out.get('placement') or {}
-    place=(f" 所属 = アプリの「{placed['project']}」 の中 (仕事をする dir = {home_tilde(placed['work'])})。" if placed else
-           ' 所属 = 指定なし (アプリのどのプロジェクトの下かは確かめていない)。')
+    place=codex_place_words(a.root,out.get('placement'))
     print(' '+place)
     summary=f"{CODEX_LAUNCHED} {tid} ({out.get('host')}, {out.get('model')} {out.get('effort')})。{place} 同じ依頼を別の機械で起こさない"
     try: post_request_note(a,request_id,summary)
@@ -4987,6 +5017,8 @@ def main():
                     ' requester (explicitly takes commit and push for this request), or read-only (no repo writes)')
     ap.add_argument('--git-target',action='append',nargs=2,default=[],metavar=('MODE','DIR'),
                     help='ordinary Codex request or git-preflight: one worktree and its delivery mode, repeat for each target')
+    ap.add_argument('--listed',action='store_true',help='request to a Codex role: leave this worker\'s window out of the sidebar sections'
+                    ' (codex_sections), so it stays in sight in the app\'s list')
     ap.add_argument('--headless-reason',help='request to a Codex role with --surface background: why a headless `codex exec` (listed nowhere in the Codex app) instead of the app-visible launch')
     ap.add_argument('--detach',action='store_true',help='request / launch to a role with --surface desktop: detach the worker from the requester once its model is right (default: it stays the requester\'s child, listed under it)')
     ap.add_argument('--worktree',action='store_true',help='request / launch to a Claude role: the worker works in a git worktree of its own'
@@ -5164,7 +5196,7 @@ def main():
     elif a.launch_writable_root and a.command=='request' and a.to=='claude':
         ap.error('--launch-writable-root は Codex の worker の sandbox に書き込み可の dir を渡す option。 Claude の worker は'
                  ' その sandbox を持たない = 渡す先が無い (要らない)')
-    elif any((a.launch_host,a.launch_cwd,a.headless_reason,a.launch_writable_root)):
+    elif any((a.launch_host,a.launch_cwd,a.headless_reason,a.launch_writable_root,a.listed)):
         ap.error('--launch-host / --launch-cwd / --launch-writable-root / --headless-reason は Codex の役割 id 宛ての request だけ')
     a.root=bc.resolve(a.root,a.board)
     ws=touch_base(a.root)

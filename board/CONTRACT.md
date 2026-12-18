@@ -217,8 +217,10 @@ writer; measured). A `request --to codex --to-session role-…` therefore starts
 `claude-config/scripts/codex-app-launch.py` with **the app as the writer**: a one-shot `codex app-server` (JSON lines on
 stdio) makes the thread with model, effort, sandbox, working directory and writable roots pinned, names it, seeds its
 history with one launch record (no turn and no model call: a thread with no history has no rollout file, and the app
-cannot open it) and exits; the hand-off is queued with `codex queue`; the app opens `codex://threads/<id>?hostId=local`,
-takes the thread as its writer and runs the queued hand-off as a turn. The owner sees the progress in the app and can
+cannot open it) and exits; the hand-off is queued with `codex queue`; the app is handed `codex://threads/wake/<id>` (in
+the background), takes the thread as its writer and runs the queued hand-off as a turn, without moving its view to it
+(measured; opening `codex://threads/<id>?hostId=local` moved the owner's view every time, and is kept for an app that is
+not running or does not take the thread within seconds). The owner sees the progress in the app and can
 talk to the worker there; the requester reads the board. The pinned values hold on the app's first turn except network,
 which takes the machine's Codex default (off): the board engine's worker subcommands (`inbox`, `show`, `watch`,
 `claim`, `note`, `blocker`, `finding`, `submit`, `release`, `handover`, `touch`, …; not `request`, `launch`, `accept`,
@@ -293,11 +295,25 @@ to a window whose folder or write folders came back different; the request's lau
 second `launch` of the request is refused, so close that window and post the request again. The hand-off names the work
 directory, has step 0 check that the current turn cannot write the registered folder, and has the worker look itself up in
 the app's own listing once. The launch note says the placement; without the setting it says that none was asked.
+A board shared with collaborators cannot carry the setting, since it names a project in one person's app: a worker
+started from it takes the setting of the owner board checked out beside it on the same machine (none, or two that both
+say it: no placement), and its launch note says only that the window is under the decided project.
 Starting a worker again by hand with the launcher takes the same `--app-project <name>`. A sealed review sandbox stays
 outside on purpose (the launcher refuses the two options together): a judge inside the registered folder would read the
 instructions there. Windows that did not come through the board are named by claude-config
 `scripts/check-codex-window-placement.py --board <board>`. How the listing rule and the permission were read and
 measured: claude-config `scripts/lib/codex_placement.py`.
+
+<a id="codex-sections"></a>**Sections of the app's sidebar.** On the machines named in an owner board's `codex_sections`, the hand-off of a
+Codex worker that opens under the app project also has the window put itself in a section, before its claim: it asks
+claude-config `scripts/codex-window-section.py place`, makes the one call of the app's own tools that comes back, and asks
+again. The standing windows of a case (`<case>の<desk>`, the case from `case_names`) share that case's section, made when it
+is missing, the desks first; a worker of a case goes there only when the section exists; a worker of a project listed
+under `folded`, and the desks of that work except its conductor, go to the section the owner keeps folded. Only the
+list's display changes, so no answer of it stops the work. `request --listed` leaves a window out, in plain sight. The
+tool calls a section its own only by the id in the app's successful answer to the "create" it asked for, and only such a
+section is put in order or, when the app's own list shows it empty, deleted; one the owner made under the same name is
+used and otherwise left alone.
 
 ### <a id="codex-git-delivery"></a>Git delivery for each Codex assignment
 
