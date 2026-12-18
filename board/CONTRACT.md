@@ -241,7 +241,7 @@ machine that starts the worker; a directory missing there, `/`, the home directo
 anything starts; a repository's `.git` stays read-only unless its git dir is named too, layer-1
 `claude-config/conventions/codex-desktop-triage.md#sandbox-git-dir-readonly`; a Claude role's request refuses the
 option, since its worker has no such sandbox); the thread's name in the app = `--title`, else the
-summary's first clause (a restricted request: the role, since its summary is the engine's fixed text), then the model (not added again when the title already ends with the same model and effort). The thread runs unattended (approval `never`), asks the requester's questions as
+summary's first clause (a restricted request: the role, since its summary is the engine's fixed text), then the model's family in brackets, as for a desktop window. The thread runs unattended (approval `never`), asks the requester's questions as
 a `blocker`, and starts with step 0 = `codex-app-launch.py check-self` (its own model and effort in Codex's local
 record). It runs at the start of each later assignment turn and accepts the same family at the requested version or
 a newer one. The worker posts a newer-version note once and continues. The check stops on another family, an older version,
@@ -1697,15 +1697,15 @@ python3 board_asks.py digest --root <board> --session S
   **`--surface desktop`** (the default on an owner board when the requester is a desktop session,
   `CLAUDE_CODE_ENTRYPOINT=claude-desktop`, whatever path called the engine; `AGENT_BOARD_LAUNCH_SURFACE` overrides;
   other requesters default to the shell line) prints, instead of the shell line, the desktop app's `start_session` arguments (also written as `<request id>.start_session.json`): the same model
-  and effort, a title with the task first and the model last (the app's list cuts titles from the left, measured; the
+  and effort, a title = the task, then the model's family in brackets (`window_name.py`, the one part that makes a
+  window's name; the rule and its reasons = `claude-config/conventions/multi-session-coordination.md#window-names`; the
   task = `--title`, else the summary's first clause, which ends at the first `。` `:` `：` `(` or `（` — a summary that
   opens with where the work came from, another window's name followed by its id in parentheses, named the worker's
   window after that other window, measured, so open the summary with the work itself; a first clause that matches the board's
   [`title_fallback`](#title-fallback) patterns gives the role's name instead — and for a restricted request the role, whose summary is the
   engine's fixed text = one title for every restricted window, and the duplicate-spawn guard stopped the second worker
-  sent to another role, measured; a title that already ends with the same model and effort gets them once, and the
-  board prints one line instead of adding them again = measured, a `--title` written with them got them twice in the
-  app's list), and
+  sent to another role, measured; a model, version or effort already written at either end of the task is dropped
+  first), and
   the hand-off text with a step 0 = compare the app's record of this window with the asked model and effort
   (`session-model.py self --expect-model … --expect-effort …`) and, when they differ, send the line it prints to the
   session that started the window (the app's record names it, for a card the owner clicked too), then stop in one

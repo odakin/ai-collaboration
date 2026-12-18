@@ -2838,7 +2838,7 @@ class LaunchCommandCLI(Transport):
             rid=next(l.split('=',1)[1] for l in out.splitlines() if l.startswith('event_id='))
             args=json.loads((board.outbox_dir(self.root)/(rid+'.start_session.json')).read_text())
             self.assertEqual((args['model'],args['effort'],args['name'],args['initiation']),('claude-fable-5-1','high','screen','user_asked'))
-            self.assertEqual(args['title'],'画面が崩れる · Fable 5.1 high'); self.assertFalse(args['use_worktree'])
+            self.assertEqual(args['title'],'画面が崩れる [fable]'); self.assertFalse(args['use_worktree'])
             self.assertIn('0. First run',args['prompt']); self.assertIn('must run on claude-fable-5-1 at high effort',args['prompt'])
             # step 0 compares the record with the asked values and, on a mismatch, sends the requester a line before stopping
             # (a clicked card has no watch, and the requester sleeps through a child's turn end while other children run)
@@ -3163,7 +3163,7 @@ class CodexLaunchCLI(Transport):
             self.assertIn(str(src/'.git'),argv)   # the named work repo Git dir plus the board's own roots
             # the app runs the thread with its own sandbox (no network): the board's commands run outside it by a Codex rule
             self.assertEqual(argv[argv.index('--allow-board-engine')+1],str((board.ENGINE/'board.py').resolve()))
-            self.assertEqual(argv[argv.index('--name')+1],'表の崩れを直す · gpt-fixture xhigh')   # no --title: the summary's first clause
+            self.assertEqual(argv[argv.index('--name')+1],'表の崩れを直す')   # no --title: the summary's first clause
             hand=Path(argv[argv.index('--prompt-file')+1]).read_text()
             self.assertIn('--agent codex --session role-qproj-table',hand); self.assertIn('check-self --model gpt-fixture --effort xhigh',hand)
             self.assertIn('blocker',hand)   # questions for the requester go to the board: the requester reads the board, not the app
@@ -3174,7 +3174,7 @@ class CodexLaunchCLI(Transport):
             # --title names the thread (measured: it was ignored for a Codex role) and travels in details for `launch`
             outt=cli('request',*base,'--thread','2026-01-01-codex-t','--to','codex','--to-session','role-qproj-titled',
                      '--title','表の崩れの修正 (第 2 版)','--launch-writable-root',str(src/'.git')).stdout
-            argt=json.loads(calls()[-1]); self.assertEqual(argt[argt.index('--name')+1],'表の崩れの修正 (第 2 版) · gpt-fixture xhigh')
+            argt=json.loads(calls()[-1]); self.assertEqual(argt[argt.index('--name')+1],'表の崩れの修正 (第 2 版)')
             with board.snapshot(self.root,fresh=True) as snap: est=board.read(snap)
             self.assertEqual(board.parse_codex_details(next(e for e in est if e['event_id']==rid_of(outt))['details'])['title'],'表の崩れの修正 (第 2 版)')
             log.write_text('\n'.join(calls()[:1])+'\n')   # the later counts assume one start so far
@@ -3740,7 +3740,7 @@ class EffortFlag(unittest.TestCase):
         # desktop: record, start_session arguments, title, hand-off (step 0 compares the record with this value)
         out=self.cli('request',*b,'--thread','2026-01-01-eff-a','--to','claude','--to-session','role-eproj-a','--surface','desktop','--effort','max').stdout
         rid=self.rid(out); args=json.loads((board.outbox_dir(self.root)/(rid+'.start_session.json')).read_text())
-        self.assertEqual(args['effort'],'max'); self.assertTrue(args['title'].endswith('Opus 5.5 max'),args['title'])
+        self.assertEqual(args['effort'],'max'); self.assertTrue(args['title'].endswith(' [opus]'),args['title'])
         self.assertIn('must run on claude-opus-5-5 at max effort',args['prompt']); self.assertIn('--expect-effort max',args['prompt'])
         self.assertEqual(board.launch_record(self.root,rid)['effort'],'max'); self.assertIn('effort max',out)
         # background: the CLI line and the hand-off file
@@ -3758,7 +3758,7 @@ class EffortFlag(unittest.TestCase):
         self.assertEqual(board.launch_record(self.root,self.rid(out))['effort'],'xhigh')
         # --preview shows the same arguments and posts nothing
         out=self.cli('request',*b,'--thread','2026-01-01-eff-e','--to','claude','--to-session','role-eproj-e','--surface','desktop','--effort','high','--preview').stdout
-        self.assertIn('"effort": "high"',out); self.assertIn('Opus 5.5 high',out)
+        self.assertIn('"effort": "high"',out); self.assertIn('[opus]"',out)
         with board.snapshot(self.root,fresh=True) as snap: self.assertEqual(len([e for e in board.read(snap) if e['kind']=='request']),4)
 
     def test_preview_writes_nothing_to_the_outbox(self):
@@ -4017,9 +4017,8 @@ class OptionsFile(unittest.TestCase):
 
 
 class TitleLabel(unittest.TestCase):
-    """The worker's title in the app's list = the title + ' · ' + the model and effort, unless the title already ends
-    with the same model and effort (measured: a --title written with '· fable xhigh' got it twice): then once, with one
-    line printed. A model word inside the title, another effort or another version still gets the label."""
+    """The worker's name in the app's list = the title, then the model's family in brackets (window_name.py), whatever
+    model, version or effort the given title already ends with; the part itself is tested by its own --selftest."""
     def git_root(self):
         td=tempfile.TemporaryDirectory(); self.addCleanup(td.cleanup)
         root=Path(td.name); (root/'board.json').write_text(json.dumps({'board_format':1,'audience':'owner','encryption':'none'}))
@@ -4030,28 +4029,23 @@ class TitleLabel(unittest.TestCase):
                                   title=title,project='proj',effort=effort)
         return args['title']
     def test_desktop_title(self):
-        import contextlib, io
         root=self.git_root()
-        with contextlib.redirect_stdout(io.StringIO()) as buf:
-            self.assertEqual(self.title(root,'X 対話係','claude-fable-5-2','xhigh'),'X 対話係 · Fable 5.2 xhigh')
-            self.assertNotIn('足さない',buf.getvalue())
-            self.assertEqual(self.title(root,'X 対話係 · fable xhigh','fable','xhigh'),'X 対話係 · fable xhigh')
-            self.assertIn('足さない',buf.getvalue())
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(self.title(root,'X · Fable 5.2 xhigh','claude-fable-5-2','xhigh'),'X · Fable 5.2 xhigh')
-            self.assertEqual(self.title(root,'X · Fable 5.2 xhigh','fable','xhigh'),'X · Fable 5.2 xhigh')   # a bare tier takes any version
-            self.assertEqual(self.title(root,'fable の検証','fable','xhigh'),'fable の検証 · fable xhigh')       # the word inside: as before
-            self.assertEqual(self.title(root,'X · fable max','fable','xhigh'),'X · fable max · fable xhigh')     # another effort
-            self.assertEqual(self.title(root,'X · Fable 5.1 xhigh','claude-fable-5-2','xhigh'),'X · Fable 5.1 xhigh · Fable 5.2 xhigh')
+        for given in ('X の直し','X の直し · fable xhigh','X の直し · Fable 5.1 max','[local推奨] [model: opus xhigh] X の直し','X の直し [opus]'):
+            self.assertEqual(self.title(root,given,'claude-fable-5-2','xhigh'),'X の直し [fable]',given)
+        self.assertEqual(self.title(root,'fable の検証','opus','max'),'fable の検証 [opus]')   # a model's word inside the work stays
     def test_codex_thread_name(self):
-        import contextlib, io
         root=self.git_root(); f={'host':board.this_host(),'cwd':'~','model':'gpt-6.1-astra','effort':'xhigh'}
         name=lambda t: (lambda argv: argv[argv.index('--name')+1])(board.codex_plan(root,'role-proj-talk','20260101T000000Z-codex-abcdef',None,f,title=t)[0])
-        with contextlib.redirect_stdout(io.StringIO()) as buf:
-            self.assertEqual(name('X 対話係'),'X 対話係 · gpt-6.1-astra xhigh')
-            self.assertEqual(name('X 対話係 · astra xhigh'),'X 対話係 · astra xhigh')
-        self.assertEqual(buf.getvalue().count('足さない'),1)
-
+        self.assertEqual((name('X の直し'),name('X の直し · astra xhigh')),('X の直し [astra]',)*2)
+    def test_case_names(self):
+        import board_config as bc
+        ok={'board_format':1,'audience':'owner','encryption':'none'}
+        bc.validate({**ok,'case_names':{'proj-a':'例の案件'}})
+        for bad in ([],{'proj-a':''},{'proj-a':' x'},{'Proj A':'x'},{'proj-a':'x'*31},{'proj-a':1}):
+            with self.assertRaisesRegex(ValueError,'case_names'): bc.validate({**ok,'case_names':bad})
+    def test_the_part_itself(self):
+        import window_name
+        self.assertEqual(window_name.selftest(),0)
 
 class EffortFloor(EffortFlag):
     """A board whose board.json sets launch_effort_floor refuses a Claude role's worker below it on `request` and

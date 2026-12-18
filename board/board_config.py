@@ -31,6 +31,8 @@ board.json (format 1):
   stage mark (`--stage`), an implementation quoting no confirmed policy, and a reply-drafting request with neither a
   policy stage nor a confirmed policy; `confirmed_words` adds the board's own words that say a policy was confirmed.
   Absent = no notice (the engine's default).
+- `case_names` (optional) — `{"<project>": "<the words its windows show>"}`: the case in a standing window's name
+  (`window_name.py`); a project that is not listed shows its own key.
 - `codex_app_project` (optional, owner boards) — `{"name": "<the app's local project>", "hosts": ["<machine>", ...],
   "rule": "<where the rule is written>"}`: a Codex worker started on one of `hosts` (absent = every machine) opens under
   that project in the Codex app: its window starts in the project's registered folder and writes only its work directory
@@ -95,8 +97,8 @@ OPTIONS = 'board.options.json'
 GITCRYPT_MAGIC = b'\x00GITCRYPT'
 AUDIENCES = {'owner', 'collaborators'}
 ENCRYPTIONS = {'git-crypt', 'none'}
-FIELDS = {'board_format', 'name', 'audience', 'encryption', 'branch', 'sources', 'readable', 'labels', 'description', 'launch_effort_floor', 'launch_model_allow', 'policy_stage_check', 'accept_review_form', 'request_desk', 'delegation_roles', 'ask_prior_search', 'title_fallback', 'owner_names', 'codex_model_policy', 'review_routes', 'review_claim_receipts', 'decision_requests', 'receipt_profiles', 'reviewer_takeover', 'codex_app_project'}
-SKIPPABLE = {'name', 'labels', 'description', 'title_fallback', 'codex_app_project'}   # what board.options.json may set
+FIELDS = {'board_format', 'name', 'case_names', 'audience', 'encryption', 'branch', 'sources', 'readable', 'labels', 'description', 'launch_effort_floor', 'launch_model_allow', 'policy_stage_check', 'accept_review_form', 'request_desk', 'delegation_roles', 'ask_prior_search', 'title_fallback', 'owner_names', 'codex_model_policy', 'review_routes', 'review_claim_receipts', 'decision_requests', 'receipt_profiles', 'reviewer_takeover', 'codex_app_project'}
+SKIPPABLE = {'name', 'case_names', 'labels', 'description', 'title_fallback', 'codex_app_project'}   # what board.options.json may set
 EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')   # a worker's reasoning effort, lowest first
 KEY_RE = re.compile(r'[a-z0-9][a-z0-9-]{1,63}')
 
@@ -185,6 +187,9 @@ def validate(cfg: dict) -> dict:
         if cfg.get('audience') != 'owner':
             raise ValueError('review_routes is available only on an owner board')
         validate_routes(cfg['review_routes'])
+    names = cfg.get('case_names', {})
+    if not isinstance(names, dict) or not all(KEY_RE.fullmatch(k) and isinstance(v, str) and v.strip() == v and 0 < len(v) <= 30 for k, v in names.items()):
+        problems.append('case_names is {"<project>": "<the words its windows show, at most 30 characters>"}')
     cap = cfg.get('codex_app_project')
     if cap is not None:
         if not (isinstance(cap, dict) and set(cap) <= {'name', 'hosts', 'rule'}

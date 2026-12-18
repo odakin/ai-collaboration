@@ -20,6 +20,7 @@ from board_workflow import KINDS, COARSE, LABELS, reduce_workflow, same_session,
 import board_config as bc
 import board_review_routes as routes
 import board_decisions as decisions
+import window_name
 import board_receipts as receipts
 import board_transport as bt
 
@@ -3167,13 +3168,6 @@ def handoff_spec(a, req=None, rec=None):
     return (a.reference or [None])[0]
 
 
-def model_label(model, effort):
-    """'claude-fable-5-1', 'xhigh' → 'Fable 5.1 xhigh' (the tail of a worker's title in the app's list)."""
-    m=re.match(r'claude-([a-z]+)-(\d+)(?:-(\d+))?',model or '')
-    name=(m.group(1).capitalize()+' '+m.group(2)+('.'+m.group(3) if m.group(3) else '')) if m else (model or '')
-    return (name+(' '+effort if effort else '')).strip()
-
-
 STAY_NESTED=('。 worker は依頼元の下に子のまま並ぶ (既定 = 一覧の上の段に独立させない)。 子の turn の終わりの知らせは依頼元に届くが、 依頼元が動くのは掲示板の提出と blocker と起動の見張りの終わりと、 子が依頼元に出した問い (掲示板の note か SendMessage) だけ。 子の判断・承認・検収の問いは依頼元が検収で決め、 本人の裁定が要るものだけを依頼元の窓で 1 回本人に聞く (子の窓で本人に頼むのは、 その窓でしか出せない許可だけ)。 独立させるなら --detach')
 
 
@@ -3288,40 +3282,6 @@ def summary_title(summary, policy, fallback=()):
     return '' if any(p.search(head) for p in fallback) else head
 
 
-def _model_spellings(model):
-    """The ways a title may already name this model: the id, its label ('Fable 5.2'), its tier ('fable') and, for an id
-    such as 'gpt-6.1-astra', its last word. Longest first, so the longer spelling is tried first."""
-    m=(model or '').strip()
-    if not m: return []
-    out={m.lower(),model_label(m,'').lower(),model_tier(m).lower()}
-    last=re.split(r'[-_/ ]',m.lower())[-1]
-    if last.isalpha(): out.add(last)
-    return sorted((x for x in out if len(x)>=3),key=len,reverse=True)
-
-
-def title_ends_with_label(title, model, effort):
-    """True when the title already ends with the model and effort the tool would add (the same model and the same
-    effort, after a space or a separator such as `·`). A model word inside the title ("fable の検証") does not count. A
-    version in the title counts only when the model carries none ('fable' and "· Fable 5.2 xhigh")."""
-    sp=_model_spellings(model)
-    if not sp or not (title or '').strip(): return False
-    ver=r'(?:\s*\d+(?:[.\-]\d+)*)?' if not re.search(r'\d',model or '') else ''
-    pat=(r'(?:^|[\s·・|/,，、(（\[])(?:'+'|'.join(map(re.escape,sp))+r')'+ver
-         +(r'\s+'+re.escape(effort) if effort else '')+r'\s*[)）\]]?\s*$')
-    return bool(re.search(pat,title,re.I))
-
-
-def titled(head, label, model, effort):
-    """The worker's title = head + ' · ' + label, unless head already ends with that model and effort: then head as it
-    is, with one line printed (measured: a --title written with '· fable xhigh' got the label a second time, and the
-    worker sat in the app's list as '… · fable xhigh · fable xhigh'). Nothing is refused."""
-    if not label: return head
-    if title_ends_with_label(head,model,effort):
-        print(f'ℹ️ 題が既に model と effort で終わっている = 道具は {label} を足さない (題 = {head})')
-        return head
-    return head+' · '+label
-
-
 def title_line(args):
     """The one line that says the worker window's title before the start_session arguments (measured: the requester
     read the arguments, saw the title differ from the template, and started the worker anyway; the title then read as
@@ -3333,8 +3293,8 @@ def title_line(args):
 def desktop_plan(root, role, request_id, spec, expect, session, title=None, project=None, summary=None, detach=False, policy=None, effort=None, reason=None, worktree=False, source=None, effort_quote=None, model_quote=None, dialogue=False, stage='other'):
     """The desktop app's start_session arguments for a role's worker (the worker is listed in the app, unlike a
     background CLI session). The board cannot call the app: the requesting Claude session calls start_session with
-    these arguments. Returns (arguments, file). Title = the task first and the model last (measured: a title that
-    starts with tags is cut to the same prefix for every child in the app's list). The worker stays the requester's
+    these arguments. Returns (arguments, file). Title = window_name.name: the work first, the model's family last
+    (measured: a title that starts with tags is cut to the same prefix for every child in the app's list). The worker stays the requester's
     child, listed under it (the owner's choice of view: the workers sit under the session that sent them). Only with
     detach does the launch record ask the requester to detach it once its model is right, so that its turn ends stop
     reaching the requester; the requester does not relay a child's questions to the owner either way (relayed, they
@@ -3346,9 +3306,7 @@ def desktop_plan(root, role, request_id, spec, expect, session, title=None, proj
     if project and name.startswith(project+'-'): name=name[len(project)+1:]
     name=re.sub(r'[^a-z0-9-]+','-',name.lower()).strip('-')[:24].strip('-') or 'worker'
     head=(title or summary_title(summary,policy,title_fallback(root)) or name).strip()
-    head=head if len(head)<=40 else head[:39]+'…'
-    label=model_label(model,effort)
-    args={'initiation':'user_asked','context':'fresh','title':titled(head,label,model,effort),'name':name,'use_worktree':bool(worktree),
+    args={'initiation':'user_asked','context':'fresh','title':window_name.name(head,model),'name':name,'use_worktree':bool(worktree),
           'prompt':text,'background':(f'Board request {request_id} for role {role}, posted by session {(session or "")[:8]}. The request and its'
                                       ' spec are the task; report through the board (claim, a note at each milestone, submit). The requester'
                                       ' reviews the submission on the board.')}
@@ -4031,8 +3989,7 @@ def codex_plan(root, role, request_id, spec, f, project=None, policy=None, title
     model_policy=({'work':f['work'],'mode':f['model-mode'],'selector':f['model-selector']} if f.get('model-mode') else None)
     rec=write_launch_record(root,request_id,role=role,spec=spec,model=f.get('model'),effort=f.get('effort'),surface='codex-app',
                             launch_host=f.get('host'),cwd=f.get('cwd'),**({'model_policy':model_policy} if model_policy else {}))
-    label=' '.join(x for x in (f.get('model'),f.get('effort')) if x)
-    name=titled((title or role)[:60],label,f.get('model'),f.get('effort'))
+    name=window_name.name(title or role,f.get('model'),limit=60)
     work,more=codex_work_dirs(root,f,project) if f.get('app-project') else (os.path.expanduser(f['cwd']),[])
     argv=[sys.executable,str(codex_launcher()),'start','--cwd',str(work),'--prompt-file',str(hpath),
           '--name',name,'--host',f['host'],'--record',str(rec),'--json']
@@ -4949,7 +4906,7 @@ def main():
     ap.add_argument('--to-session'); ap.add_argument('--role',choices=['assignee','reviewer'])
     ap.add_argument('--expect-model',help='request/handover: refuse to post when the addressed session\'s actual model (its transcript) is known and does not match this tier (fable/opus) or model-id substring')
     ap.add_argument('--codex-work',choices=sorted(CODEX_WORK_FAMILY),help='owner board model policy: chore uses Sol; physics uses Astra')
-    ap.add_argument('--effort',choices=EFFORTS,help=f'request to a role: the effort its worker starts on, in the launch record, the start_session arguments, the CLI line, the hand-off text and the title (default: env {LAUNCH_EFFORT_ENV}, else the requester\'s CLAUDE_EFFORT); request/handover to a live session: report when its known effort differs')
+    ap.add_argument('--effort',choices=EFFORTS,help=f'request to a role: the effort its worker starts on, in the launch record, the start_session arguments, the CLI line and the hand-off text (default: env {LAUNCH_EFFORT_ENV}, else the requester\'s CLAUDE_EFFORT); request/handover to a live session: report when its known effort differs')
     ap.add_argument('--reason',help='request to a role / launch --request for a Claude role: why its worker needs the top tier or max'
                     ' effort (what it must derive or judge); kept in the launch record and the hand-off line. The desktop launch'
                     ' check asks for it on machines that turn the premium gate on (claude-config multi-session-coordination.md#premium-launch-reason)')
@@ -5014,7 +4971,7 @@ def main():
     ap.add_argument('--launch',action='store_true',help='request to a role: start the worker now with the printed CLI command (background session; the id is printed)')
     ap.add_argument('--no-launch',action='store_true',help=f'request to a role: only print the command even when {LAUNCH_DEFAULT_ENV}=1 (that default applies to owner boards only)')
     ap.add_argument('--surface',choices=['background','desktop','agent'],help=f'request to a role: desktop = print the desktop app\'s start_session arguments (the worker is listed in the app); background = the CLI line (default; env {LAUNCH_SURFACE_ENV}); agent = the requester runs it as its own subagent (Agent tool, not listed in the app: work the owner does not watch)')
-    ap.add_argument('--title',help='request to a role (--surface desktop, or a Codex role): the worker\'s title in the app\'s list (default: the summary\'s first clause); the model is added at the end, unless the title already ends with the same model and effort')
+    ap.add_argument('--title',help='request to a role (--surface desktop, or a Codex role): the worker\'s title in the app\'s list (default: the summary\'s first clause); the model\'s family is added at the end in brackets, in place of any model or effort the title ends with (window_name.py)')
     ap.add_argument('--launch-host',help='request to a Codex role: the machine that starts the worker (default: this one). Written in the request; another machine\'s session starts it with `launch --request <id>`, this one does not')
     ap.add_argument('--launch-cwd',help='request to a Codex role: the worker\'s working directory (default: the workspace). A sealed blind-review judge is not a board worker: the worker starts it with codex-app-launch.py start --sealed (cold-eyes-isolation.md#board-blind-variant)')
     ap.add_argument('--launch-writable-root',action='append',default=[],metavar='DIR',help='request to a Codex role: a directory'
