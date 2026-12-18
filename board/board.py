@@ -2295,14 +2295,38 @@ def _policy_problem(base, ref):
     return ''
 
 
+APPROVAL_PRECHECK_ENV='AGENT_BOARD_APPROVAL_PRECHECK_CMD'   # a JSON argv in place of the sibling script (tests)
+
+
+def approval_precheck(payload):
+    """(problems, skipped): what the owner's rule guard would refuse at `apply` about an approval not yet written, judged
+    by the guard's own functions through claude-config `scripts/reviewer-approval-precheck.py` in the clone next to this
+    engine (the script names the guard; this module does not, CONTRACT.md#approver-role-check). Measured: approvals were
+    written and refused at apply because the window's transcript counted as writing the candidate, the candidate sat in
+    a shared folder, or the region was wrong. `skipped` = why it could not judge (no script, a failure): the approval is
+    then written and the guard still checks everything at apply."""
+    raw=(os.environ.get(APPROVAL_PRECHECK_ENV) or '').strip()
+    script=ENGINE.parent.parent/'claude-config'/'scripts'/'reviewer-approval-precheck.py'
+    try: argv=json.loads(raw) if raw else [sys.executable,str(script),'check']
+    except ValueError: return [],f'{APPROVAL_PRECHECK_ENV} が JSON の list でない'
+    if not raw and not script.is_file(): return [],f'照らしの道具が無い ({script})'
+    try: r=subprocess.run(argv,input=json.dumps(payload,ensure_ascii=False),capture_output=True,text=True,timeout=180)
+    except (OSError,subprocess.SubprocessError) as ex: return [],f'照らしの道具を起こせない ({ex.__class__.__name__})'
+    try: d=json.loads(r.stdout) if r.returncode==0 else None
+    except ValueError: d=None
+    if not isinstance(d,dict) or not isinstance(d.get('problems'),list): return [],f'照らしの道具が答えない (rc={r.returncode})'
+    return [str(x) for x in d['problems']],str(d.get('skipped') or '')
+
+
 def edit_approval_details(a, events, cfg, ev):
     """approve-edit (CONTRACT.md#edit-approval): the reviewer's approval of one protected file's candidate, written as a
     note to the submission, for the worker to pass to the rule guard instead of the owner's words. Refused unless the
     board is the owner's board, the request is an implementation of a confirmed policy, the poster is the request's
     reviewer (not its worker) in a native Claude session other than the requester's and the worker's, and every field
     is there: the file, its base version (HEAD blob) and the candidate's SHA-256 and mode are computed here, not typed.
-    The guard checks the same event again (in git) against the owner's delegation; the board does not decide the scope.
-    Returns the details text."""
+    What the guard would refuse about the window's transcript, the candidate's directory, the scope and the regions is
+    asked of the guard's own functions first (approval_precheck). The guard checks the same event again (in git) against
+    the owner's delegation; the board does not decide the scope. Returns the details text."""
     problems=[]
     if cfg.get('audience')!='owner' or a.policy!='ordinary':
         raise ValueError('approve-edit は owner の掲示板の ordinary の投稿だけ (共同研究の掲示板の規則は委任の外)')
@@ -2384,6 +2408,13 @@ def edit_approval_details(a, events, cfg, ev):
     data=cp.read_text(encoding='utf-8').encode('utf-8')
     sha=hashlib.sha256(data).hexdigest()
     mode=a.target_mode or ('100755' if os.access(f if f.exists() else cp,os.X_OK) else '100644')
+    plain=lambda e:{k:v for k,v in e.items() if not k.startswith('_')}
+    found,skipped=approval_precheck({'repo':str(top),'file':rel,'candidate':str(cp),'native':native,'request':req['event_id'],
+        'events':[plain(e) for e in same],'submission':plain(sub),'regions':regions,'relax_why':relax_why,'mode':mode})
+    if found:
+        raise ValueError(f'この承認は、 守りの道具が当てる段で断る形 = 書かずに直す (規則 = {EDIT_APPROVAL_DOC}):\n  - '+'\n  - '.join(found))
+    if skipped:
+        print(f'ℹ️ 当てる段で断られるかの照らしはしていない ({skipped}) = 守りの道具が当てる時に照らす',file=sys.stderr)
     lines=[EDIT_APPROVAL_HEAD,f"request: {req['event_id']}",f"submit: {sub['event_id']}",f'reviewer-native: {native}',
            f"worker-role: {st['assigned_to']['session_id']}",f'repo: {top.name}',f'file: {rel}',f'candidate: {cp}',
            f'base-blob: {blob}',f'candidate-sha256: {sha}',f'mode: {mode}',f"regions: {' '.join(regions)}",
@@ -2418,8 +2449,114 @@ def edit_approvals(events, since=None, until=None):
         one=lambda k:(f.get(k) or [''])[0]
         rows.append({'event_id':e['event_id'],'created_at':e.get('created_at'),'reviewer':(e.get('actor') or {}).get('session_id'),
                      'repo':one('repo'),'file':one('file'),'checks':f.get('check') or [],'relax_why':one('relax-why'),
+                     'sha':one('candidate-sha256'),
                      'before':one('before'),'after':one('after'),'request':one('request')})
     return sorted(rows,key=lambda r:str(r['created_at']))
+
+
+def _text_sha(repo, spec):
+    """SHA-256 of a blob's UTF-8 text with newlines unified (as an approval records a candidate), or '' when unreadable."""
+    rc,out=_git_out(repo,'cat-file','--filters',spec)
+    if rc: return ''
+    try: text=out.decode('utf-8')
+    except UnicodeDecodeError: return ''
+    return hashlib.sha256(text.replace('\r\n','\n').replace('\r','\n').encode('utf-8')).hexdigest()
+
+
+def approval_landed(repo, rel, sha, since, fetch=True):
+    """Whether the approved text of `rel` is on the repository's published branch: its version now, or a version a commit
+    since the approval put there (a later commit may have changed the file again). Which road applied it (this approval,
+    another one, the owner's words) does not matter. None when this machine cannot tell (no repository, no branch)."""
+    if not Path(repo).is_dir(): return None
+    for attempt in (0,1):
+        rc,out=_git_out(repo,'symbolic-ref','-q','refs/remotes/origin/HEAD')
+        refs=[out.decode().strip()] if rc==0 else ['refs/remotes/origin/main','HEAD']
+        ref=next((r for r in refs if r and _git_out(repo,'rev-parse','-q','--verify',r+'^{commit}')[0]==0),None)
+        if ref is None: return None
+        if _text_sha(repo,f'{ref}:{rel}')==sha: return True
+        rc,out=_git_out(repo,'log','--format=%H',f'--since={since}','-n','60',ref,'--',rel)
+        if any(_text_sha(repo,f'{c}:{rel}')==sha for c in (out.decode().split() if rc==0 else [])): return True
+        if attempt or not fetch or ref=='HEAD': return False
+        try: subprocess.run(['git','fetch','-q','origin'],cwd=repo,capture_output=True,timeout=60)
+        except (OSError,subprocess.SubprocessError): return False
+    return False
+
+
+def unlanded_approvals(events, request, ws, unused=()):
+    """(refusal lines, detail lines, notes) for an accept: each file this request's reviewer approved, judged by its last
+    approval's candidate (CONTRACT.md#approve-apply-then-accept). By file, not by approval: an approval written with a
+    mistake and replaced, or refused and then applied on the owner's words, does not hold the request open once its text
+    is in (measured: both occurred). `unused` = --approval-unused '<repo>/<file>: <why>': the file will not be applied."""
+    last={}
+    for r in edit_approvals(events):
+        if r['request']==request: last[f"{r['repo']}/{r['file']}"]=r
+    given={}
+    for u in unused or ():
+        name,_,why=u.partition(':')
+        if not why.strip() or name.strip() not in last:
+            raise ValueError(f"--approval-unused「{u[:80]}」 は '<repo>/<file>: <当てない理由>' の形で、 この依頼で承認した file を名指す"
+                             f" (承認した file = {', '.join(last) or '無し'})")
+        given[name.strip()]=why.strip()
+    bad,detail,notes=[],[f'approval-unused: {k}: {v}' for k,v in given.items()],[]
+    for name,r in last.items():
+        if name in given: continue
+        ok=approval_landed(Path(ws)/r['repo'],r['file'],r['sha'],r['created_at'])
+        if ok is None: notes.append(f'{name}: この機械では当たったかを確かめられない (repo か branch が無い)')
+        elif not ok: bad.append(f"{name} (承認 {r['event_id']} の候補 {r['sha'][:12]})")
+    return bad,detail,notes
+
+
+def accept_approval_lines(a, events, ws):
+    """The accept gate of the above; returns the event's detail lines."""
+    same=[e for e in events if e.get('request_id')==a.request]
+    bad,detail,notes=unlanded_approvals(same,a.request,ws,getattr(a,'approval_unused',None))
+    if bad:
+        raise ValueError('承認した候補がまだ当たっていない = 今受け取ると、 守りの道具はその承認を使わない'
+                         ' (CONTRACT.md#approve-apply-then-accept)。 worker が当てて push した後に受け取る:\n  - '+'\n  - '.join(bad)
+                         +"\n  当てないと決めた file なら --approval-unused '<repo>/<file>: <当てない理由>'")
+    for n in notes: print('ℹ️ '+n,file=sys.stderr)
+    return detail
+
+
+REVIEW_DESK_STATE_ENV='REVIEW_DESK_STATE_DIR'
+
+
+def mark_review_desk(a, root, role):
+    """Record that this window acts as `role` on the board at root, for the hook that stops a review desk's command before
+    it counts as writing a candidate (claude-config hooks: it reads nothing in a window without this mark). One small
+    local file per window; a failure never stops a post."""
+    native=(os.environ.get('CLAUDE_CODE_SESSION_ID') or '').strip()
+    if a.agent!='claude' or not _NATIVE_FULL.fullmatch(native) or not is_role(role): return
+    try:
+        d=Path(os.path.expanduser(os.environ.get(REVIEW_DESK_STATE_ENV) or '~/.claude/state/review-desk'))
+        f=d/f'{native}.json'; key=str(Path(root).resolve())
+        try: rec=json.loads(f.read_text(encoding='utf-8'))
+        except (OSError,ValueError): rec={}
+        roots=rec.get('roots') if isinstance(rec,dict) and isinstance(rec.get('roots'),dict) else {}
+        # the standing instance `<role>-<8 hex>` opens the window; submissions are addressed to the role itself
+        want={role,re.sub(r'-[0-9a-f]{8}$','',role)}
+        if want<=set(roots.get(key) or []): return
+        roots[key]=sorted(set(roots.get(key) or [])|want)
+        d.mkdir(parents=True,exist_ok=True)
+        tmp=f.with_name(f.name+f'.{os.getpid()}'); tmp.write_text(json.dumps({'roots':roots},ensure_ascii=False),encoding='utf-8')
+        os.replace(tmp,f)
+    except OSError: pass
+
+
+def review_desk_role(a, events):
+    """The role under which this post makes its window a review desk of an owner board: the request's reviewer role for a
+    pickup, an approval, an accept or a revise by a window acting for it, the standing request's role for its claim."""
+    same=[e for e in events if e.get('request_id')==a.request]
+    req=next((e for e in same if e.get('kind')=='request'),None)
+    if req is None: return ''
+    if a.command=='claim':
+        return a.session if STANDING_LINE in (req.get('details') or '').splitlines() and is_role(a.session) else ''
+    st=reduce_workflow(same,view.now_utc())
+    role=(st.get('reviewer') or {}).get('session_id') or ''
+    # a pickup by the worker's or the requester's window is not a review
+    mine=(os.environ.get('CLAUDE_CODE_SESSION_ID') or '')[:8]
+    others={_native8(req.get('actor') or {}),_native8((st.get('claim') or {}).get('actor') or {})}
+    return role if is_role(role) and mine and mine not in others else ''
 
 
 def cmd_edit_approvals(a):
@@ -2783,7 +2920,14 @@ def handoff_text(root, role, request_id, spec, model, effort, surface='backgroun
     submit_way=(" When the rule guard stops a protected file, do not ask the owner here either: submit the full candidate with its"
                 " SHA-256 to this request (the whole file, not a diff, named flatly `<repo>__<dir>__<name>` in a new directory that"
                 " holds only that submission's files, every deliverable given as an absolute path = ai-collaboration"
-                " board/CONTRACT.md#edit-approval).")
+                " board/CONTRACT.md#edit-approval)."
+                # measured: a worker that wrote "I will not put it in until the reply comes" was read by the guard as declining
+                # the owner's request, learnt it only at apply, and the owner answered a second time in the worker's window
+                " Before you submit, run the guard's `apply … --dry-run` in this window for each protected file and write one line"
+                " per file in the submit: the regions that need approval, and whether it meets the net for a request declined in"
+                " this conversation (such a file is asked about in this window, not in the requester's). While an answer is"
+                " pending, write that you apply it after the answer (「当てるのは答えの後です」), never that you will not put it in"
+                " until a reply comes: the guard reads that as declining the request, and the mark stays in this window.")
     if stage=='policy':
         protected=(" This request asks for a policy only: change no protected file (a file the rule guard stops); write the"
                    " change you would make into the policy file as a candidate.")
@@ -2820,6 +2964,9 @@ def handoff_text(root, role, request_id, spec, model, effort, surface='backgroun
           " yourself; name the branch in the submit." if worktree else
           " Work in the repository's own working tree on its main branch: do not call EnterWorktree or create a branch;"
           " commit by explicit paths and push to main.")
+    # measured: commits stopped on a name in the message in the last hook of the commit, holding the repository's lock
+    tree+=(" Put no person's name in a commit message: write the part they have (the owner, a coauthor, the office), also where"
+           " you quote an answer (the owner, <date>).")
     src,claim_tail,submit_tail,restricted=restricted_handoff_parts(policy,source,f"<your native session id, 8 chars> ({model or '<model>'})")
     if restricted: plain=''
     if dialogue:
@@ -4093,6 +4240,7 @@ def cmd_pickup(a):
                               label='引き受けの手放し (本人の言葉)',
                               details='\n'.join(x for x in ('release-basis: owner','owner-quote: '+quote,
                                                             'owner-session: '+sess if sess else '') if x))
+        if (bc.load(a.root) or {}).get('audience')=='owner': mark_review_desk(a,a.root,review_desk_role(a,events))
         post_request_note(a,a.request,f"{PICKUP} {(a.summary or '').strip() or '受け持つ'}",label='引き受けの印')
     except PickupTaken as ex:
         print(ex); raise SystemExit(2)
@@ -4911,6 +5059,8 @@ def main():
     ap.add_argument('--nothing-lost',help='approve-edit: one line on why no constraint is lost')
     ap.add_argument('--relax-why',help='approve-edit: for a change stopped on a relaxing word, where the word is and why it does not relax')
     ap.add_argument('--target-mode',choices=['100644','100755'],help='approve-edit: the mode the worker applies (default: the file\'s, or the candidate\'s for a new file)')
+    ap.add_argument('--approval-unused',action='append',default=[],metavar="'<repo>/<file>: <why>'",
+                    help='accept: a file this request\'s reviewer approved that will not be applied, with the reason (repeatable)')
     ap.add_argument('--date-from',help='edit-approvals: first day (YYYY-MM-DD, UTC)')
     ap.add_argument('--date-to',help='edit-approvals: last day (YYYY-MM-DD, UTC)')
     ap.add_argument('--wait',action='store_true',help='touching --path: return only when no earlier session holds the paths (background)')
@@ -5290,6 +5440,12 @@ def main():
         ev=json.loads(saved.read_text())
         if ev['source_policy']!=a.policy or ev['actor']['agent']!=a.agent or ev['actor']['session_id']!=a.session:
             raise ValueError('retry identity/policy differs from saved event')
+        if (ev.get('details') or '').splitlines()[:1]==[EDIT_APPROVAL_HEAD]:
+            # measured: an approval delivered by `retry` after a push race was refused at apply, because the guard counts
+            # only the approve-edit whose own result shows `posted <event id>`
+            raise ValueError('検収係の承認は retry では送らない: 守りの道具は、 approve-edit を打った結果そのものに posted が出た承認だけを'
+                             f' 数える (規則 = {EDIT_APPROVAL_DOC})。 同じ approve-edit をもう 1 度打つ (新しい event id になる。'
+                             ' この保存分は使わない)')
         proof=saved.with_suffix('.ack')
         try:
             receipt=json.loads(proof.read_text(encoding='utf-8'))
@@ -5363,6 +5519,9 @@ def main():
             elif ev['kind']=='accept' and a.policy=='ordinary':
                 selfl=self_review_line(a,events)   # the separate-reviewer refusal holds on a board without the form too
                 if selfl: ev['details']='\n'.join(x for x in (ev.get('details'),selfl) if x)
+            if ev['kind']=='accept' and a.policy=='ordinary' and cfg.get('audience')=='owner':
+                unused=accept_approval_lines(a,events,ws)
+                if unused: ev['details']='\n'.join(x for x in (ev.get('details'),*unused) if x)[:4000]
             elif ev['kind']=='revise' and a.policy=='ordinary':
                 mark=standing_mark_line(a,events)
                 if mark: ev['details']='\n'.join(x for x in (ev.get('details'),mark) if x)[:4000]
@@ -5553,6 +5712,8 @@ def main():
         return
     print('event_id='+ev['event_id']+'\ndelivery=pending (saved locally; wait for posted)',flush=True)
     landed=[]
+    if cfg.get('audience')=='owner' and a.policy=='ordinary' and a.request and (edit_cmd or a.command in {'accept','revise','claim'}):
+        mark_review_desk(a,a.root,review_desk_role(a,events))
     print('posted '+post(a.root,ev,landed=landed,ack_receipt=ack_receipt))
     print('Local view is a snapshot; use inbox --sync to read the latest remote state.')
     state=request_state_line(reduce_workflow(landed or same+[ev],view.now_utc()))

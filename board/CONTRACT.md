@@ -1055,13 +1055,35 @@ Write it as one simple command with literal paths (a line continuation `\` and a
 `&&`, `|`, other redirects, variables or substitution): the guard counts only that form as the reviewer's posting, and
 only when its tool result shows `posted <event id>` = let it finish in the foreground (a long tool timeout; a posting
 moved to the background leaves no such line in the transcript, and piping it into `tail` both breaks the form and can
-hide the line, measured). <a id="approval-needs-a-submission"></a>The approval answers a worker's submission, so a request addressed to the reviewer role itself cannot carry one: there the reviewer is the assignee (measured). A worker whose own finding leads to another protected edit, after its request was accepted or outside its scope, asks its requester for a new implementation request addressed to the worker's own role (`--stage implement --policy-ref <the policy file>`), claims it and submits the candidates there.
+hide the line, measured). When the post fails on a push race, type the same `approve-edit` again: `retry` does not
+deliver an approval (measured: one delivered by `retry` had no `posted` line of its own, and the guard refused it).
+<a id="approval-precheck"></a>Three checks say before the approval is written what the guard would say at `apply`
+(measured: approvals were refused at `apply`, stayed unused, and the owner was asked instead).
+(1) `approve-edit` asks the guard's own functions about the window's transcript, the candidate's directory, the
+delegated scope and the regions (claude-config `scripts/reviewer-approval-precheck.py` in the clone next to this
+engine) and refuses with the way out: pick the request up first, have the worker submit the candidate in a new
+directory, or, when the guard counts the candidate's name itself, leave the approval to another desk or the owner. When it cannot judge it says so, and the approval is written; the guard still checks everything. (2) In a
+window that acts as a review desk, claude-config's `hooks/guard-cli-form-guard.py` stops a command before it runs when
+the guard would count it as writing a candidate waiting for that desk (from the submission on, the pickup not
+needed) or, after the pickup, the file it applies to; only files the reviewer's approval can apply are watched. It also
+stops one that counts as writing the flat name of an existing file's candidate when nothing waits: the next submission
+of that file has the same name, and the guard reads a word whose directory it cannot tell by its name alone (measured:
+a command that only compared values in one review voided a later request's approval). The
+board marks such a window by itself (`~/.claude/state/review-desk/`, written by a standing request's claim, a pickup,
+an approval, an accept or a revise under the reviewer's role). `# [desk-write-ok: <why>]` in the command lets it run
+when the desk will not approve that submission. (3) The same hook stops an `approve-edit` typed in a form the guard
+does not count. <a id="approval-needs-a-submission"></a>The approval answers a worker's submission, so a request addressed to the reviewer role itself cannot carry one: there the reviewer is the assignee (measured). A worker whose own finding leads to another protected edit, after its request was accepted or outside its scope, asks its requester for a new implementation request addressed to the worker's own role (`--stage implement --policy-ref <the policy file>`), claims it and submits the candidates there.
 Approve the candidates of the worker's final submission: the board takes one submission
 at a time, so a partial submission made only to get an approval needs a `revise` before the final one can be posted
 (measured). <a id="approve-apply-then-accept"></a>Accept the request only after the worker has applied the approved
 file and committed it: the guard does not use an approval that a later accept, revise, withdrawal, release or
 reassignment of the same request follows, and an accepted request takes no new submission, so an accept written
-between the approval and the worker's apply leaves the file to be applied under a new request (measured). <a id="dependent-files-same-commit"></a>Files the guard does not protect but that depend on the protected change (tests that call what the candidate adds, the contract text that describes it, a mutant spec whose pairs name its lines) go into the submission as full candidates next to it and land in the same commit as the applied file, not before: committed first, the tests fail on the main branch until the protected file is applied, for every session that runs the suite meanwhile. Say so in the submission when the request's acceptance asks for the unprotected files to be committed. The guard counts only the reviewer's calls that write the file or the candidate: an editing tool on that
+between the approval and the worker's apply leaves the file to be applied under a new request (measured). `accept` on an
+owner board therefore refuses while a file this request's reviewer approved is not on the repository's published
+branch. It looks at files, not approvals: the last approval's candidate text, as the file is now or as a commit since the
+approval left it, whichever road applied it (an approval with a mistake in it, or one refused at `apply` and then
+applied on the owner's words, does not hold the request). A file that will not be applied is named with
+`--approval-unused '<repo>/<file>: <why>'`, kept on the acceptance. <a id="dependent-files-same-commit"></a>Files the guard does not protect but that depend on the protected change (tests that call what the candidate adds, the contract text that describes it, a mutant spec whose pairs name its lines) go into the submission as full candidates next to it and land in the same commit as the applied file, not before: committed first, the tests fail on the main branch until the protected file is applied, for every session that runs the suite meanwhile. Say so in the submission when the request's acceptance asks for the unprotected files to be committed. The guard counts only the reviewer's calls that write the file or the candidate: an editing tool on that
 file, and a shell command that names it (or a directory above it) as where something is written = the target of an
 output redirect (not `/dev/null` or a descriptor copy such as `2>&1`), the destination of a copy or move, an argument
 of a command that is not a reading form (a script, an interpreter, `sed -i`, a git command that can rewrite the
@@ -1257,7 +1279,7 @@ bound to the wrong item, and the agent acts on it in the same turn (measured). A
 answered questions into a one-line "done" (measured).
 
 ```sh
-python3 board_asks.py ask    --root <board> --about '<what it is about>' [--effect '<what changes>'] --text '<question>' --recommend '<answer>' --ground <why the owner> [--prior-term <word>... --prior '<earlier decisions, amounts, promises and where>'] [--key todo:<repo>:<id>] [--evidence <repo>@<rev>:<path>] [--reword '<what changed>' [--label H12]] [--negation-reason '<why>']
+python3 board_asks.py ask    --root <board> --about '<what it is about>' [--effect '<what changes>'] --text '<question>' --recommend '<answer>' --ground <why the owner> [--prior-term <word>... --prior '<earlier decisions, amounts, promises and where>'] [--key todo:<repo>:<id>] [--evidence <repo>@<rev>:<path>] [--candidate <repo>:<path>=<file>]... [--not-apply '<why>'] [--reword '<what changed>' [--label H12]] [--negation-reason '<why>']
 python3 board_asks.py answer --root <board> --label H12 --quote '<owner words>' --binding label|order|content|confirmed|guess [--reading '<one line>']
 python3 board_asks.py list   --root <board> [--open] [--session S] [--label H12 ...] [--block]
 python3 board_asks.py group-reading --root <board> [--session S] [--label H12 ...]
@@ -1320,6 +1342,26 @@ python3 board_asks.py digest --root <board> --session S
   A relative repo dir in the evidence is resolved from the board root and its parents before the validator sees it,
   and a repo found nowhere is refused (measured: the validator resolved it from the asking shell's directory, so the
   same evidence was judged free from one directory and "unreadable, asked anyway" from another).
+- <a id="approval-asks"></a>**An approval ask is composed by the tool.** A question whose predicate applies a candidate
+  to a protected file ("…を候補のとおり当ててよいですか", 差し替える・適用する; 入れる・足す・直す when the text or the
+  request says a candidate) gets its files from the candidates: those of the request in `--key request:<id>` (the flat
+  names `<repo>__<dir>__<file>` among its latest submission's deliverables, unless that submission was sent back), or
+  `--candidate <repo>:<path>=<absolute path of the full text>` for each file. The engine writes each file's name and
+  the first 12 characters of the candidate's SHA-256 into the block, sets the ground to `rule` (`protected` for a
+  manuscript) and the evidence, and leaves out, with a line to the asking side, the files that need no ruling, that a
+  reviewer approved, or that are already in. For a file only the window the owner talks to may apply (the entry
+  documents, permission settings, hook wiring: the validator's `own_window`) it adds "この窓で当ててよいですか", and
+  refuses a text that also says another window applies it. Type no values: one that matches no candidate is refused.
+  With no candidate the ask is refused, with the ways on: ask once the candidate exists, ask the policy first
+  (`--ground policy`; that answer applies nothing), or `--not-apply '<why>'` when the sentence is about something
+  else. A new candidate is a new question: an earlier answer under the same key does not stop it, and the open ask takes
+  the new values by `--reword`. Why: the write-time guard takes an answer as an approval only when one reply between the
+  owner's previous words and the answer shows the file's name and 8 or more characters of that value, and answers to
+  questions that did not show it were given a second time (measured). The Stop check covers the reply side: a
+  reply or a question box that says the owner's answer is awaited, while no reply since the owner last spoke shows an
+  open approval ask's names and values together, is sent back once per owner's turn with the `list --block` command; a
+  box that asks to apply a candidate without an approval ask in the ledger, and "「それも」 と一言ください。 当てます", are
+  sent back too (measured: both led to an answer that could not be recorded).
 - **A direction check** on every ask and reword with a recommended answer: when the question's final predicate
   negates the verb that the recommended answer's first word affirms (a question in the form "shall it not be applied
   to X?" recommended "apply"), the ask is refused and the agent restates the question as what changes on the owner's
@@ -1718,7 +1760,11 @@ python3 board_asks.py digest --root <board> --session S
   with its SHA-256, the requester shows the file name and that SHA-256 to the owner in its own window and sends the
   worker the owner's words and its session id, and the worker applies with the rule guard's `--owner-session` and
   `--quote` (the guard reads the requester's transcript and checks that a reply after the owner's previous message showed
-  the file and that SHA-256 = claude-config `conventions/agent-rule-ownership.md#approval`). Measured: the owner answered
+  the file and that SHA-256 = claude-config `conventions/agent-rule-ownership.md#approval`). The worker runs the guard's
+  `apply … --dry-run` in its own window before the submit and reports, per file, the regions that need approval and
+  whether the change meets the net for a request declined in that conversation (asked about in the worker's window from
+  the start), and while it waits it writes that it applies after the answer: "I will not put it in until the reply comes"
+  is read as declining the request, and that window never clears the mark (measured). Measured: the owner answered
   in the requester's window and then had to give the same answer again in the worker's window. So the requester writes
   each file name and SHA-256 head in the reply that asks, not in an earlier reply it points back to: once the owner has
   said something else in between, the earlier reply no longer counts and the guard does not record the answer

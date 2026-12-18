@@ -235,7 +235,7 @@
       "name": "検収係の受け取りが本人のものと分類しなかった理由の問いも立てる",
       "pairs": [
         [
-          "            if classes is not None and it['ground'] not in classes:",
+          "            if classes is not None and it['ground'] not in classes and not (it.get('files') and classes & set(JUDGED)):",
           "            if False:"
         ]
       ],
@@ -985,6 +985,198 @@
       ],
       "expect_fail": [
         "前の記録の当たり: path:行: の形を読めない行は丸ごと伏せる"
+      ]
+    },
+    {
+      "name": "承認の問い: 候補が無くても立てる",
+      "pairs": [
+        [
+          "        return it, NO_CANDIDATE.format(why=why)\n",
+          "        return it, ''\n"
+        ]
+      ],
+      "expect_fail": [
+        "候補の無い承認の問いは断り、 2 つの道を出す"
+      ]
+    },
+    {
+      "name": "承認の問い: 理由を替えない",
+      "pairs": [
+        [
+          "    ground = it.get('ground') if it.get('ground') in JUDGED else (",
+          "    ground = it.get('ground') if it.get('ground') else ("
+        ]
+      ],
+      "expect_fail": [
+        "依頼の候補のうち裁定の要る file だけを、 道具が問いに入れる"
+      ]
+    },
+    {
+      "name": "承認の問い: 裁定の要らない file も入れる",
+      "pairs": [
+        [
+          "        elif d.get('ok') is False and not it.get('denied'):",
+          "        elif False:"
+        ]
+      ],
+      "expect_fail": [
+        "依頼の候補のうち裁定の要る file だけを、 道具が問いに入れる"
+      ]
+    },
+    {
+      "name": "承認の問い: 問いの段に値を出さない",
+      "pairs": [
+        [
+          "            if r.get('files'):\n                # the guard",
+          "            if False and r.get('files'):\n                # the guard"
+        ]
+      ],
+      "expect_fail": [
+        "問いの段に名と SHA-256 の頭が出る"
+      ]
+    },
+    {
+      "name": "承認の問い: この窓の語を足さない",
+      "pairs": [
+        [
+          "    if own and not HERE_FORM.search(unquoted(text)):",
+          "    if False and own:"
+        ]
+      ],
+      "expect_fail": [
+        "この窓で当てる file には語を足す"
+      ]
+    },
+    {
+      "name": "承認の問い: 差し戻した提出の候補を使う",
+      "pairs": [
+        [
+          "    if any(e.get('kind') in ('revise', 'abandoned') for e in evs[last + 1:]):",
+          "    if False:"
+        ]
+      ],
+      "expect_fail": [
+        "差し戻した提出の候補では問わない"
+      ]
+    },
+    {
+      "name": "承認の問い: 検収係が承認した file も問う",
+      "pairs": [
+        [
+          "        elif sha in approved:\n",
+          "        elif False:\n"
+        ]
+      ],
+      "expect_fail": [
+        "検収係の承認と当て済みは問わない"
+      ]
+    },
+    {
+      "name": "承認の問い: 候補が変わっても同じ問いを出す",
+      "pairs": [
+        [
+          " and _shas(same) != _shas(it) and not it.get('reword'):",
+          " and False:"
+        ]
+      ],
+      "expect_fail": [
+        "候補が変わったら前の問いのまま出さない"
+      ]
+    },
+    {
+      "name": "承認の問い: 文の値を候補と照らさない",
+      "pairs": [
+        [
+          "    if stray:\n",
+          "    if False and stray:\n"
+        ]
+      ],
+      "expect_fail": [
+        "文に打った値が候補と合わなければ断る"
+      ]
+    },
+    {
+      "name": "承認の問い: 置き場の残りを知らせない",
+      "pairs": [
+        [
+          "        if near and len(near) <= 12:",
+          "        if False and near:"
+        ]
+      ],
+      "expect_fail": [
+        "候補を渡せば値が入り、 置き場の残りを知らせる"
+      ]
+    },
+    {
+      "name": "承認の問い: 前の方針の答えで止まる",
+      "pairs": [
+        [
+          "        prior = [a for a in prior if _shas(a) == _shas(it)]\n",
+          "        pass\n"
+        ]
+      ],
+      "expect_fail": [
+        "依頼の候補のうち裁定の要る file だけを、 道具が問いに入れる"
+      ]
+    },
+    {
+      "name": "返事の側: 値の無い答え待ちを見ない",
+      "pairs": [
+        [
+          "    if late:\n",
+          "    if False and late:\n"
+        ]
+      ],
+      "expect_fail": [
+        "値の無い「答え待ち」 を差し戻す"
+      ]
+    },
+    {
+      "name": "返事の側: 名と値をまたいで読む",
+      "pairs": [
+        [
+          "    for part in parts or ['']:\n",
+          "    for part in ['\\n'.join(parts)]:\n"
+        ]
+      ],
+      "expect_fail": [
+        "名と値が別々の返事に分かれていれば足りない"
+      ]
+    },
+    {
+      "name": "返事の側: 台帳を通らない欄を見ない",
+      "pairs": [
+        [
+          "    if asked and not mine and not any(",
+          "    if False and not any("
+        ]
+      ],
+      "expect_fail": [
+        "台帳を通らない承認の欄を差し戻す"
+      ]
+    },
+    {
+      "name": "返事の側: 答えの語を 1 つ求める文を見ない",
+      "pairs": [
+        [
+          "(owner_ask_in(para) or one_word_ask(para))",
+          "(owner_ask_in(para))"
+        ]
+      ],
+      "expect_fail": [
+        "答えの語を 1 つ求める文も、 印の無い問いに数える"
+      ]
+    },
+    {
+      "name": "返事の側: 窓を閉じる語の案内も数える",
+      "pairs": [
+        [
+          "    return bool(ONE_WORD_RE.search(para) and ONE_WORD_APPLY",
+          "    return bool(ONE_WORD_RE.search(para)) or bool(ONE_WORD_APPLY"
+        ]
+      ],
+      "expect_fail": [
+        "窓を閉じる語の案内は数えない"
       ]
     }
   ]

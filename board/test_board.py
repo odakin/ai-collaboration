@@ -22,6 +22,10 @@ _os.environ.setdefault(board.DELEGATION_CMD_ENV, json.dumps(['false']))
 # a role deliver in the background (CONTRACT.md#background-delivery); the tests expect the foreground post unless they
 # turn it on themselves (BackgroundDelivery), so the result does not depend on where they run.
 _os.environ.setdefault(board.BACKGROUND_DELIVERY_ENV, '0')
+# Nothing of the real machine: the checks before an approval answer "cannot judge" (test_board_approval_roundtrip.py turns
+# them on), and the marks of review windows go to a directory of this run (a session running the tests has a native id).
+_os.environ.setdefault(board.APPROVAL_PRECHECK_ENV, json.dumps(['false']))
+_os.environ.setdefault(board.REVIEW_DESK_STATE_ENV, tempfile.mkdtemp(prefix='board-desk-marks-'))
 
 
 def delegation_stub(roles, enabled=True):

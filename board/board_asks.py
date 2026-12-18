@@ -74,6 +74,15 @@ What it is:
   went out, and contradicted an earlier decision and quote that one search found. A prior record that names something
   without a word for the earlier decision's premise (its reason, whether it still holds) gets a warning on the asking
   side; the ask still stands (`prior_premise_note`, claude-config conventions/actor-attribution.md 17).
+- An **approval ask** (a question whose predicate applies a candidate to a protected file: "…を候補のとおり当ててよいですか")
+  is composed by the tool, not typed: the engine reads the candidates of the request its key names (the flat names
+  `<repo>__<dir>__<file>` among the latest submission's deliverables) or `--candidate`, keeps the files the validator
+  says need the owner, writes each file's name and the head of the candidate's SHA-256 into the block, sets the ground
+  to the rule / protected one, and adds the in-window phrase for a file only the window the owner is talking to may
+  apply. Without a candidate the ask is refused with the two ways out (ask after the candidate exists, or ask the
+  policy: that answer does not apply anything). Measured: the owner answered approvals that carried no name and value, or
+  carried them under a ground the Stop check does not watch, and the write-time guard could not take the answer, so
+  the owner was asked again (CONTRACT.md#approval-asks).
 - A **withdraw** closes an ask decided elsewhere. **shown** records which asks a session displayed.
 
 Store: an append-only JSON-lines ledger local to the board checkout and shared by every session on the machine
@@ -90,6 +99,7 @@ CLI:
                                    [--evidence <repo>@<rev>:<path>] [--applied] [--denied '<guard's reason>']
                                    [--reask '<what changed>'] [--reword '<what changed>' [--label H12]]
                                    [--negation-reason '<why>']
+                                   [--candidate <repo>:<path>=<absolute path of the full text>]... [--not-apply '<why>']
                                    [--project P] [--json]
     python3 board_asks.py answer   --root <board> --label H12 [--label …] --quote '<owner words>'
                                    --binding label|order|content|confirmed|guess
@@ -122,6 +132,9 @@ import sys
 import tempfile
 import unicodedata
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import board_candidates as bcand  # noqa: E402
 
 try:
     import fcntl
@@ -295,7 +308,7 @@ def state(recs):
                 a.setdefault('rewords', []).append({'from': a['text'], 'from_recommend': a.get('recommend', ''),
                                                     'reason': r.get('reason', ''), 'created_at': r.get('created_at', '')})
                 a['text'] = r.get('text') or a['text']
-                for k in ('recommend', 'about', 'effect', 'prior', 'prior_terms', 'prior_hits'):
+                for k in ('recommend', 'about', 'effect', 'prior', 'prior_terms', 'prior_hits', 'files', 'evidence', 'ground'):
                     if r.get(k):
                         a[k] = r[k]
                 a['groupable'] = r.get('groupable') is True
@@ -810,6 +823,237 @@ def _me(session):
     return session or os.environ.get('CLAUDE_CODE_SESSION_ID') or os.environ.get('CODEX_THREAD_ID') or 'unknown'
 
 
+# ---------- asks that apply a candidate to a protected file (CONTRACT.md#approval-asks) ----------
+#
+# The write-time guard records the owner's answer as the approval of a candidate only when the reply before the answer
+# shows the file's name and the head of the candidate's SHA-256. Measured: answers could not be
+# recorded (no name and value, values typed under a ground the Stop check does not watch, a re-listing that dropped
+# them, a question outside the ledger) and the owner answered each of them again. So the tool reads the candidates and
+# writes the names and values; a question with no candidate yet is refused before the owner sees it.
+
+# 当てる・差し替える・適用する = 候補を当てる語。 入れる・足す・直す … は、 候補の話だと分かるときだけ当てる形に数える
+_APPLY = r'(?:当て|差し替え|差しかえ|適用し?)'
+_PUT = r'(?:入れ|足し?|直し?|書き換え|置き換え|反映し?|加え|変え)'
+_MAY = r'(?:て(?:も)?(?:よい|良い|いい|よろしい)(?:です)?か|(?:す|る|ます|します|する)か(?![らたもなし]))'
+APPLY_PRED = re.compile(_APPLY + _MAY)
+PUT_PRED = re.compile(_PUT + _MAY)
+APPLY_WORD = re.compile(r'(?<!割り)(?<!引き)(?:当てる|当てて|当てます|差し替え)')
+# what makes such a predicate a question about a protected file's candidate ("声の大きさを揃える処理を当てるか" is not one)
+APPLY_CONTEXT = re.compile(r'候補|SHA-?256|守りの道具|守られた|保護された|規則の文書|(?:CLAUDE|AGENTS)\.md|settings[\w.-]*\.json'
+                           r'|配線|\bhooks?\b|\bguard\b', re.I)
+# a manuscript's protected part may be shown as a table of edits instead of a value (agent-rule-ownership.md
+# #owner-answer-in-another-window 4 b), so a question about one without a candidate is left as it is
+MANUSCRIPT = re.compile(r'原稿(?:に|の|を)|\.tex(?![A-Za-z])')
+# "この窓で当ててよいか": the phrase an owner's window reads as the permission to apply there; the verb follows it closely
+HERE_FORM = re.compile(r'(?:この窓|ここ)(?:の中)?で(?!は)[^。？?\n、を]{0,12}?(?:' + _APPLY[3:-1] + '|' + _PUT[3:-1] + ')')
+HERE_EITHER = re.compile(r'それとも|または|worker|ワーカー|子の窓|別の窓', re.I)
+# a value typed for a file or a candidate (not a window's or a commit's id elsewhere in the sentence)
+TYPED_VALUE = re.compile(r'(?:SHA-?256(?:\s*の頭)?\s*(?:は|=|＝|:|：)?\s*|候補(?:の(?:頭|全文|SHA-?256)(?:の頭)?)?\s*(?:は|=|＝|:|：)?\s*'
+                         r'|[\w-]\.(?:py|sh|md|json|ya?ml|toml|tex|rules|conf)\s*(?:[(（]\s*)?(?:=|＝|:|：)?\s*)([0-9a-f]{8,64})(?![0-9A-Za-z])')
+APPROVAL_HEAD_LINE = 'edit-approval: 1'      # board.py approve-edit: a reviewer's approval of one candidate
+JUDGE_WORKERS = 6
+
+
+def _shas(a):
+    """The candidates an ask names, as a comparable set (empty for an ask that applies nothing)."""
+    return {f"{f.get('repo')}/{f.get('path')}@{f.get('sha')}" for f in (a.get('files') or []) if isinstance(f, dict)}
+
+
+def approval_need(a):
+    """(file names, SHA-256 heads) an approval ask's reply must show: the tool's own list, else the ones typed in the text
+    (an ask made before the tool wrote them)."""
+    files = [f for f in (a.get('files') or []) if isinstance(f, dict)]
+    if files:
+        return (list(dict.fromkeys(os.path.basename(str(f.get('path') or '')) for f in files)),
+                [str(f.get('sha') or '')[:12] for f in files])
+    return approval_parts(a.get('text', ''))
+
+
+def apply_form(text, live=False):
+    """Whether the question asks to apply a candidate. `live` = the request it names has candidates waiting."""
+    t = unquoted(text or '')
+    ctx = bool(APPLY_CONTEXT.search(t)) or bool(approval_parts(t)[1])
+    if APPLY_PRED.search(t):
+        return ctx or live
+    if not PUT_PRED.search(t):
+        return False
+    if APPLY_WORD.search(t) and ctx:
+        return True          # "守りの道具 2 つを直してよいですか (… の後に当てる)": the answer would be used to apply
+    return bool(re.search(r'候補|SHA-?256', t)) or bool(approval_parts(t)[1]) or (live and bool(re.search('入れ' + _MAY, t)))
+
+
+def _bases(root):
+    """Directories that may hold the repositories a candidate's flat name begins with: the board root's parents."""
+    if not root:
+        return [Path.cwd()]
+    r = Path(root).expanduser().resolve()
+    return list(r.parents)[:3] or [r]
+
+
+def request_candidates(root, request_id):
+    """([(repo dir, path, candidate file)], SHA-256 values a reviewer already approved, why there is none) of the latest
+    submission of a request on this board that still stands (not sent back since)."""
+    f = _request_file(root, request_id)
+    if f is None:
+        return [], set(), f'依頼 {request_id} の event が手元の掲示板に無い'
+    evs = bcand.thread_events(f.parent, request_id)
+    last = next((i for i in range(len(evs) - 1, -1, -1) if evs[i].get('kind') == 'submit'), None)
+    if last is None:
+        return [], set(), 'この依頼には提出がまだ無い'
+    if any(e.get('kind') in ('revise', 'abandoned') for e in evs[last + 1:]):
+        return [], set(), 'この依頼の最後の提出は差し戻されている (直した候補の提出がまだ無い)'
+    out = bcand.candidates(evs[last].get('deliverables'), _bases(root))
+    ok = {m.group(1) for e in evs[last + 1:] if (e.get('details') or '').startswith(APPROVAL_HEAD_LINE)
+          for m in [re.search(r'^candidate-sha256: ([0-9a-f]{64})$', e['details'], re.M)] if m}
+    return out, ok, '' if out else '最後の提出に候補の全文 (`<repo>__<dir>__<file>` の名の file) が無い'
+
+
+def _candidate_args(given, bases):
+    """--candidate values -> [(repo dir, path, file)]: `<repo>:<path>=<file>`, or a file with a flat name."""
+    out = []
+    for g in given:
+        head, sep, cand = g.partition('=')
+        repo, sep2, rel = head.partition(':')
+        if sep and sep2 and repo and rel:
+            p = Path(os.path.expanduser(cand))
+            base = Path(os.path.expanduser(repo)) if os.path.isabs(os.path.expanduser(repo)) else \
+                next((b / repo for b in bases if (b / repo / '.git').exists()), None)
+            hit = (base, rel.lstrip('/')) if base is not None else None
+        else:
+            p = Path(os.path.expanduser(g))
+            hit = bcand.flat_target(p.name, bases)
+        if hit is None or not p.is_absolute() or not p.is_file():
+            raise ValueError(f'--candidate「{g[:160]}」 は <repo>:<repo の中の path>=<候補の全文の絶対 path> か、'
+                             ' `<repo>__<dir>__<file>` の名の候補の絶対 path')
+        out.append((hit[0], hit[1], p))
+    return out
+
+
+def _text_of(p):
+    """A file's text with newlines unified, as the guard reads a candidate (None when it is not UTF-8 text)."""
+    try:
+        return Path(p).read_text(encoding='utf-8')
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _judge_candidate(v, repo, rel, cand, session):
+    """The validator's answer about one candidate ({} when it cannot judge: the file then stays in the question)."""
+    if not v.exists():
+        return {}
+    args = [sys.executable, str(v), '--ground', 'rule', '--evidence', f'{repo}@candidate={cand}:{rel}']
+    args += ['--session', session] if session and session != 'unknown' else []
+    try:
+        p = subprocess.run(args, capture_output=True, text=True, timeout=VALIDATOR_TIMEOUT)
+        d = json.loads((p.stdout or '').strip().splitlines()[-1])
+        return d if isinstance(d, dict) else {}
+    except (subprocess.TimeoutExpired, ValueError, OSError, IndexError):
+        return {}
+
+
+NO_CANDIDATE = ('当てる候補が見つからない ({why})。 この形のまま答えをもらっても、 守りの道具は承認として受けない (答えの直前の返事に、'
+                ' file の名と候補の SHA-256 の頭が要る = 本人がもう 1 度答えることになる)。 次のどれかにする: (1) 候補ができてから 1 回で'
+                ' 問う = --key request:<依頼の id> (提出の候補を道具が読む) か --candidate <repo>:<path>=<候補の全文の絶対 path> /'
+                ' (2) 候補の前に形を決めてもらう = --ground policy で「〜の形に直す方針でよいですか」 と聞く (当てる・差し替えると'
+                '書かない。 その答えは候補を当てる承認には使えない) / (3) 守られた file を当てる話でない = --not-apply \'<何の話か>\'')
+
+
+def approval_item(root, it, st=None, session=None, validator=None):
+    """(item, refusal). An ask that applies a candidate gets its files, values, ground, evidence and in-window phrase from
+    the candidates themselves; any other ask comes back as it is. An ask whose earlier wording carried files keeps them
+    under a reword (the new text may not repeat the verb)."""
+    text = (it.get('text') or '').strip()
+    if it.get('ground') == 'outbound' or (it.get('not_apply') or '').strip():
+        return it, ''
+    old = (st or {}).get(it.get('target') or '') or {}
+    keys = [k for k in (it.get('keys') or old.get('keys') or []) if k]
+    if it.get('reword') and not old:
+        old = next((a for a in (st or {}).values() if a.get('status') == 'open' and keys and set(keys) & set(a.get('keys') or [])), {})
+    bases = _bases(root)
+    rid = next((k.split(':', 1)[1].split('#', 1)[0].split(':', 1)[0] for k in keys if k.startswith('request:')), '')
+    evidence = it.get('evidence') or ''
+    cands, approved, why = [], set(), '依頼の key も --candidate も無い'
+    try:
+        cands = _candidate_args(it.get('candidates') or [], bases)
+    except ValueError as e:
+        return it, str(e)
+    if not cands and rid:
+        cands, approved, why = request_candidates(root, rid)
+    live = bool(cands)
+    if not cands and (m := re.fullmatch(r'(.+?)@candidate=(.+):([^:]+)', evidence)):
+        resolved, err = _resolve_evidence(evidence, root)
+        if not err:
+            m = re.fullmatch(r'(.+?)@candidate=(.+):([^:]+)', resolved)
+            cands = [(Path(m.group(1)), m.group(3), Path(os.path.expanduser(m.group(2))))]
+    if not cands and old.get('files'):
+        cands = [(next((b / f['repo'] for b in bases if (b / f['repo'] / '.git').exists()), bases[0] / f['repo']), f['path'],
+                  Path(f['candidate'])) for f in old['files'] if Path(str(f.get('candidate') or '')).is_file()]
+    if not (it.get('candidates') or old.get('files') or apply_form(text, live)):
+        return it, ''
+    if not cands:
+        if MANUSCRIPT.search(unquoted(text)) or evidence.endswith('.tex'):
+            return it, ''
+        return it, NO_CANDIDATE.format(why=why)
+    v = Path(validator) if validator else _validator()
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(JUDGE_WORKERS) as ex:
+        verdicts = list(ex.map(lambda c: _judge_candidate(v, *c, session), cands))
+    files, free, reviewed, landed, unread = [], [], [], [], []
+    for (repo, rel, cand), d in zip(cands, verdicts):
+        name, body = f'{repo.name}/{rel}', _text_of(cand)
+        if body is None:
+            unread.append(name)
+            continue
+        sha = hashlib.sha256(body.encode('utf-8')).hexdigest()
+        if _text_of(repo / rel) == body:
+            landed.append(name)
+        elif sha in approved:
+            reviewed.append(name)
+        elif d.get('ok') is False and not it.get('denied'):
+            free.append(name)
+        else:
+            files.append({'repo': repo.name, 'path': rel, 'sha': sha, 'candidate': str(cand),
+                          'own_window': d.get('own_window') is True, '_evidence': f'{repo}@candidate={cand}:{rel}'})
+    side = [s for s in (free and '本人の裁定の要らない file (問わずに当てる): ' + '・'.join(free),
+                        reviewed and '検収係が承認した file (その承認で当てる): ' + '・'.join(reviewed),
+                        landed and 'もう当たっている file: ' + '・'.join(landed),
+                        unread and '⚠️ text として読めない候補 (問いに入れていない): ' + '・'.join(unread)) if s]
+    if not files:
+        return it, '本人に当ててよいかを問う file が残らない。 ' + ' / '.join(side)
+    # a value typed in the text must be one of the candidates (measured: a question named two files and gave the
+    # evidence of one)
+    typed = TYPED_VALUE.findall(unicodedata.normalize('NFKC', text))
+    stray = [h for h in typed if not any(f['sha'].startswith(h) for f in files)]
+    if stray:
+        return it, (f'文に書いた値 {" ".join(stray[:3])} が、 どの候補の SHA-256 とも合わない (候補 = '
+                    + '、 '.join(f"{f['repo']}/{f['path']} {f['sha'][:12]}" for f in files)
+                    + ')。 値は道具が問いに入れるので、 文には書かない。 ほかの file も当てるなら --candidate に足す')
+    if it.get('candidates'):
+        # the candidate's own directory holds another file that is not in the question (measured: the answer covered the
+        # tool and not its test, and the owner answered once more)
+        known = {Path(c).resolve() for _, _, c in cands}
+        near = sorted({x.name for _, _, c in cands for x in c.parent.iterdir()
+                       if x.is_file() and x.resolve() not in known and not x.name.startswith('.')})
+        if near and len(near) <= 12:
+            side.append('⚠️ 候補の置き場に、 この問いに入っていない file がある (同じ答えで当てるなら --candidate に足して --reword): '
+                        + '・'.join(near))
+    own = [f for f in files if f['own_window']]
+    if own and not HERE_FORM.search(unquoted(text)):
+        names = '・'.join(dict.fromkeys(os.path.basename(f['path']) for f in own))
+        text = text.rstrip('。？? 　') + (f'。 そのうち {names} は、 この窓で当ててよいですか' if len(own) < len(files) else
+                                        f'。 {names} は、 この窓で当ててよいですか')
+    if own and HERE_EITHER.search(unquoted(text)):
+        return it, ('この窓でしか当てられない file (' + '・'.join(f"{f['repo']}/{f['path']}" for f in own) + ') があるのに、 文に「worker」'
+                    '「別の窓」 の類の語がある = 「この窓で当ててよい」 という答えと読めなくなる。 だれが当てるかを文から外して立て直す')
+    ground = it.get('ground') if it.get('ground') in JUDGED else (
+        'protected' if all(f['path'].endswith('.tex') for f in files) else 'rule')
+    if it.get('ground') not in (ground, None, ''):
+        side.append(f'理由を {it.get("ground")} から {ground} に替えた (候補を当てる承認の問い)')
+    first = files[0]['_evidence']
+    return dict(it, text=text, ground=ground, evidence=first, approval_note=' / '.join(side),
+                files=[{k: x for k, x in f.items() if not k.startswith('_')} for f in files]), ''
+
+
 REWORD_LABEL_ONLY = re.compile(r'\s*〔?(?:問\s*)?([A-Z]\d{1,5})〕?\s*')
 
 
@@ -850,6 +1094,10 @@ def _decide(root, st, it, me, mine=None):
     text = (it.get('text') or '').strip()[:MAX_TEXT]
     keys = [k for k in (it.get('keys') or []) if k]
     prior = [a for a in st.values() if a['status'] == 'answered' and keys and set(keys) & set(a.get('keys') or [])]
+    if it.get('files'):
+        # an approval is for the candidates it names: an answer given before, to the policy or to another candidate, is
+        # not this question's answer, so the same request key does not stop it
+        prior = [a for a in prior if _shas(a) == _shas(it)]
     if prior and not it.get('reask'):
         a = max(prior, key=lambda a: _last_settled(a).get('created_at', ''))
         ans = _last_settled(a)
@@ -894,10 +1142,14 @@ def _decide(root, st, it, me, mine=None):
     if why:
         return 'refused', {'status': 'refused', 'text': text, 'message': why}
     if same:
-        if _norm(same['text']) == _norm(text):
+        if _norm(same['text']) == _norm(text) and _shas(same) != _shas(it) and not it.get('reword'):
+            return 'refused', {'status': 'refused', 'text': text, 'label': same['label'], 'message': (
+                f'同じ文の承認の問い 〔問 {same["label"]}〕 が開いているが、 候補の中身が変わった = 前に見せた値への答えは使えない。'
+                ' --reword \'候補を作り直した\' を付けて、 新しい値で出し直す')}
+        if _norm(same['text']) == _norm(text) and not it.get('reword'):
             return 'reused', {'status': 'reused', 'label': same['label'], 'text': same['text'], 'recommend': same.get('recommend', ''),
                               'ground': same.get('ground', ''), 'about': same.get('about', ''), 'effect': same.get('effect', ''),
-                              'prior': same.get('prior', ''),
+                              'prior': same.get('prior', ''), 'files': same.get('files') or [],
                               'message': '同じ問い (同じ key・同じ文) が開いている = 新しく立てずにその印で問う'}
         if it.get('reword'):
             # the same question in other words keeps its label (measured: re-asking under a new label changed the
@@ -909,8 +1161,11 @@ def _decide(root, st, it, me, mine=None):
             prob = about_problem(about, text) or prior_problem(same.get('ground'), prior, terms)
             if prob:
                 return 'refused', {'status': 'refused', 'text': text, 'label': same['label'], 'message': prob}
-            return 'reworded', {'status': 'reworded', 'label': same['label'], 'text': text, 'ground': same.get('ground', ''),
-                                'groupable': it.get('groupable') is True, 'evidence': same.get('evidence'),
+            return 'reworded', {'status': 'reworded', 'label': same['label'], 'text': text,
+                                'ground': it['ground'] if it.get('files') else same.get('ground', ''),
+                                'files': it.get('files') or [], 'approval_note': it.get('approval_note') or '',
+                                'groupable': it.get('groupable') is True,
+                                'evidence': it['evidence'] if it.get('files') else same.get('evidence'),
                                 'denied': same.get('denied'), 'applied': same.get('applied'),
                                 'recommend': (it.get('recommend') or same.get('recommend') or '').strip()[:MAX_TEXT],
                                 'about': about, 'effect': (it.get('effect') or same.get('effect') or '').strip()[:MAX_TEXT],
@@ -931,7 +1186,7 @@ def _decide(root, st, it, me, mine=None):
         rids = [k.split(':', 1)[1].split('#', 1)[0] for k in keys if k.startswith('request:')]
         if rids:
             classes = _review_classes(root, rids[0])
-            if classes is not None and it['ground'] not in classes:
+            if classes is not None and it['ground'] not in classes and not (it.get('files') and classes & set(JUDGED)):
                 return 'refused', {'status': 'refused', 'text': text, 'message': (
                     f'依頼 {rids[0]} の検収係の受け取りは、 本人に回す問いとして {it["ground"]} を挙げていない'
                     f' (挙げたのは: {", ".join(sorted(classes)) or "なし"})。 検収係が決めた答え (受け取りの review-decided) で進める。'
@@ -966,6 +1221,10 @@ def ask(root, items, *, session=None, agent='claude', project='', path=None, val
     st0 = state(recs0)
     mine0 = _mine(recs0, me)
     for it in items:
+        it, why = approval_item(root, it, st0, me, validator=validator)
+        if why:
+            pre.append(('refused', {'status': 'refused', 'text': (it.get('text') or '').strip()[:MAX_TEXT], 'message': why}, None, None))
+            continue
         kind, payload = _decide(root, st0, it, me, mine0)
         if kind in ('ask', 'reworded'):
             if payload.get('groupable') and not _groupable(payload):
@@ -1023,6 +1282,8 @@ def ask(root, items, *, session=None, agent='claude', project='', path=None, val
                             'reason': payload['reason'][:MAX_TEXT], 'session': me, 'created_at': now_iso()})
                 if payload.get('groupable'):
                     new[-1]['groupable'] = True
+                if payload.get('files'):
+                    new[-1].update(files=payload['files'], evidence=payload['evidence'], ground=payload['ground'])
                 if payload.get('negation_reason'):
                     new[-1]['negation_reason'] = payload['negation_reason']
                 new.append({'type': 'shown', 'labels': [payload['label']], 'session': me, 'created_at': now_iso()})
@@ -1049,10 +1310,15 @@ def ask(root, items, *, session=None, agent='claude', project='', path=None, val
                 rec['negation_reason'] = payload['negation_reason']
             if payload.get('groupable'):
                 rec['groupable'] = True
+            if payload.get('files'):
+                rec['files'] = payload['files']
+            if payload.get('not_apply'):
+                rec['not_apply'] = payload['not_apply'][:MAX_TEXT]
             new.append(rec)
             out.append({'status': 'made', 'label': label, 'text': rec['text'], 'recommend': rec['recommend'], 'message': msg,
                         'ground': rec['ground'], 'about': rec['about'], 'effect': rec['effect'], 'prior': rec.get('prior', ''),
                         'prior_note': payload.get('prior_note', ''), 'prior_lines': payload.get('prior_lines') or [],
+                        'files': rec.get('files') or [], 'approval_note': payload.get('approval_note', ''),
                         'sibling_note': payload.get('sibling_note', '')})
         _append(p, new)
     return out
@@ -1071,6 +1337,11 @@ def format_block(results):
             if r.get('effect'):
                 lines.append(f"　変えると: {r['effect']}")
             lines.append(f"{r['text']} 〔問 {r['label']}〕")
+            if r.get('files'):
+                # the guard takes an answer as the approval of a candidate only when the reply before it shows the file's
+                # name and 8 or more characters of this value (claude-config agent-rule-ownership.md#approval)
+                lines.append('　当てる file と、 候補の SHA-256 の頭:')
+                lines += [f"　- {f['repo']}/{f['path']} = {f['sha'][:12]}" for f in r['files']]
             if r.get('prior'):
                 lines.append(f"　前の記録: {r['prior']}")
             if r.get('recommend'):
@@ -1867,6 +2138,68 @@ def turn_window(transcript, tail_bytes=4 << 20):
     return text, own
 
 
+# the reply says the owner's answer is awaited, or says which word to answer with
+WAITING_RE = re.compile(r'答え(?:を|の)?\s*(?:お)?待|答えをお願い|待っている問い|返事を?待|承認待ち|承認が(?:要|必要)|で答えて(?:ください|もらえ)|お答えください')
+# "これも含めてよければ 「それも」 と一言ください。 当てます": a word to answer with, in a paragraph about applying something,
+# asks the owner whatever its sentence looks like (the same form asks to close a window far more often: those are left out)
+ONE_WORD_RE = re.compile(r'「[^「」\n]{1,20}」\s*(?:と|で|を)?\s*(?:一言|ひとこと)(?:だけ)?\s*(?:ください|下さい|お願い|いただ|もらえ)')
+ONE_WORD_APPLY = re.compile(r'当て(?:る|て|ます)|差し替え(?:る|ます)|入れ(?:る|ます)')
+
+
+def reply_parts(transcript, tail_bytes=4 << 20):
+    """(parts, boxes, key) since the owner's last words: each assistant text and each question box (its recap and ask) as
+    one part, the boxes' asks, and a key of those words. One part is the unit the write-time guard reads: a file's name in
+    one reply and its value in the next do not make an approval."""
+    parts, boxes, key = [], [], ''
+    try:
+        with open(transcript, 'rb') as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - tail_bytes))
+            data = f.read().decode('utf-8', 'replace').splitlines()
+    except OSError:
+        return parts, boxes, key
+    for line in data:
+        with contextlib.suppress(ValueError):
+            rec = json.loads(line)
+            if not isinstance(rec, dict) or rec.get('isSidechain'):
+                continue
+            role, texts = _texts(rec)
+            if role == 'user' and any(tx.strip() and not tx.lstrip().startswith(NOT_HUMAN) for tx in texts):
+                parts, boxes, key = [], [], str(rec.get('timestamp') or rec.get('uuid') or '') + _norm(' '.join(texts))[:80]
+            if role != 'assistant':
+                continue
+            parts += [tx for tx in texts if tx.strip()]
+            content = (rec.get('message') or {}).get('content')
+            for b in content if isinstance(content, list) else []:
+                if isinstance(b, dict) and b.get('type') == 'tool_use' and str(b.get('name', '')).endswith('wrap_up'):
+                    inp = b.get('input') if isinstance(b.get('input'), dict) else {}
+                    parts.append(' '.join(str(inp.get(k) or '') for k in ('recap', 'ask')))
+                    if str(inp.get('ask') or '').strip():
+                        boxes.append(str(inp['ask']))
+    return parts, boxes, key
+
+
+def one_word_ask(para):
+    return bool(ONE_WORD_RE.search(para) and ONE_WORD_APPLY.search(unquoted(para)) and not ROUTED_RE.search(unquoted(para)))
+
+
+def approval_unshown(a, parts):
+    """What no single part shows of an approval ask's file names and values ([] = one part shows them all, or the ask
+    carries none)."""
+    names, heads = approval_need(a)
+    if not heads:
+        return []
+    best = None
+    for part in parts or ['']:
+        t = unicodedata.normalize('NFKC', part)
+        miss = [n for n in names if n not in t] + [h[:8] for h in heads if h[:8] not in t.lower()]
+        if not miss:
+            return []
+        best = miss if best is None or len(miss) < len(best) else best
+    return best
+
+
 def _content_words(text):
     """Words that name an ask's content (runs of kanji / katakana of 2+, latin words of 3+, dates) from its first 60 chars."""
     t = unicodedata.normalize('NFKC', text or '')[:60]
@@ -2285,7 +2618,7 @@ def approval_gaps(text, st):
     open_judged = [lb for lb, a in st.items() if a.get('status') == 'open' and a.get('ground') in JUDGED]
     gaps = []
     for lb in mentioned_labels(t, open_judged):
-        names, heads = approval_parts(st[lb].get('text', ''))
+        names, heads = approval_need(st[lb])
         if not heads:
             continue
         miss = [n for n in names if n not in t] + [h[:8] for h in heads if h[:8] not in tl]
@@ -2362,7 +2695,7 @@ def hook_stop(root, data, path=None):
             under_third = third_party_list(para, names)
         elif not (under_third and LIST_ITEM_RE.match(first)):
             under_third = False
-        if (owner_ask_in(para) and not BLOCK_RE.search(para) and not bare_labels(para, sorted(allowed))
+        if ((owner_ask_in(para) or one_word_ask(para)) and not BLOCK_RE.search(para) and not bare_labels(para, sorted(allowed))
                 and not under_third):
             k = _key('loose', para)
             if k not in seen and k not in new:
@@ -2408,6 +2741,37 @@ def hook_stop(root, data, path=None):
                     f' ({shown})。 このままでは本人が答えても承認として記録できない (守りの道具は、 答えの直前の返事に file ごとの名と'
                     f' 頭があるときだけ答えを承認と読む)。 python3 {here} list --block --label <印> が出す問いの段を要約せずに貼る'
                     ' 短い追記にする (CONTRACT.md#owner-asks)')
+    here = Path(__file__).resolve()
+    parts, boxes, owner_key = reply_parts(tp)
+    approvals = [lb for lb in shown_by(recs, session) if lb in st and st[lb].get('ground') in JUDGED and approval_need(st[lb])[1]]
+    mine = [lb for lb in approvals if st[lb].get('status') == 'open']
+    asked = [b for b in boxes if apply_form(b) and not MANUSCRIPT.search(unquoted(b))]
+    if asked and not mine and not any(approval_unshown(st[lb], parts) == [] for lb in approvals):   # answered in this turn
+        # measured: a box asked whether to apply one file by its value, the same change's test was not named, and the
+        # owner's one word could not be recorded for it
+        k = _key('box', asked[-1])
+        if k not in seen and k not in new:
+            new.append(k)
+            msgs.append(f'次の一手の欄で、 候補を当ててよいかを聞いている (「{asked[-1][:60]}」) のに、 台帳に承認の問いが無い。'
+                        f' 当てる file の名と値は道具が入れる: python3 {here} ask --root <掲示板> --about \'…\' --text'
+                        ' \'…を候補のとおり当ててよいですか\' --recommend 当てる --ground rule と、 --key request:<依頼の id> か'
+                        ' --candidate <repo>:<path>=<候補の全文の絶対 path> (全部の file)。 出た段を短い追記に貼り、 箱を出し直す'
+                        ' (CONTRACT.md#approval-asks)')
+    late = []
+    named = {lb for lb, _ in approval_gaps(text, st)}     # sent back above (once) by the label the reply names
+    if asked or WAITING_RE.search(unquoted(prose_only(text)) + '\n' + '\n'.join(p for p in parts[-2:])):
+        for lb in mine:
+            miss = approval_unshown(st[lb], parts)
+            k = _key('wait', lb + ',' + owner_key + ',' + ','.join(miss))
+            if miss and lb not in named and k not in seen and k not in new:
+                new.append(k)
+                late.append((lb, miss))
+    if late:
+        shown = '、 '.join(f'{st[lb]["text"][:40]}… ({lb}) の {" ".join(m[:6])}' for lb, m in late[:3])
+        msgs.append(f'当ててよいかの答えを待っていると書いたが、 本人が最後に話した後の返事のどれにも、 その問いの file の名と候補の SHA-256 の'
+                    f'頭がそろっていない ({shown})。 今答えをもらっても、 守りの道具は承認と読まない (見るのは本人の前の発言より後の返事'
+                    f'だけ)。 python3 {here} list --root <掲示板> --block ' + ' '.join(f'--label {lb}' for lb, _ in late[:6])
+                    + ' が出す段を、 要約せずに短い追記に貼る (CONTRACT.md#approval-asks)')
     if loose or uses:
         msgs.append(BOX_WORDS_NOTE)
     if not msgs:
@@ -2489,6 +2853,10 @@ def main(argv=None):
                          ' の問いに要る。 無ければ \'無し (見た範囲 = …)\'')
     ap.add_argument('--prior-term', action='append', default=[],
                     help='前の記録を引いた主題の語 (複数可、 全部の問いに共通)。 掲示板が名指す検索をこの語で回す')
+    ap.add_argument('--candidate', action='append', default=[], metavar='<repo>:<path>=<file>',
+                    help='当てる承認の問いの候補 (<repo>:<repo の中の path>=<候補の全文の絶対 path>、 複数可)。 file の名と SHA-256 の頭は道具が'
+                         '問いに入れる。 --key request:<id> の提出に候補が在れば要らない')
+    ap.add_argument('--not-apply', default='', help='候補を当てる承認の問いに読める文だが、 そうでない理由 (問いに残す)')
     ap.add_argument('--applied', action='store_true')
     ap.add_argument('--groupable', action='store_true', help=GROUPABLE_HELP)
     ap.add_argument('--reask', default='', help='同じ問いに本人の答えが既にあっても問い直す理由 (何が変わったか)')
@@ -2525,6 +2893,8 @@ def main(argv=None):
             n = len(a.text)
             if not n or len(a.ground) not in (1, n) or len(a.recommend) not in (0, n) or len(a.evidence) not in (0, 1, n):
                 raise ValueError('--text を 1 つ以上。 --ground は 1 つ (全部に同じ) か --text と同じ数、 --recommend は --text と同じ数')
+            if n > 1 and a.candidate:
+                raise ValueError('--candidate は問い 1 つずつに付ける (--text を 1 つにして呼び分ける)')
             if n > 1 and a.key:
                 raise ValueError('key は問い 1 つずつに付ける (--text を 1 つにして呼び分ける)')
             if any(len(v) not in (0, n) for v in (a.about, a.effect, a.prior)):
@@ -2536,6 +2906,7 @@ def main(argv=None):
                       'evidence': (a.evidence[i] if len(a.evidence) == n else (a.evidence[0] if a.evidence else '')),
                       'about': a.about[i] if a.about else '', 'effect': a.effect[i] if a.effect else '',
                       'prior': a.prior[i] if a.prior else '', 'prior_terms': a.prior_term,
+                      'candidates': a.candidate, 'not_apply': a.not_apply,
                       'applied': a.applied, 'groupable': a.groupable, 'reask': a.reask, 'denied': a.denied, 'reword': a.reword,
                       'target': a.label[0] if a.label else '',
                       'not_from_review': a.not_from_review, 'negation_reason': a.negation_reason}
@@ -2549,6 +2920,8 @@ def main(argv=None):
                         print(f"〔問 {r.get('label', '?')}〕 {r['prior_note']}", file=sys.stderr)
                         for ln in r.get('prior_lines') or []:
                             print(f'　{ln[:200]}', file=sys.stderr)
+                    if r.get('approval_note'):
+                        print(f"〔問 {r.get('label', '?')}〕 {r['approval_note']}", file=sys.stderr)
                     if r.get('sibling_note'):
                         print(f"〔問 {r.get('label', '?')}〕 {r['sibling_note']}", file=sys.stderr)
             return 0 if any(r['status'] in ('made', 'reused', 'reworded') for r in res) else 3
@@ -2941,6 +3314,195 @@ def _deadlock_selftest(check):
             recs = [x for x in load(led) if x.get('type') == 'answer']
             check(not any(x.get('binding') in SETTLED for x in recs),
                   f'名指しの無い短い答え・名指しの弱い答え・問い返しは今までどおり結ばない: {name}')
+
+
+def _approval_selftest(check):
+    """Approval asks (CONTRACT.md#approval-asks): the shapes of the answers that could not be recorded, as inputs."""
+    import io
+    with tempfile.TemporaryDirectory() as td:
+        ws = Path(td).resolve() / 'ws'
+        root, led, cdir, tr = ws / 'board', Path(td) / 'asks.jsonl', Path(td).resolve() / 'cand', Path(td) / 'tr.jsonl'
+        env = dict(os.environ, GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@example.invalid', GIT_COMMITTER_NAME='t',
+                   GIT_COMMITTER_EMAIL='t@example.invalid')
+
+        def put(p, text):
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text, encoding='utf-8')
+            return p
+        for rel in ('hooks/a-guard.py', 'hooks/a-guard.test.sh', 'CLAUDE.md', 'notes.md', 'pkg/__init__.py'):
+            put(ws / 'work' / rel, 'old\n')
+        for a in (['init', '-q'], ['add', '-A'], ['commit', '-qm', 'a', '--no-verify']):
+            subprocess.run(['git', '-C', str(ws / 'work'), *a], check=True, env=env, capture_output=True)
+        # a stand-in for the validator: files under hooks/ and CLAUDE.md need the owner, CLAUDE.md only in this window
+        v = put(Path(td) / 'validator.py', 'import json, sys\n'
+                'ev = sys.argv[sys.argv.index("--evidence") + 1]\nrel = ev.rsplit(":", 1)[1]\n'
+                'print(json.dumps({"ok": rel.startswith("hooks/") or rel == "CLAUDE.md", "message": "m", "own_window": rel == "CLAUDE.md"}))\n')
+        rid = '20000101T000000Z-claude-r00001'
+        th = root / 'events' / 'work' / 't1'
+
+        def ev(i, kind, **kw):
+            e = dict({'event_id': rid if kind == 'request' else f'20000101T00000{i}Z-claude-e0000{i}', 'kind': kind, 'request_id': rid,
+                      'created_at': f'2000-01-01T00:00:0{i}Z', 'actor': {'agent': 'claude', 'session_id': 'boss'}}, **kw)
+            put(th / f"{e['event_id']}--{e['event_id']}.json", json.dumps(e))
+        names = {'guard': 'work__hooks__a-guard.py', 'test': 'work__hooks__a-guard.test.sh', 'claude': 'work__CLAUDE.md',
+                 'notes': 'work__notes.md', 'init': 'work__pkg____init__.py'}
+        cand = {k: put(cdir / n, f'new {k}\n') for k, n in names.items()}
+        sha = {k: hashlib.sha256(p.read_bytes()).hexdigest() for k, p in cand.items()}
+        ev(0, 'request', assignee={'agent': 'claude', 'session_id': 'role-w'})
+
+        def one(text, **kw):
+            it = dict({'text': text, 'ground': 'policy', 'recommend': '当てる', 'keys': ['request:' + rid], 'about': '守りの道具の直しの件'}, **kw)
+            return ask(root, [it], session='boss', path=led, validator=v)[0]
+        # 実測の形 (値の無い「N file を当ててよいか」・「直してよいか (… の後に当てる)」) = 候補がまだ無ければ、 問う前に断る
+        for t in ('守りの道具の 7 file を当て、 配線の 3 file をこの窓で当ててよいですか', '守りの道具 2 つを直してよいですか (検収係の確かめの後に当てる)',
+                  '守りの道具の 6 file (名と値は返事の本文に並べる) を、 候補に差し替えてよいですか'):
+            r = one(t)
+            check(r['status'] == 'refused' and '候補ができてから 1 回で' in r['message'] and '--ground policy' in r['message'],
+                  f'候補の無い承認の問いは断り、 2 つの道を出す {r}')
+        pol = one('守りの道具 2 本に、 速くする・自分で止めるの 2 つを入れてよいですか')
+        check(pol['status'] == 'made' and not load(led)[-1].get('files'), f'候補の前の方針の問いは立ち、 file を付けない {pol}')
+        _append(led, [{'type': 'answer', 'labels': [pol['label']], 'quote': '入れて', 'binding': 'order', 'session': 'boss', 'created_at': now_iso()}])
+        ev(1, 'submit', deliverables=[str(p) for p in cand.values()] + [str(cdir / 'README.md')])
+        r = one('見せた 3 つの直しを、 この候補のとおり当ててよいですか', ground='choice')
+        blk = format_block([r])
+        check(r['status'] == 'made' and r['ground'] == 'rule' and [f['path'] for f in r['files']] == ['hooks/a-guard.py', 'hooks/a-guard.test.sh', 'CLAUDE.md'],
+              f'依頼の候補のうち裁定の要る file だけを、 道具が問いに入れる {r}')
+        check(all(f'{n} = {sha[k][:12]}' in blk for n, k in (('work/hooks/a-guard.py', 'guard'), ('work/CLAUDE.md', 'claude'))) and 'notes.md' not in blk,
+              f'問いの段に名と SHA-256 の頭が出る {blk}')
+        check('そのうち CLAUDE.md は、 この窓で当ててよいですか' in r['text'] and bool(HERE_FORM.search(r['text'])), f'この窓で当てる file には語を足す {r["text"]}')
+        check('notes.md' in r['approval_note'] and 'choice から rule' in r['approval_note'], f'問わない file と替えた理由を立てる側に出す {r["approval_note"]}')
+        rec = [x for x in load(led) if x['type'] == 'ask'][-1]
+        check(_shas(rec) and approval_need(rec)[1][0] == sha['guard'][:12] and rec['evidence'].endswith(':hooks/a-guard.py'), '値は台帳に残る')
+        again = one('見せた 3 つの直しを、 この候補のとおり当ててよいですか', ground='choice')
+        check(again['status'] == 'reused' and again['files'] == r['files'], f'同じ候補の同じ問いは同じ印で、 値つきで出る {again}')
+        put(cand['guard'], 'newer\n')
+        changed = one('見せた 3 つの直しを、 この候補のとおり当ててよいですか', ground='choice')
+        check(changed['status'] == 'refused' and '候補の中身が変わった' in changed['message'], f'候補が変わったら前の問いのまま出さない {changed}')
+        re1 = one('直した 3 つを入れてよいですか', ground='choice', reword='候補を作り直した')
+        st = state(load(led))[r['label']]
+        check(re1['status'] == 'reworded' and re1['label'] == r['label'] and approval_need(st)[1][0] == hashlib.sha256(b'newer\n').hexdigest()[:12],
+              f'言い直しは新しい値に替わる {re1}')
+        # この窓で当てる file があるのに「worker」 の語 = 「この窓で」 の答えと読めない
+        bad = one('3 つを worker が当て、 CLAUDE.md をこの窓で当ててよいですか', keys=['request:' + rid + '#2'])
+        check(bad['status'] == 'refused' and 'だれが当てるか' in bad['message'], f'二択に読める語を断る {bad}')
+        # 検収係が承認した file は問わない / もう当たった file も問わない
+        ev(2, 'note', details=f"{APPROVAL_HEAD_LINE}\nrequest: {rid}\ncandidate-sha256: {sha['test']}")
+        put(ws / 'work' / 'CLAUDE.md', 'new claude\n')
+        r2 = one('残りを候補のとおり当ててよいですか', keys=['request:' + rid + '#3'])
+        check([f['path'] for f in r2.get('files') or []] == ['hooks/a-guard.py'] and '検収係が承認した file' in r2['approval_note']
+              and 'もう当たっている file' in r2['approval_note'], f'検収係の承認と当て済みは問わない {r2}')
+        put(cand['guard'], 'old\n')
+        r3 = one('残りを候補のとおり当ててよいですか', keys=['request:' + rid + '#4'])
+        check(r3['status'] == 'refused' and '残らない' in r3['message'], f'問う file が残らなければ立てない {r3}')
+        put(cand['guard'], 'new guard\n')
+        ev(3, 'revise', reply_to='20000101T000001Z-claude-e00001')
+        r4 = one('残りを候補のとおり当ててよいですか', keys=['request:' + rid + '#5'])
+        check(r4['status'] == 'refused' and '差し戻されている' in r4['message'], f'差し戻した提出の候補では問わない {r4}')
+        # 依頼の無い窓 = --candidate。 置き場の残りを知らせる (実測: 本体だけを見せ、 試験の分をもう 1 度聞いた)
+        two = put(Path(td).resolve() / 'mine' / 'a-guard.py', 'mine\n')
+        put(two.parent / 'a-guard.test.sh', 'mine test\n')
+        free = dict(keys=['session:boss'], ground='choice')
+        r5 = one('a-guard.py の候補を当ててよいですか', candidates=[f'work:hooks/a-guard.py={two}'], **free)
+        check(r5['status'] == 'made' and r5['files'][0]['sha'] == hashlib.sha256(b'mine\n').hexdigest()
+              and 'a-guard.test.sh' in r5['approval_note'], f'候補を渡せば値が入り、 置き場の残りを知らせる {r5}')
+        r6 = one('候補 2 つを当ててよいですか', candidates=[f'work:hooks/a-guard.py={two}', f'{ws}/work:hooks/a-guard.test.sh={two.parent}/a-guard.test.sh'],
+                 keys=['session:boss#2'], ground='protected')
+        check(len(r6.get('files') or []) == 2 and r6['ground'] == 'protected' and '⚠️' not in r6['approval_note'], f'全部渡せば知らせは出ない {r6}')
+        for c in ('work:hooks/a-guard.py', 'nowhere:a.py=' + str(two), 'work:hooks/a-guard.py=relative.py'):
+            x = one('候補を当ててよいですか', candidates=[c], keys=['session:boss#9'], ground='choice')
+            check(x['status'] == 'refused' and '--candidate' in x['message'], f'形の違う --candidate を断る {x}')
+        x = one('a-guard.py (候補 deadbeef) を当ててよいですか', candidates=[f'work:hooks/a-guard.py={two}'], keys=['session:boss#9'], ground='choice')
+        check(x['status'] == 'refused' and 'deadbeef' in x['message'], f'文に打った値が候補と合わなければ断る {x}')
+        x = one('窓 0a1b2c3d の候補を当ててよいですか', candidates=[f'work:hooks/a-guard.py={two}'], keys=['session:boss#9'], ground='choice')
+        check(x['status'] == 'made', f'窓の id は値と読まない {x}')
+        ev2 = one('候補を当ててよいですか', evidence=f'work@candidate={two}:hooks/a-guard.py', keys=['session:boss#8'], ground='rule')
+        check(ev2['status'] == 'made' and ev2['files'][0]['path'] == 'hooks/a-guard.py', f'在りかの候補からも値を入れる {ev2}')
+        # 当てる話でない文 = 今までどおり
+        for t, kw in (('宛先の候補を 2 つに絞りますか', {}), ('声の大きさを揃える処理を、 どの回に当てるか', {}),
+                      ('方針の file を直しますか', {}), ('見せた文で送ってよいですか', dict(ground='outbound')),
+                      ('組み替えの候補を原稿に当てますか', {}), ('候補の時間割を当ててよいですか', dict(not_apply='時間割の仮置きの話'))):
+            it = dict({'text': t, 'ground': 'choice', 'keys': ['session:boss#7']}, **kw)
+            got, why = approval_item(root, it, {}, 'boss', validator=v)
+            check(got is it and not why, f'当てる承認でない問いは変えない {t} {why}')
+        # 承認の問いは、 方針への前の答えでは止まらず、 検収係の受け取りが protected を挙げていれば rule でも立つ
+        led2 = Path(td) / 'asks2.jsonl'
+        _append(led2, [{'type': 'ask', 'label': 'Q1', 'text': '方針でよいか', 'ground': 'policy', 'keys': ['request:' + rid], 'session': 'boss', 'created_at': now_iso()},
+                       {'type': 'answer', 'labels': ['Q1'], 'quote': 'おすすめで', 'binding': 'order', 'session': 'boss', 'created_at': now_iso()}])
+        ev(4, 'submit', deliverables=[str(cand['guard'])])
+        ev(5, 'accept', details='review-owner: protected: 当ててよいか')
+        r7 = ask(root, [{'text': '候補を当ててよいですか', 'ground': 'policy', 'recommend': '当てる', 'keys': ['request:' + rid], 'about': '守りの道具の件'}],
+                 session='boss', path=led2, validator=v)[0]
+        check(r7['status'] == 'made' and r7['files'], f'方針への答えは承認の問いを止めない {r7}')
+        _append(led2, [{'type': 'answer', 'labels': [r7['label']], 'quote': '当てて', 'binding': 'order', 'session': 'boss', 'created_at': now_iso()}])
+        r8 = ask(root, [{'text': '候補を当ててよいですか', 'ground': 'policy', 'recommend': '当てる', 'keys': ['request:' + rid], 'about': '守りの道具の件'}],
+                 session='boss', path=led2, validator=v)[0]
+        check(r8['status'] == 'answered-before' and r8['quote'] == '当てて', f'同じ候補への答えがあれば問わない {r8}')
+
+        # ---- 返事の側
+        def write_tr(*rows):
+            out = []
+            for i, (role, body) in enumerate(rows):
+                if role == 'box':
+                    content, role = [{'type': 'tool_use', 'id': f'w{i}', 'name': 'mcp__x__wrap_up', 'input': body}], 'assistant'
+                else:
+                    content = [{'type': 'text', 'text': body}]
+                out.append(json.dumps({'type': role, 'timestamp': f'2000-01-01T00:00:{i:02d}Z', 'message': {'role': role, 'content': content}}, ensure_ascii=False))
+            tr.write_text('\n'.join(out) + '\n', encoding='utf-8')
+        n = [0]
+
+        def stop(path=led2, sess=None):
+            n[0] += 1
+            return hook_stop(None, {'session_id': sess or f'fresh{n[0]}', 'transcript_path': str(tr)}, path=path) or ''
+        led3 = Path(td) / 'asks3.jsonl'
+        boss = ask(root, [{'text': '候補を当ててよいですか', 'ground': 'rule', 'recommend': '当てる', 'keys': ['request:' + rid], 'about': '守りの道具の件'}],
+                   session='boss', path=led3, validator=v)[0]
+        block = format_block([boss])
+        # 実測: 問いの段を見せた後に本人が別の件で話し、 次の返事が「答えを待っている」 とだけ書いた = その答えは承認にならない
+        write_tr(('user', '始めて'), ('assistant', block), ('user', '別の件だけど'), ('assistant', '済ませました。 答えを待っている問いは、 あと 1 つです。'))
+        g = stop(led3, 'boss')
+        check('list --root' in g and f"--label {boss['label']}" in g and 'a-guard.py' in g, f'値の無い「答え待ち」 を差し戻す {g}')
+        check(stop(led3, 'boss') == '', '同じ本人の発言の後では 1 回だけ')
+        write_tr(('user', '始めて'), ('assistant', block), ('user', 'もう 1 つ別の件'), ('assistant', 'はい。 承認待ちが 1 つあります。'))
+        check('list --root' in stop(led3, 'boss'), '本人がまた話した後は、 もう 1 度知らせる')
+        write_tr(('user', '始めて'), ('assistant', block), ('assistant', '済ませました。 答えを待っている問いは、 あと 1 つです。'))
+        check(stop(led3, 'boss') == '', '本人の発言の後のどれか 1 つの返事に値があれば足りる')
+        write_tr(('user', '別の件'), ('assistant', '答えを待っている問いは、 あと 1 つです。'))
+        check(stop(led3, 'other') == '', '問いを立ても見せもしていない窓は見ない')
+        write_tr(('user', '別の件'), ('assistant', '済ませました。'))
+        check(stop(led3, 'boss') == '', '答え待ちに触れない返事は差し戻さない')
+        write_tr(('user', '別の件'), ('box', {'recap': '守られた 10 本を当てるかは、 まだ答えを待っています。'}))
+        check('a-guard.py' in stop(led3, 'boss'), '次の一手の欄の文も読む')
+        half = block.replace(boss['files'][0]['sha'][:12], '')
+        write_tr(('user', '始めて'), ('assistant', half), ('assistant', f"答えを待っています。 {boss['files'][0]['sha'][:8]}"))
+        check('list --root' in stop(led3, 'boss'), '名と値が別々の返事に分かれていれば足りない')
+        # 実測: 台帳を通らずに、 次の一手の欄で 1 つの file だけを値つきで聞いた
+        write_tr(('user', '直して'), ('box', {'recap': '候補の承認待ちです。', 'ask': 'scripts/setup.sh の候補 1a2b3c4d を当ててよいですか？'}))
+        g = stop(led3)
+        check('台帳に承認の問いが無い' in g and '--candidate' in g, f'台帳を通らない承認の欄を差し戻す {g}')
+        write_tr(('user', '直して'), ('assistant', block), ('box', {'recap': '', 'ask': 'この候補を当ててよいですか？'}))
+        check('台帳に承認の問いが無い' not in stop(led3, 'boss'), '台帳の承認の問いがあれば、 欄で聞いてよい')
+        _append(led3, [{'type': 'answer', 'labels': [boss['label']], 'quote': '当てて', 'binding': 'order', 'session': 'boss', 'created_at': now_iso()}])
+        check('台帳に承認の問いが無い' not in stop(led3, 'boss'), '同じ turn のうちに答えの付いた問いの欄は差し戻さない')
+        write_tr(('user', '直して'), ('box', {'recap': '', 'ask': 'この案で進めてよいですか？'}))
+        check(stop(led3) == '', '当てる承認でない欄は見ない')
+        # 実測: 「それも」 と一言ください = 印の無い問い
+        write_tr(('user', '直して'), ('assistant', 'もう 1 つ小さな直しが残っています。 これも含めてよければ、 「それも」 と一言ください。 当てます。'))
+        check('掲示板の問いの印' in stop(led3), '答えの語を 1 つ求める文も、 印の無い問いに数える')
+        write_tr(('user', '直して'), ('assistant', '閉じるボタンは出せませんでした。 閉じるなら、 この窓で「閉じて」 と一言ください。'))
+        check('掲示板の問いの印' not in stop(led3), '窓を閉じる語の案内は数えない')
+        write_tr(('user', '直して'), ('assistant', '残り 2 file は止められています。 もう一言だけください。'))
+        check('掲示板の問いの印' not in stop(led3), '語を示さない「もう一言」 は数えない')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()) as err:
+            os.environ['BOARD_ASKS_LEDGER'] = str(Path(td) / 'asks4.jsonl')
+            os.environ['BOARD_ASKS_VALIDATOR'] = str(v)
+            try:
+                rc = main(['ask', '--root', str(root), '--session', 'boss', '--about', '守りの道具の件', '--text', '候補を当ててよいですか', '--recommend', '当てる',
+                           '--ground', 'choice', '--key', 'session:boss', '--candidate', f'work:hooks/a-guard.py={two}'])
+            finally:
+                os.environ.pop('BOARD_ASKS_LEDGER')
+                os.environ.pop('BOARD_ASKS_VALIDATOR')
+        check(rc == 0 and 'work/hooks/a-guard.py = ' in out.getvalue() and 'a-guard.test.sh' in err.getvalue(), f'CLI でも同じ {out.getvalue()} {err.getvalue()}')
 
 
 def _reword_selftest(check, ask):
@@ -3846,6 +4408,7 @@ def selftest():
             else:
                 print('skip: 隣の claude-config に向きの部品が無い = 既定の部品の試験を回していない')
         _group_selftest(check)
+        _approval_selftest(check)
         _deadlock_selftest(check)
         _reword_selftest(check, ask)
     finally:

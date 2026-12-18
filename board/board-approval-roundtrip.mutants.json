@@ -1,0 +1,126 @@
+{
+  "_comment": "board.py の検収係の承認の直し (CONTRACT.md#edit-approval・#approve-apply-then-accept) の試験 test_board_approval_roundtrip.py が、 書く前の照らし・retry で送らない・当たる前に受け取らない・検収所の窓の印、 を 1 つずつ外した版でそれぞれ落ちるか",
+  "target": "board.py",
+  "run": "env AGENT_BOARD_SESSION_MODEL_LIB={spec_dir}/../../claude-config/scripts/lib/session_model.py python3 test_board_approval_roundtrip.py -v",
+  "fail_marker": "FAIL: ",
+  "mutants": [
+    {
+      "name": "照らしの答えを読まない",
+      "pairs": [
+        [
+          "    if found:\n        raise ValueError(f'この承認は",
+          "    if False and found:\n        raise ValueError(f'この承認は"
+        ]
+      ],
+      "expect_fail": [
+        "test_a_refusal_at_apply_is_said_before_writing"
+      ]
+    },
+    {
+      "name": "retry で承認を送る",
+      "pairs": [
+        [
+          "        if (ev.get('details') or '').splitlines()[:1]==[EDIT_APPROVAL_HEAD]:\n            # measured",
+          "        if False and (ev.get('details') or '').splitlines()[:1]==[EDIT_APPROVAL_HEAD]:\n            # measured"
+        ]
+      ],
+      "expect_fail": [
+        "test_retry_does_not_deliver_an_approval"
+      ],
+      "requires": [
+        "{spec_dir}/../../claude-config/scripts/lib/session_model.py"
+      ]
+    },
+    {
+      "name": "当たっていなくても受け取る",
+      "pairs": [
+        [
+          "        elif not ok: bad.append(",
+          "        elif not ok: notes.append("
+        ]
+      ],
+      "expect_fail": [
+        "test_an_approval_not_applied_yet_holds_the_accept"
+      ]
+    },
+    {
+      "name": "手元の commit だけで当たったと読む",
+      "pairs": [
+        [
+          "        ref=next((r for r in refs if r and",
+          "        ref=next((r for r in ['HEAD'] if r and"
+        ]
+      ],
+      "expect_fail": [
+        "test_an_approval_not_applied_yet_holds_the_accept"
+      ]
+    },
+    {
+      "name": "fetch せずに断る",
+      "pairs": [
+        [
+          "        if attempt or not fetch or ref=='HEAD': return False",
+          "        return False"
+        ]
+      ],
+      "expect_fail": [
+        "test_published_from_another_clone"
+      ]
+    },
+    {
+      "name": "file でなく承認ごとに見る",
+      "pairs": [
+        [
+          "        if r['request']==request: last[f\"{r['repo']}/{r['file']}\"]=r",
+          "        if r['request']==request and not last.get(f\"{r['repo']}/{r['file']}\"): last[f\"{r['repo']}/{r['file']}\"]=r"
+        ]
+      ],
+      "expect_fail": [
+        "test_the_file_decides_not_the_approval"
+      ]
+    },
+    {
+      "name": "後から変わった file を当たっていないと読む",
+      "pairs": [
+        [
+          "        if any(_text_sha(repo,f'{c}:{rel}')==sha for c in",
+          "        if any(False for c in"
+        ]
+      ],
+      "expect_fail": [
+        "test_changed_again_after_it_landed"
+      ]
+    },
+    {
+      "name": "依頼元の窓にも印を付ける",
+      "pairs": [
+        [
+          "    return role if is_role(role) and mine and mine not in others else ''",
+          "    return role if is_role(role) and mine else ''"
+        ]
+      ],
+      "expect_fail": [
+        "test_other_windows_are_not_marked"
+      ],
+      "requires": [
+        "{spec_dir}/../../claude-config/scripts/lib/session_model.py"
+      ]
+    },
+    {
+      "name": "窓の印を書かない",
+      "pairs": [
+        [
+          "        os.replace(tmp,f)\n    except OSError: pass\n\n\ndef review_desk_role",
+          "        pass\n    except OSError: pass\n\n\ndef review_desk_role"
+        ]
+      ],
+      "expect_fail": [
+        "test_a_reviewing_window_is_marked"
+      ],
+      "requires": [
+        "{spec_dir}/../../claude-config/scripts/lib/session_model.py"
+      ]
+    }
+  ],
+  "pass_marker": "test_"
+}
