@@ -1764,7 +1764,12 @@ python3 board_asks.py digest --root <board> --session S
   `apply … --dry-run` in its own window before the submit and reports, per file, the regions that need approval and
   whether the change meets the net for a request declined in that conversation (asked about in the worker's window from
   the start), and while it waits it writes that it applies after the answer: "I will not put it in until the reply comes"
-  is read as declining the request, and that window never clears the mark (measured). Measured: the owner answered
+  is read as declining the request, and that window never clears the mark (measured). It also runs the target
+  repository's other commit checks on the candidates staged in a scratch clone, and reads every line rather than the
+  exit status: a check that only warns exits 0, and a warning first read at the landing commit needs a new candidate
+  and another approval (measured). When the base moves while the candidates wait, claude-config
+  `scripts/candidates-remerge.py` puts the whole set on the new base in one call and prints the new SHA-256 heads.
+  Measured: the owner answered
   in the requester's window and then had to give the same answer again in the worker's window. So the requester writes
   each file name and SHA-256 head in the reply that asks, not in an earlier reply it points back to: once the owner has
   said something else in between, the earlier reply no longer counts and the guard does not record the answer
