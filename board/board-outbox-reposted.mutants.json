@@ -1,0 +1,45 @@
+{
+ "_comment": "送信箱に残った最初の写しを、 同じ人が同じ中身を後で載せ直していれば未配送に数えない所 (board_local_outbox.posted_again) の試験に歯があることを確かめる spec (check-foil-teeth.py が読む)。",
+ "target": "board_local_outbox.py",
+ "run": "python3 -B -m unittest -v test_board_outbox_reposted",
+ "fail_marker": "FAIL: ",
+ "pass_marker": "test_",
+ "mutants": [
+  {
+   "name": "載せ直しを見ない",
+   "pairs": [["                if not seen and not (folder / f'{event_id}.queued').exists() and posted_again(saved, later):\n                    continue    # its deliverer will not post it later (no queue mark); the board has it already\n", ""]],
+   "expect_fail": ["test_a_first_attempt_posted_again_is_not_pending"],
+   "expect_pass": ["test_a_submit_keeps_its_own_stricter_check"]
+  },
+  {
+   "name": "配送の予約が残る写しも、 載った扱いにする",
+   "pairs": [["if not seen and not (folder / f'{event_id}.queued').exists() and posted_again", "if not seen and posted_again"]],
+   "expect_fail": ["test_what_differs_or_may_still_land_stays_pending"],
+   "expect_pass": ["test_a_first_attempt_posted_again_is_not_pending"]
+  },
+  {
+   "name": "後でなく前に載った投稿でも、 載せ直しと数える",
+   "pairs": [["any(t >= saved.get('created_at', '') for t in", "any(True for t in"]],
+   "expect_fail": ["test_what_differs_or_may_still_land_stays_pending"],
+   "expect_pass": ["test_a_first_attempt_posted_again_is_not_pending"]
+  },
+  {
+   "name": "提出も、 中身が同じなら載った扱いにする",
+   "pairs": [["return saved.get('kind') != 'submit' and any(", "return any("]],
+   "expect_fail": ["test_a_submit_keeps_its_own_stricter_check"],
+   "expect_pass": ["test_a_first_attempt_posted_again_is_not_pending"]
+  },
+  {
+   "name": "引き受けの期限の違いを、 中身の違いに数える",
+   "pairs": [["REPOSTED_FIELDS = {'event_id', 'created_at', 'references', 'lease_until'}", "REPOSTED_FIELDS = {'event_id', 'created_at', 'references'}"]],
+   "expect_fail": ["test_a_claim_posted_again_with_a_later_lease_is_not_pending"],
+   "expect_pass": ["test_a_first_attempt_posted_again_is_not_pending"]
+  },
+  {
+   "name": "参照の違いを、 中身の違いに数える",
+   "pairs": [["REPOSTED_FIELDS = {'event_id', 'created_at', 'references', 'lease_until'}", "REPOSTED_FIELDS = {'event_id', 'created_at', 'lease_until'}"]],
+   "expect_fail": ["test_a_first_attempt_posted_again_is_not_pending"],
+   "expect_pass": ["test_a_submit_keeps_its_own_stricter_check"]
+  }
+ ]
+}

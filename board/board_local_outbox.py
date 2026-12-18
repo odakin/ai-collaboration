@@ -55,6 +55,25 @@ def confirmed_replacement(saved, raw, history, native, reduce_workflow):
                      and first['created_at'] <= e['created_at'] <= final['created_at'] for e in history)))
 
 
+# A post whose input was fixed and posted again leaves the first attempt in the outbox under its own id (CONTRACT.md:
+# "the attempts that did not land stay in the outbox as duplicates of the one that does"). That copy is not unsent work
+# when the same poster later published the same event apart from these fields (measured: a window that had reposted a
+# note with a corrected reference was kept open by the copy of its first attempt).
+REPOSTED_FIELDS = {'event_id', 'created_at', 'references', 'lease_until'}
+
+
+def _content(event):
+    return json.dumps({k: v for k, v in event.items() if k not in REPOSTED_FIELDS and not k.startswith('_')},
+                      sort_keys=True, ensure_ascii=False)
+
+
+def posted_again(saved, later):
+    """Whether `saved` (an outbox copy that is not on the board) was published again: `later` maps an event's content
+    without REPOSTED_FIELDS to the creation times of the published events with it. A submit has its own, stricter
+    reconciliation (confirmed_replacement)."""
+    return saved.get('kind') != 'submit' and any(t >= saved.get('created_at', '') for t in later.get(_content(saved), ()))
+
+
 def directory(root, *, allow_plain=False):
     """Use the same outbox for retries, the child gate and the parent gate."""
     root = Path(root)
@@ -120,6 +139,9 @@ def pending_for_window(root, published, native, reduce_workflow=None):
         # Preserve such an unsent event for custody review. Earlier postings are not attributed to it.
         return bool(start and event.get('created_at', '') >= start)
 
+    later = {}
+    for event in by_id.values():
+        later.setdefault(_content(event), []).append(event.get('created_at', ''))
     folder = directory(root, allow_plain=True)
     if folder.is_symlink():
         raise OSError('cannot verify a symlinked board outbox')
@@ -143,6 +165,8 @@ def pending_for_window(root, published, native, reduce_workflow=None):
                 seen = by_id.get(event_id, {})
                 if saved == {k: v for k, v in seen.items() if not k.startswith('_')}:
                     continue
+                if not seen and not (folder / f'{event_id}.queued').exists() and posted_again(saved, later):
+                    continue    # its deliverer will not post it later (no queue mark); the board has it already
                 if not seen and saved.get('kind') == 'submit':
                     history = [e for e in by_id.values() if e.get('request_id') == saved.get('request_id')
                                and e.get('thread_id') == saved.get('thread_id')
