@@ -371,7 +371,11 @@ thread is matched and work remains, each item with the request, the window's par
 thread cannot be matched or the board cannot be read. Open work stops only the closing of the thread (the last step of
 `wrap-close`, an archive), never the wrap itself: the wrap is carried through, every open assignment and review is kept as
 it is, and the list goes into the wrap report, as for a Claude window's `/wrap` (measured: an owner's plain wrap stopped
-on a review the window held, while the next move was another window's). The closing tool counts only 0 as ready to close,
+on a review the window held, while the next move was another window's). A thread started from an earlier start text keeps
+that text and rightly ranks it above a tool's answer (measured: a thread whose start text still said to stop on open work
+read exit 3 and stopped). When a sentence of the start text changes, the launch side tells each open thread which
+sentence was replaced through the start text's own route (`codex queue`), and the thread checks the notice against this
+machine's engine: claude-config `scripts/codex-start-text-notice.py` (`scan`, `notice`, `check`). The closing tool counts only 0 as ready to close,
 and a wrap that ended with 3 only when the turn did wrap work. It matches the claimant to the current `CODEX_THREAD_ID`. Formal acceptance of the
 assignment is sufficient when no work remains with the worker. On an owner board, a verified transfer of that
 worker's assignment and its independently accepted handoff can discharge the old claim while the successor's case
