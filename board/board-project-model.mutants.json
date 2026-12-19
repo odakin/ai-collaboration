@@ -1,0 +1,125 @@
+{
+ "_comment": "board.py の launch_model_by_project (一覧の project の依頼で model を狭める網) の試験が、 直しを 1 つずつ外した版でそれぞれ落ちるか (unittest の FAIL 行で読む)",
+ "target": "board.py",
+ "run": "env AGENT_BOARD_OWNER_TURN_LIB={spec_dir}/../../claude-config/scripts/lib/owner_turn.py python3 test_board.py -v ProjectModelAllow.test_office_project_refuses_fable ProjectModelAllow.test_owner_words_pass_in_office_project ProjectModelAllow.test_other_projects_keep_the_board_list ProjectModelAllow.test_codex_family_in_office_project ProjectModelAllow.test_launch_refuses_in_office_project ProjectModelAllow.test_project_list_only_narrows_and_config",
+ "fail_marker": "FAIL: ",
+ "pass_marker": "test_",
+ "mutants": [
+  {
+   "name": "project の欄を読まない (掲示板全体の一覧だけで決める)",
+   "pairs": [
+    [
+     "    own=project_model_allow(cfg,project,'tiers')\n",
+     "    own=None\n"
+    ]
+   ],
+   "expect_fail": [
+    "test_office_project_refuses_fable",
+    "test_launch_refuses_in_office_project",
+    "test_project_list_only_narrows_and_config"
+   ],
+   "expect_pass": [
+    "test_other_projects_keep_the_board_list",
+    "test_codex_family_in_office_project"
+   ],
+   "requires": [
+    "{spec_dir}/../../claude-config/scripts/lib/owner_turn.py"
+   ]
+  },
+  {
+   "name": "project の一覧で掲示板全体の一覧を置き換える (狭めずに広げうる)",
+   "pairs": [
+    [
+     "        tiers=[t for t in tiers if t in names] if tiers else names\n",
+     "        tiers=names\n"
+    ]
+   ],
+   "expect_fail": [
+    "test_project_list_only_narrows_and_config"
+   ],
+   "expect_pass": [
+    "test_office_project_refuses_fable",
+    "test_other_projects_keep_the_board_list"
+   ],
+   "requires": [
+    "{spec_dir}/../../claude-config/scripts/lib/owner_turn.py"
+   ]
+  },
+  {
+   "name": "launch で依頼の project を渡さない",
+   "pairs": [
+    [
+     "a.model_quote,a.agent,a.session,\n                      project=req['project']['key'])",
+     "a.model_quote,a.agent,a.session)"
+    ]
+   ],
+   "expect_fail": [
+    "test_launch_refuses_in_office_project"
+   ],
+   "expect_pass": [
+    "test_office_project_refuses_fable",
+    "test_other_projects_keep_the_board_list"
+   ],
+   "requires": [
+    "{spec_dir}/../../claude-config/scripts/lib/owner_turn.py"
+   ]
+  },
+  {
+   "name": "request で依頼の project を渡さない",
+   "pairs": [
+    [
+     "a.model_quote,a.agent,a.session,project=a.project)",
+     "a.model_quote,a.agent,a.session)"
+    ]
+   ],
+   "expect_fail": [
+    "test_office_project_refuses_fable"
+   ],
+   "expect_pass": [
+    "test_other_projects_keep_the_board_list",
+    "test_launch_refuses_in_office_project"
+   ],
+   "requires": [
+    "{spec_dir}/../../claude-config/scripts/lib/owner_turn.py"
+   ]
+  },
+  {
+   "name": "Codex の系統を照らさない",
+   "pairs": [
+    [
+     "    if not own or not fam or fam in own[0]: return\n",
+     "    return\n"
+    ]
+   ],
+   "expect_fail": [
+    "test_codex_family_in_office_project"
+   ],
+   "expect_pass": [
+    "test_office_project_refuses_fable",
+    "test_other_projects_keep_the_board_list"
+   ],
+   "requires": [
+    "{spec_dir}/../../claude-config/scripts/lib/owner_turn.py"
+   ]
+  },
+  {
+   "name": "Codex の名指しの文を本人の発言と照らさない",
+   "pairs": [
+    [
+     "    try: check_codex_model_quote(a)\n",
+     "    try: pass\n"
+    ]
+   ],
+   "expect_fail": [
+    "test_codex_family_in_office_project"
+   ],
+   "expect_pass": [
+    "test_office_project_refuses_fable",
+    "test_owner_words_pass_in_office_project"
+   ],
+   "requires": [
+    "{spec_dir}/../../claude-config/scripts/lib/owner_turn.py"
+   ]
+  }
+ ]
+}

@@ -40,7 +40,9 @@ per-thread ACLs and no branch tricks.
 - optional: `name` (default: the checkout, or the project for `<project>/board`), `labels` (display names for agents
   in the HTML viewer, e.g. `{"codex": "..."}`), `description`, `launch_effort_floor` (the lowest effort a Claude
   role's worker starts on from this board, [#launch-effort-floor](#launch-effort-floor)), `launch_model_allow` (the
-  model tiers a Claude role's worker starts on from this board, [#launch-model-allow](#launch-model-allow)).
+  model tiers a Claude role's worker starts on from this board, [#launch-model-allow](#launch-model-allow)),
+  `launch_model_by_project` (the tiers and Codex families one project's workers start on,
+  [#launch-model-by-project](#launch-model-by-project)).
 
 **Which board a command uses**: `--root <board dir>`, or `--board <name>` (`board.py boards` lists the boards in the
 workspace), or `AGENT_BOARD_ROOT`. There is no silent default, because a post must know who reads it. The
@@ -1637,7 +1639,18 @@ python3 board_asks.py digest --root <board> --session S
   the listed tier would not); the owner's answer is the quote. `launch --request` checks the launcher's words the same
   way (the request's recorded words are not reused). Use it for a period in which the owner wants every worker on one
   tier (for example while a model comparison is being scored); a board without the field allows every tier, a worker
-  with no known model and a Codex role are not checked. On the top tier or at max effort, `request` and
+  with no known model and a Codex role are not checked by this field.
+  <a id="launch-model-by-project"></a>`launch_model_by_project` (`{"projects": {"<project>": {"tiers": ["<tier>", ...],
+  "codex": ["<family>", ...]}}, "rule": "<where the rule is written>"}`) narrows the list for one project's requests, at
+  the same entry points: a Claude role's worker for a listed project must be on a tier in that project's `tiers` and,
+  when the board sets `launch_model_allow`, in that list too (a project's list only narrows; `board_config.py` refuses
+  one that shares no tier with it); a Codex role's worker must be on a family in its `codex` (`sol` / `astra`, read from
+  the model the request records: the reviewed intent, else `--expect-model`, else the owner's default). The refusal is
+  the same one line naming the rule, and the owner's own words of this request in `--model-quote` let it through (for a
+  Codex role, the reader of `--codex-work`'s version naming). A project not listed, and a board without the field, keep
+  the board-wide rule. Requests already on the board are not rewritten; `launch --request` meets the field when it
+  starts the worker. Use it to keep one kind of project (office paperwork, say) on a lower tier while the others keep
+  the board-wide list. On the top tier or at max effort, `request` and
   `launch --request` print one line whether or not `--reason` is given: without a reason it says so, with one it
   repeats the reason next to the question the reason has to answer (does the worker itself decide and produce the
   substance, or read against given text or criteria?), because a reason written in the question's own words fits any

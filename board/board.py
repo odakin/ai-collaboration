@@ -3086,7 +3086,20 @@ def requester_transcript(agent, session):
     return None
 
 
-def check_model_allow(cfg, model, quote, agent=None, session=None):
+def project_model_allow(cfg, project, kind):
+    """The names a project listed in the board's `launch_model_by_project` (board.json) starts its workers on: kind =
+    'tiers' (a Claude role's model tier, as in launch_model_allow) or 'codex' (a Codex role's family, `sol` / `astra`).
+    (names, rule) for a listed project and kind, else None = the board-wide rule decides. A board can keep one kind of
+    project (office paperwork, say) on a lower tier while its other projects keep the board-wide list; the project's
+    list only narrows (check_model_allow keeps the board-wide tiers it shares, CONTRACT.md#launch-model-by-project)."""
+    by=cfg.get('launch_model_by_project') or {}
+    names=((by.get('projects') or {}).get((project or '').strip()) or {}).get(kind) or []
+    names=[str(t).strip().lower() for t in names if str(t).strip()]
+    if not names: return None
+    return names,((by.get('rule') or '').strip() or f'{bc.CONFIG} の launch_model_by_project')
+
+
+def check_model_allow(cfg, model, quote, agent=None, session=None, project=None):
     """A Claude role's worker asked for on a model tier that the board's `launch_model_allow` (board.json; absent = every
     tier) does not list is refused in one line naming where the rule is written, before anything is written or posted
     (the same two entry points as the effort floor, so every path meets it). The owner's own words naming that model,
@@ -3099,16 +3112,29 @@ def check_model_allow(cfg, model, quote, agent=None, session=None):
     named an earlier request: measured, a requester attached the owner's naming for an earlier request to a later,
     fixed-text edit, and the gate let it through because it looked only for some words. A transcript this machine
     cannot read (a Codex requester, another machine) refuses too: the requester asks the owner from a Claude window,
-    or asks for the listed tier. Every refusal carries the one line to ask the owner before the worker starts."""
+    or asks for the listed tier. Every refusal carries the one line to ask the owner before the worker starts.
+
+    The request's project (`project`) narrows the tiers when the board lists it in launch_model_by_project
+    (project_model_allow): the tiers both lists share, or the project's own when the board sets no board-wide list. A
+    project not listed keeps the board-wide list."""
     allow=cfg.get('launch_model_allow') or {}
     tiers=[str(t).strip().lower() for t in (allow.get('tiers') or []) if str(t).strip()]
+    rule=(allow.get('rule') or '').strip() or f'{bc.CONFIG} の launch_model_allow'
+    where=''
+    own=project_model_allow(cfg,project,'tiers')
+    if own:
+        names,rule=own
+        tiers=[t for t in tiers if t in names] if tiers else names
+        where=f' project {project} の依頼で'
+        if not tiers:
+            raise ValueError(f'{bc.CONFIG} の launch_model_by_project の {project} の tiers が launch_model_allow の tiers と重ならない'
+                             f' = 起こさない (規則 = {rule})')
     m=(model or '').strip()
     if not tiers or not m: return
     t=model_tier(m)
     if t in tiers: return
-    rule=(allow.get('rule') or '').strip() or f'{bc.CONFIG} の launch_model_allow'
     q=' '.join((quote or '').split())
-    head=f"worker の model {m} (tier {t}) はこの掲示板が起こす model ({' / '.join(tiers)}) に無い"
+    head=f"worker の model {m} (tier {t}) はこの掲示板が{where}起こす model ({' / '.join(tiers)}) に無い"
     if not q:
         raise ValueError(f"{head} = 起こさない (規則 = {rule})。"
                          f" --expect-model {tiers[0]} で出し直す。 本人がこの依頼でこの model を名指したときだけ --model-quote '<本人の発言そのまま>' を付けて通す")
@@ -3130,7 +3156,7 @@ def check_model_allow(cfg, model, quote, agent=None, session=None):
         last=' / '.join(r.get('latest') or [])[:120]
         raise ValueError(f"{head}。 --model-quote の文は本人の最後の入力より前の発言 ({ago}その後に本人は {r['later']} 回話した) ="
                          f" 前の依頼への名指しで、 この依頼の名指しにならない (同じ正本の続き・同じ種類の仕事も同じ)。 本人の最後の入力 =「{last}」。"+ask)
-    print(f"ℹ️ 掲示板が起こす model ({' / '.join(tiers)}) に無い {m} で起こす = 本人の名指し「{q}」"
+    print(f"ℹ️ 掲示板が{where}起こす model ({' / '.join(tiers)}) に無い {m} で起こす = 本人の名指し「{q}」"
           " (本人の最後の入力の中の発言と照らした。 起動の記録に残す)")
 
 
@@ -3631,6 +3657,37 @@ def check_codex_model_quote(a):
         verified=False
     if not verified:
         raise ValueError('本人が今回の依頼で指定した版を確認できない。 --model-quote に本人の発言全体をそのまま渡す')
+
+
+def codex_request_model(a):
+    """The model a request to a Codex role starts its worker on, as the request will record it: the reviewed intent on a
+    board with codex_model_policy (codex_fields, already worked out by then), else --expect-model, the owner's
+    AGENT_BOARD_CODEX_MODEL, Codex's own config.toml, and --codex-work's family when nothing names a model."""
+    if getattr(a,'_codex_model_policy',False): return codex_fields(a).get('model','')
+    m=(a.expect_model or os.environ.get(CODEX_MODEL_ENV) or codex_defaults()[0] or '').strip()
+    if not m and getattr(a,'codex_work',None): m=CODEX_WORK_FAMILY[a.codex_work]
+    return m
+
+
+def check_codex_project_model(cfg, a, project, model):
+    """A Codex role's worker for a project listed in launch_model_by_project (kind 'codex') on a family the project does
+    not list is refused in one line naming the rule, before anything is posted (request) or started (launch), unless
+    --model-quote carries the owner's own words of this request (check_codex_model_quote: the same readers as the owner
+    approval gates). A model whose family cannot be read is not checked; a project or board without the field changes
+    nothing (CONTRACT.md#launch-model-by-project)."""
+    own=project_model_allow(cfg,project,'codex')
+    m=(model or '').strip().lower()
+    fam=m if CODEX_FAMILY_WORD.fullmatch(m) else codex_family(m)
+    if not own or not fam or fam in own[0]: return
+    fams,rule=own
+    head=f"Codex の worker の系統 {fam} ({model}) はこの掲示板が project {project} の依頼で起こす系統 ({' / '.join(fams)}) に無い"
+    q=' '.join((a.model_quote or '').split())
+    if not q:
+        raise ValueError(f"{head} = 起こさない (規則 = {rule})。 --expect-model {fams[0]} で出し直す。"
+                         " 本人がこの依頼でこの系統を名指したときだけ --model-quote '<本人の発言そのまま>' を付けて通す")
+    try: check_codex_model_quote(a)
+    except ValueError as ex: raise ValueError(f"{head}。 {ex} = 起こさない (規則 = {rule})") from None
+    print(f"ℹ️ project {project} の依頼で {fam} の Codex を起こす = 本人の名指し「{q}」 (本人の最後の入力の中の発言と照らした)")
 
 
 def codex_resume_intent(fields, work=None, model=None, quote=None):
@@ -4347,6 +4404,7 @@ def cmd_launch(a):
     if cfg.get('codex_model_policy'):
         check_codex_model_quote(a)
         f.update(codex_resume_intent(f,a.codex_work,a.expect_model,a.model_quote))
+    check_codex_project_model(cfg,a,a.project,f.get('model'))   # also for a request posted before the field was set
     f=codex_launch_fields(f)
     spec=handoff_spec(a,req,launch_record(a.root,a.request))
     if f.get('surface')=='background':
@@ -4434,7 +4492,8 @@ def launch_claude_role(a, req, events, asg=None):
     st=reduce_workflow(same,view.now_utc()).get('status')
     if st not in ('requested','stale'): raise ValueError(f'この依頼は {st} = 受け手はもう居る (か終わった)。 起こさない')
     check_effort_floor(bc.load(a.root),launch_effort(a.effort),a.effort_quote)
-    check_model_allow(bc.load(a.root),launch_settings(a.expect_model,a.session,a.effort)[0],a.model_quote,a.agent,a.session)
+    check_model_allow(bc.load(a.root),launch_settings(a.expect_model,a.session,a.effort)[0],a.model_quote,a.agent,a.session,
+                      project=req['project']['key'])
     role=(asg or req['assignee'])['session_id']   # asg = the addressee after any assignee handover (cmd_launch)
     surface=(a.surface or os.environ.get(LAUNCH_SURFACE_ENV)
              or ('desktop' if os.environ.get('CLAUDE_CODE_ENTRYPOINT')=='claude-desktop' else 'background')).strip()
@@ -5411,7 +5470,9 @@ def main():
         check_codex_model_quote(a)
     if a.command=='request' and a.to=='claude' and (a.to_session or '').startswith('role-'):
         check_effort_floor(cfg,launch_effort(a.effort),a.effort_quote)   # before the board is fetched or anything is written
-        check_model_allow(cfg,launch_settings(a.expect_model,a.session,a.effort)[0],a.model_quote,a.agent,a.session)
+        check_model_allow(cfg,launch_settings(a.expect_model,a.session,a.effort)[0],a.model_quote,a.agent,a.session,project=a.project)
+    if is_codex_role_request(a) and project_model_allow(cfg,a.project,'codex'):
+        check_codex_project_model(cfg,a,a.project,codex_request_model(a))   # before the board is fetched or anything is written
     if getattr(a,'standing',False) and (a.command!='request' or cfg['audience']!='owner' or a.policy!='ordinary'
                                         or os.environ.get(REQUEST_DESK_ENV,'').strip()!='0'):
         # The mark lets the requesting window receive the closing submission, so only the tools of an owner board's

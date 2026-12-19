@@ -4364,6 +4364,122 @@ class ModelAllow(EffortFlag):
             board.check_model_allow({**ok,'launch_model_allow':{'tiers':['opus']}},'claude-fable-5-1',None)
 
 
+class ProjectModelAllow(ModelAllow):
+    """launch_model_by_project narrows the model list for a listed project's requests (CONTRACT.md#launch-model-by-project):
+    a Claude role's worker on Fable for the listed project is refused on `request` and `launch --request` unless the
+    owner's own words of this request are in --model-quote; another project, and a board without the field, keep the
+    board-wide list; a Codex role's worker on a family the project does not list is refused the same way."""
+    test_unlisted_tier_is_refused = test_listed_tier_is_unchanged = test_owner_words_let_another_model_through = None
+    test_words_from_an_earlier_input_are_refused = test_words_typed_while_the_latest_turn_ran_pass = None
+    test_paraphrase_unreadable_and_codex_requesters_are_refused = test_launch_existing_request = test_config = None
+    RULE='owner-notes/workers.md#paperwork-on-opus'
+    BY={'projects':{'oproj':{'tiers':['opus'],'codex':['sol']}},'rule':RULE}
+
+    def setUp(self):
+        super().setUp()
+        self.set_cfg(allow={'tiers':['opus','fable'],'rule':'owner-notes/workers.md#opus-and-fable'},by=self.BY)
+
+    def set_cfg(self, allow=None, by=None):
+        board.run(self.root,'pull','--ff-only','--quiet')   # the clone transport's posts land on the remote first (measured: the push was rejected)
+        cfg=json.loads((self.root/'board.json').read_text())
+        for k,v in (('launch_model_allow',allow),('launch_model_by_project',by)):
+            if v is None: cfg.pop(k,None)
+            else: cfg[k]=v
+        (self.root/'board.json').write_text(json.dumps(cfg))
+        board.run(self.root,'commit','-q','-am','Project model list'); board.run(self.root,'push','-q','origin','main')
+
+    def args_for(self, project, model='claude-opus-5-5'):
+        b=self.post_args(); src=self.base/project
+        if not src.exists(): subprocess.run(['git','init','-q','-b','main',str(src)],check=True)
+        b[b.index('--source')+1]=str(src); b[b.index('--project')+1]=project; b[b.index('--expect-model')+1]=model
+        return b
+
+    def req(self, project, thread, model, *extra, ok=False):
+        return self.cli('request',*self.args_for(project,model),'--thread',thread,'--to','claude','--to-session','role-'+project+'-w',
+                        '--surface','desktop','--effort','xhigh','--reason','worker が書く',*extra,ok=ok)
+
+    def codex(self, project, thread, model, *extra, ok=False):
+        b=self.args_for(project); i=b.index('--expect-model'); b[i+1]=model
+        return self.cli('request',*b,'--thread',thread,'--to','codex','--to-session','role-'+project+'-cx','--launch-host','elsewhere',*extra,ok=ok)
+
+    def test_office_project_refuses_fable(self):
+        p=self.req('oproj','2026-01-01-pm-a','claude-fable-5-1')
+        self.refused(p,'claude-fable-5-1'); self.assertIn('project oproj の依頼で',p.stderr)
+        p=self.req('oproj','2026-01-01-pm-b','claude-fable-5-1','--model-quote','  ')   # blank words are no words
+        self.refused(p,'claude-fable-5-1')
+        self.assertEqual(self.requests(),0); self.assertEqual(list(board.outbox_dir(self.root).glob('*.launch.json')),[])
+        out=self.req('oproj','2026-01-01-pm-c','claude-opus-5-5',ok=True).stdout                  # the listed tier is unchanged
+        self.assertNotIn('掲示板が',out); self.assertEqual(board.launch_record(self.root,self.rid(out))['model'],'claude-opus-5-5')
+
+    def test_owner_words_pass_in_office_project(self):
+        self.need_reader()
+        out=self.req('oproj','2026-01-01-pm-d','claude-fable-5-1','--model-quote',self.QUOTE,ok=True).stdout
+        self.assertIn(f'project oproj の依頼で起こす model (opus) に無い claude-fable-5-1 で起こす = 本人の名指し「{self.QUOTE}」',out)
+        self.assertEqual(board.launch_record(self.root,self.rid(out))['model_quote'],self.QUOTE)
+        p=self.req('oproj','2026-01-01-pm-e','claude-fable-5-1','--model-quote','Fable Max でこの導出を')   # a paraphrase
+        self.refused(p,'claude-fable-5-1'); self.assertIn('本人の発言に無い',p.stderr)
+
+    def test_other_projects_keep_the_board_list(self):
+        out=self.req('pproj','2026-01-01-pm-f','claude-fable-5-1',ok=True).stdout                 # a project not listed
+        self.assertEqual(board.launch_record(self.root,self.rid(out))['model'],'claude-fable-5-1'); self.assertNotIn('本人の名指し',out)
+        self.set_cfg(allow={'tiers':['opus','fable'],'rule':'x.md#y'},by=None)                     # a board without the field
+        out=self.req('oproj','2026-01-01-pm-g','claude-fable-5-1',ok=True).stdout
+        self.assertEqual(board.launch_record(self.root,self.rid(out))['model'],'claude-fable-5-1')
+
+    def test_codex_family_in_office_project(self):
+        p=self.codex('oproj','2026-01-01-pc-a','gpt-6.2-astra')
+        self.assertEqual(p.returncode,1,p.stdout+p.stderr); err=p.stderr.strip(); self.assertEqual(len(err.splitlines()),1,err)
+        for s in ('Codex の worker の系統 astra','project oproj の依頼で','(sol)',self.RULE,'--expect-model sol','--model-quote'): self.assertIn(s,err)
+        self.assertEqual(self.requests(),0)
+        self.codex('oproj','2026-01-01-pc-b','gpt-6.2-sol',ok=True)                                # the listed family
+        self.codex('pproj','2026-01-01-pc-c','gpt-6.2-astra',ok=True)                              # a project not listed
+        self.codex('oproj','2026-01-01-pc-d','gpt-x',ok=True)                                      # no family to read: not checked
+        self.assertEqual(self.requests(),3)
+        self.need_reader()
+        p=self.codex('oproj','2026-01-01-pc-e','gpt-6.2-astra','--model-quote','Astra でやって')    # not the owner's words
+        self.assertEqual(p.returncode,1,p.stdout+p.stderr); self.assertIn('本人が今回の依頼で指定した版を確認できない',p.stderr)
+        self.owner_said('この件は gpt-6.2-astra でやって')
+        out=self.codex('oproj','2026-01-01-pc-f','gpt-6.2-astra','--model-quote','この件は gpt-6.2-astra でやって',ok=True).stdout
+        self.assertIn('本人の名指し「この件は gpt-6.2-astra でやって」',out); self.assertEqual(self.requests(),4)
+
+    def incoming_for(self, project, thread):
+        b=self.args_for(project); b[b.index('--session')+1]='role-'+project+'-coauthor'
+        out=self.cli('request',*b,'--thread',thread,'--to','claude','--to-session','role-'+project+'-r','--surface','background','--no-launch').stdout
+        rid=self.rid(out)
+        for f in board.outbox_dir(self.root).glob(rid+'.*'): f.unlink()   # the poster's machine kept those, not this one
+        return rid
+
+    def test_launch_refuses_in_office_project(self):
+        base=lambda rid: ('launch','--root',str(self.root),'--agent','claude','--session','claude-win-9','--request',rid,
+                          '--effort','xhigh','--reason','worker が書く','--surface','background','--expect-model','claude-fable-5-1')
+        rid=self.incoming_for('oproj','2026-01-01-pl-a')                                           # posted on Opus, launched on Fable
+        p=self.cli(*base(rid),ok=False); self.refused(p,'claude-fable-5-1'); self.assertIn('project oproj の依頼で',p.stderr)
+        self.assertIsNone(board.launch_record(self.root,rid))
+        rid=self.incoming_for('pproj','2026-01-01-pl-b')
+        self.cli(*base(rid)); self.assertEqual(board.launch_record(self.root,rid)['model'],'claude-fable-5-1')
+
+    def test_project_list_only_narrows_and_config(self):
+        import board_config as bc
+        ok={'board_format':1,'audience':'owner','encryption':'none'}
+        wide={'tiers':['opus'],'rule':'x.md#y'}
+        narrow={'projects':{'oproj':{'tiers':['opus','fable']}},'rule':'x.md#z'}
+        with self.assertRaisesRegex(ValueError,r'model claude-fable-5-1 .*project oproj の依頼で起こす model \(opus\)'):   # fable is not widened in
+            board.check_model_allow({**ok,'launch_model_allow':wide,'launch_model_by_project':narrow},'claude-fable-5-1',None,project='oproj')
+        board.check_model_allow({**ok,'launch_model_by_project':narrow},'claude-fable-5-1',None,project='oproj')   # no board-wide list: the project's
+        with self.assertRaisesRegex(ValueError,'x.md#z'):
+            board.check_model_allow({**ok,'launch_model_by_project':{'projects':{'oproj':{'tiers':['opus']}},'rule':'x.md#z'}},
+                                    'claude-fable-5-1',None,project='oproj')
+        board.check_model_allow({**ok,'launch_model_by_project':narrow},'claude-sonnet-5',None,project='pproj')   # not listed
+        bc.validate({**ok,'launch_model_by_project':narrow}); bc.validate({**ok,'launch_model_allow':wide,'launch_model_by_project':narrow})
+        bc.validate({**ok,'launch_model_by_project':{'projects':{'oproj':{'codex':['sol']}}}})
+        for bad in ('x',{'projects':{}},{'projects':{'oproj':['opus']}},{'projects':{'oproj':{}}},{'projects':{'oproj':{'tiers':[]}}},
+                    {'projects':{'oproj':{'model':['opus']}}},{'projects':{'Bad Key':{'tiers':['opus']}}},
+                    {'projects':{'oproj':{'tiers':['opus']}},'rule':3},{'projects':{'oproj':{'tiers':['opus']}},'by':'x'}):
+            with self.assertRaisesRegex(ValueError,'launch_model_by_project'): bc.validate({**ok,'launch_model_by_project':bad})
+        with self.assertRaisesRegex(ValueError,'重ならない'):
+            bc.validate({**ok,'launch_model_allow':wide,'launch_model_by_project':{'projects':{'oproj':{'tiers':['fable']}}}})
+
+
 class PolicyStage(EffortFlag):
     """A request's policy stage (CONTRACT.md#policy-stage-check): --stage policy|implement|exempt and its quote, file
     or reason go into the request's details; a board whose board.json sets policy_stage_check prints one notice line
