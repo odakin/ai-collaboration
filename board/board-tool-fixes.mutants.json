@@ -22,7 +22,7 @@
    "pairs": [["    if cfg.get('audience')!='owner': return ''", "    return ''"]],
    "expect_fail": ["test_reading"]},
   {"name": "launch が依頼の元の宛先だけを読む",
-   "pairs": [["    asg=reduce_workflow(same,view.now_utc()).get('assigned_to') or req.get('assignee') or {}", "    asg=req.get('assignee') or {}"]],
+   "pairs": [["    asg=state.get('assigned_to') or req.get('assignee') or {}", "    asg=req.get('assignee') or {}"]],
    "expect_fail": ["test_role_after_handover_opens"]},
   {"name": "watch --session が自分の claim を番と数える",
    "pairs": [["        if not same_session(_actor(ev),me): out[key]=ev['event_id']", "        out[key]=ev['event_id']"]],

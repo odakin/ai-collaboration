@@ -9,8 +9,8 @@
    "name": "機械の一覧を見ない",
    "pairs": [
     [
-     "    return cap.get('name') if not hosts or any(same_host(h,host) for h in hosts) else None",
-     "    return cap.get('name')"
+     "    found=[(r,c[key]) for r,c in boards if c.get(key) and (not c[key].get('hosts') or any(same_host(h,host) for h in c[key]['hosts']))]",
+     "    found=[(r,c[key]) for r,c in boards if c.get(key)]"
     ]
    ],
    "expect_fail": [
