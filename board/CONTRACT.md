@@ -739,6 +739,10 @@ post inside a request and every `watch` wake prints one line with the state, the
 answers it; a reviewer's `note` while a blocker is open, and a worker's `note` whose summary reads like a stop, print
 a warning (the post is not stopped); an `update` whose `reply_to` is not the open blocker is refused before its id is
 printed, and the error names the open blocker (measured: each such slip cost a round trip).
+<a id="owner-word-blocker"></a>A blocker that waits for the owner's word in the worker's window closes the same way: when the owner
+answers there, the worker records the answer in a `note` and sends the reviewer a message asking for the `update`; the
+worker's `submit` is refused until that `update` (measured: an answer the owner gave in the worker's window still needed
+the reviewer's `update` before the submission went through).
 
 ### <a id="reviewer-reply-delivery"></a>Reviewer reply delivery
 
