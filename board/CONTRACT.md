@@ -314,8 +314,9 @@ is missing, the desks first; a worker of a case goes there only when the section
 under `folded`, and the desks of that work except its conductor, go to the section the owner keeps folded. Only the
 list's display changes, so no answer of it stops the work. `request --listed` leaves a window out, in plain sight. The
 tool calls a section its own only by the id in the app's successful answer to the "create" it asked for, and only such a
-section is put in order or, when the app's own list shows it empty, deleted; one the owner made under the same name is
-used and otherwise left alone.
+section is put in order or, when the app's own list shows no open window in it, deleted (the app keeps closed windows in
+the list; this machine's record tells which are closed); one the owner made under the same name is used and otherwise
+left alone.
 
 ### <a id="codex-git-delivery"></a>Git delivery for each Codex assignment
 
