@@ -185,7 +185,10 @@ ABOUT_WORKSIDE = (
 BINDINGS = ('label', 'order', 'content', 'confirmed', 'guess', 'dismissed')
 SETTLED = ('label', 'order', 'content', 'confirmed')
 LABEL_RE = re.compile(r'(?<![A-Za-z0-9])([A-Z])(\d{1,5})(?![0-9])')
-BLOCK_RE = re.compile(r'〔問\s*([A-Z]\d{1,5})〕')
+# The tool prints 〔問 H12〕; a note inside the brackets (〔問 H12、番号は台帳のものです〕) is the same tag. Measured: such a tag
+# was not read as one, so the owner's 送って after that reply was tied to no question and had to be confirmed. A second
+# label inside the brackets is not a note: the tag is then not read (binding only the first would drop the other).
+BLOCK_RE = re.compile(r'〔問\s*([A-Z]\d{1,5})(?:[、,，](?:(?![A-Z]\d)[^〔〕\n]){0,40})?\s*〕')
 MAX_TEXT = 600
 MAX_QUOTE = 1500
 VALIDATOR_TIMEOUT = 30
@@ -2245,7 +2248,7 @@ def label_usage(text, labels, heads):
         if not NEGATED_AFTER.match(u[m.end():]) and not REPORTED_TAIL.match(u[m.end():]):
             out.append(('type', _sentence_at(u, m.start()).strip()))
     if kl:
-        flat = re.sub(r'〔問\s*([A-Z]\d{1,5})〕', r' \1 ', u)
+        flat = BLOCK_RE.sub(r' \1 ', u)
         run = re.compile(rf'{kl}(?:\s*(?:[・、,，〜~]|と|\s)\s*{kl})+')
         for m in run.finditer(flat):
             sent = _sentence_at(flat, m.start())
@@ -3524,6 +3527,49 @@ def _approval_selftest(check):
         check(rc == 0 and 'work/hooks/a-guard.py = ' in out.getvalue() and 'a-guard.test.sh' in err.getvalue(), f'CLI でも同じ {out.getvalue()} {err.getvalue()}')
 
 
+def _send_word_selftest(check, ask):
+    """The owner's one word 送って after a reply that showed an ask (the shapes were measured, the words are made up)."""
+    with tempfile.TemporaryDirectory() as td:
+        os.environ['BOARD_ASKS_STATE_DIR'] = str(Path(td) / 'state')
+        led, tr = Path(td) / 'asks.jsonl', Path(td) / 't.jsonl'
+        jargon = 'Stop hook feedback:\n🗣 本人への問いに作業側の語が入っています'
+
+        def run(name, *turns):
+            """turns = (user text, reply) with {q} for the new ask's label; the owner then says 送って."""
+            lb = ask(None, [{'text': f'この文面で、 担当者に送ってよいですか ({name})', 'ground': 'choice', 'keys': [f'k:{name}']}],
+                     session=name, path=led)[0]['label']
+            rows = []
+            for u, a_ in turns:
+                rows.append({'type': 'user', 'message': {'role': 'user', 'content': u}})
+                rows.append({'type': 'assistant', 'message': {'role': 'assistant',
+                                                              'content': [{'type': 'text', 'text': a_.replace('{q}', lb)}]}})
+            tr.write_text('\n'.join(json.dumps(x, ensure_ascii=False) for x in rows) + '\n', encoding='utf-8')
+            data = {'session_id': name, 'transcript_path': str(tr)}
+            hook_stop(None, data, path=led)
+            hook_prompt(None, dict(data, prompt='送って'), path=led)
+            last = [r for r in load(led) if r.get('type') == 'answer' and r.get('session') == name]
+            return lb, (last[-1]['binding'], last[-1]['labels'] or last[-1]['candidates']) if last else ('none', [])
+
+        shown = '下書きです。\n\nこの文面で、 担当者に送ってよいですか〔問 {q}〕'
+        lb, got = run('note', ('文面を見せて', shown), ('もう少し短く', '短くしました。\n\n**この文面で担当者に送ってよいですか**'
+                      '〔問 {q}、番号は台帳のものです〕。 おすすめは、 送るです。'), (jargon, '番号には説明を添えてあります。'))
+        check(got == ('order', [lb]), f'括弧の中に説明のある印を読み、 差し戻しの追記が続いても「送って」 を結ぶ {got}')
+        lb, got = run('aside', ('はい', '**この文面で送ってよいですか**〔問 {q}〕（番号は台帳のものです）'), (jargon, '番号には説明を添えてあります。'))
+        check(got == ('order', [lb]), f'印の後ろに括弧の説明があり、 印の無い追記が続いても「送って」 を結ぶ {got}')
+        lb, got = run('again', ('文面を見せて', shown), ('言い回しを直して', '直しました。\n\n' + shown))
+        check(got == ('order', [lb]), f'直した文面にもう一度印を付けて出せば「送って」 を結ぶ {got}')
+        lb, got = run('notice', ('用意して', shown), ('<system-reminder>別の窓の報告</system-reminder>', '記録が届きました。\n\n' + shown),
+                      ('Another Claude session sent a message: x', shown))
+        check(got == ('order', [lb]), f'本人の発言でない知らせの turn が挟まっても「送って」 を結ぶ {got}')
+        lb, got = run('between', ('文面を見せて', shown), ('前の図を見せて', '図はこれです。 よければ「送って」と言ってください。'),
+                      ('Stop hook feedback:\n🧭 返事の本文に行番号', '図の番号のことです。'))
+        check(got == ('guess', [lb]), f'本人の別の頼みが挟まり、 直前の返事に印が無ければ推定のまま (前の返事の問いに黙って結ばない) {got}')
+        lb, got = run('other', ('文面を見せて', shown), ('別の件も用意して', '別の件の案です。\n\nこの文面で送りますか？'))
+        check(got == ('guess', [lb]), f'直前の返事が印の無い別の文面を問うていれば、 前の問いに結ばない (実測: 前の問いへの答えでなかった) {got}')
+        check(labels_in('直しを入れてよいですか〔問 H12、H13〕') == [], '印が 2 つ並ぶ括弧は、 片方だけを読まない')
+        check(labels_in('1 〔問 H12〕 2 〔問 H13、台帳の番号〕') == ['H12', 'H13'], '説明の無い印と説明のある印をどちらも読む')
+
+
 def _reword_selftest(check, ask):
     """Rewording an ask that has no key, in synthetic words (measured: a reword whose value was a label, on asks without
     a key, made a new label each time and left the earlier ask open, so the owner's short "send it" to the reworded
@@ -4449,6 +4495,7 @@ def selftest():
         _approval_selftest(check)
         _deadlock_selftest(check)
         _reword_selftest(check, ask)
+        _send_word_selftest(check, ask)
     finally:
         for k, v in saved.items():
             if v is None:
