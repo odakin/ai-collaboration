@@ -1698,6 +1698,21 @@ _REF_ONLY_RE=re.compile(r'[\w.\-]+@[0-9a-f]{7,40}|[\w.\-~/]+\.[A-Za-z0-9]{1,5}(?
 # whose checks all confirmed the submission's facts passed a conclusion that the submission's own list of added inputs
 # placed in another of the request's options).
 _VERDICT_RE=re.compile(r'(?s)none:\s*\S.*|.*\S\s*(?:→|->)\s*\S.*')
+# what carries a follow-up after the accept: an open request's id, a TODO id (todo:<repo>:<id> or a dated slug that is
+# not a file name), a question's label (〔問 H12〕, with or without the brackets)
+_CARRIER_RE=re.compile(r'\b\d{8}T\d{6}Z-(?:claude|codex|human|other)-[0-9a-f]{6}\b|todo:[\w.-]+:[\w-]+'
+                       r'|(?<![/\w])20\d\d-\d\d-\d\d-[a-z0-9][a-z0-9-]{5,}(?!\.md|[\w/-]*\.\w+)|〔?問 [A-Z]\d+〕?')
+
+
+def leftover_without_carrier(leftover, cfg):
+    """The --leftover lines that wait on the owner's action outside the chat (folding a section, pressing a heading,
+    logging in) and name no carrier (an open request's id, a TODO id, a question's label). After the accept nothing
+    lists such a line (measured: a leftover 'the owner folds the trial section once' on an accepted request; the
+    worker was folded, its watch stopped, and nobody noticed the fold for a day). The owner's names come from
+    board.json `owner_names`; the general word for the owner is always one."""
+    who='|'.join(['本人',*(re.escape(n.strip()) for n in (cfg.get('owner_names') or []) if isinstance(n,str) and n.strip())])
+    wait=re.compile(rf'(?:{who})(?:さん)?が?[^。]{{0,40}}?(?:畳|押し|押す|操作|ログイン)|畳まれたら|畳むまで|押されたら|押すまで')
+    return [l for l in leftover if wait.search(l) and not _CARRIER_RE.search(l)]
 # A question decided at review whose reason only points at an earlier decision ("〜の裁定どおり", a ledger item number,
 # "前例") with no word for that decision's premise: warned, never refused (claude-config conventions/actor-attribution.md
 # #premise-before-rank; measured: an acceptance kept a placement "as the ledger's ruling" after a later draft had removed
@@ -2098,6 +2113,11 @@ def review_form(a, events, cfg, ev):
         print(f"⚠️ --decided「{d[:80]}」 の理由が前の決定の参照だけ = その決定の前提 (理由) が提出の後の状態でも成り立つかを 1 句で書く"
               " (示せなければ --owner-ruling fact: <問い> に回す)。 警告だけで、 受け取りは止めない"
               " (claude-config conventions/actor-attribution.md#premise-before-rank)",file=sys.stderr)
+    for l in leftover_without_carrier(leftover,cfg):
+        print(f"⚠️ --leftover「{l[:80]}」 は本人の窓の外の操作 (区画を畳む・見出しを押す・ログイン) を待つ残りなのに、 担い手"
+              " (開いた依頼の id・TODO の id・問いの印) を名指していない = 受け取った後にだれの番にも出ない。 後の仕事の依頼を"
+              f"出してその id を残りに書くか、 TODO・台帳の問いの id を書く。 警告だけで、 受け取りは止めない ({REVIEW_FORM_DOC})",
+              file=sys.stderr)
     req=next(e for e in events if e['event_id']==a.request and e['kind']=='request')
     subs=[e for e in events if e.get('request_id')==a.request and e['kind']=='submit']
     try: ws=bc.workspace(a.root) if getattr(a,'root',None) else None

@@ -4717,6 +4717,29 @@ class ReviewFormUnit(unittest.TestCase):
         self.assertNotIn('review-premise-unshown',d)
         self.assertNotIn('前の決定の参照だけ',err.getvalue())
 
+    def test_leftover_waiting_on_the_owner_without_carrier_warns(self):
+        # a leftover that waits on the owner's action outside the chat and names no open request, TODO or question:
+        # a warning, never a refusal (measured: the leftover of an accepted request waited for the owner to fold a
+        # section, nothing carried it, and the trial stalled for a day)
+        import contextlib, io
+        from unittest import mock
+        ev=list(chain())
+        bare='in plans/p.md 6 節: 畳みの試し (甲野さんが試しの区画を 1 回畳む) → 通れば設定'
+        carried=bare+' = 次の依頼 20260101T000000Z-claude-0000aa'
+        owner_word='out: 本人が見出しを押したら続ける (TODO 2026-12-21-tsugi-no-shiken)'
+        plain='out: 試験 6〜14 と知らせ'
+        err=io.StringIO()
+        with contextlib.redirect_stderr(err), mock.patch.dict(self.CFG,{'owner_names':['甲野']}):
+            d=self.form(ev,checked=['回した x.py → 合う'],no_questions=True,leftover=[bare,carried,owner_word,plain])
+        self.assertIn('review-leftover: '+bare,d.splitlines())
+        self.assertEqual(err.getvalue().count('担い手'),1); self.assertIn('甲野さんが試しの区画',err.getvalue())
+        err=io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.form(ev,checked=['回した x.py → 合う'],no_questions=True,leftover=[bare])
+        self.assertNotIn('担い手',err.getvalue(),'without owner_names a name is not the owner (the general word still is)')
+        self.assertEqual(board.leftover_without_carrier(['out: 本人が区画を畳むまで待つ'],{}),['out: 本人が区画を畳むまで待つ'])
+        self.assertFalse(board._CARRIER_RE.search('in plans/2026-01-02-an-example-policy.md 6 節'))
+
     def test_full_form_is_recorded(self):
         ev=list(chain())
         d=self.form(ev,checked=['回した python3 count.py → 12 件で数が合う'],decided=['A か B => A (中身の理由)'],
