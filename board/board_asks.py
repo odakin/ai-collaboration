@@ -1088,6 +1088,17 @@ def _reword_target(st, it, keys, same, mine):
     return named, ''
 
 
+def _split_key(st, taken):
+    """`<key>#N` with the first N (2, 3, …) that no question in the ledger holds, for the key `taken` an earlier question
+    already holds = the documented way to ask a second question out of the same request or TODO."""
+    used = {k for a in st.values() for k in (a.get('keys') or [])}
+    base = re.sub(r'#\d+$', '', taken)
+    n = 2
+    while f'{base}#{n}' in used:
+        n += 1
+    return f'{base}#{n}'
+
+
 def _decide(root, st, it, me, mine=None):
     """What to do with one item before the gate: (status, payload). status = answered-before | reused | refused | ask.
     mine = labels this session made or showed (a reword by label names only one of these; None = not checked)."""
@@ -1105,7 +1116,11 @@ def _decide(root, st, it, me, mine=None):
             return 'answered-before', {'status': 'answered-before', 'label': a['label'], 'text': a['text'], 'quote': ans.get('quote', ''),
                                        'message': ('同じ問い (同じ key・同じ文) に本人の答えが既にある = 問わずにその答えで進める。'
                                                    ' 状況が変わって問い直すなら --reask \'<何が変わったか>\'')}
-        return 'refused', {'status': 'refused', 'text': text, 'label': a['label'], 'quote': ans.get('quote', ''), 'message': (
+        hit = next((k for k in keys if k in (a.get('keys') or [])), keys[0])
+        # the way out goes first in the printed line (measured: a requester cut this refusal to its first
+        # 160 characters, missed the key split, and the owner's action it meant to ask had no carrier after that)
+        return 'refused', {'status': 'refused', 'text': text, 'label': a['label'], 'quote': ans.get('quote', ''),
+                           'next': f"別の問いなら --key '{_split_key(st, hit)}' で立て直す (前提が変わった問い直しなら --reask)", 'message': (
             f'同じ key の前の問い 〔問 {a["label"]}〕 「{a["text"][:80]}」 に本人の答え「{ans.get("quote", "")[:120]}」 がある。'
             ' その答えで足りるなら問わずに進める。 別の問いなら key を問いごとに分ける (例: <key>#2)。'
             ' 前提が変わった問い直しなら --reask \'<何が変わったか>\'')}
@@ -1171,7 +1186,10 @@ def _decide(root, st, it, me, mine=None):
                                 'about': about, 'effect': (it.get('effect') or same.get('effect') or '').strip()[:MAX_TEXT],
                                 'prior': prior, 'prior_terms': terms,
                                 'reason': it['reword'], 'message': f'言い直した (同じ印のまま。 変えたこと: {it["reword"][:120]})'}
-        return 'refused', {'status': 'refused', 'text': text, 'label': same['label'], 'message': (
+        hit = next((k for k in keys if k in (same.get('keys') or [])), keys[0])
+        return 'refused', {'status': 'refused', 'text': text, 'label': same['label'],
+                           'next': (f"別の問いなら --key '{_split_key(st, hit)}' で立て直す"
+                                    " (同じ問いの言い直しなら --reword '<何を変えたか>')"), 'message': (
             f'同じ key の問い 「{same["text"][:80]}」 〔問 {same["label"]}〕 が開いている。'
             ' 同じ問いの言い直しなら --reword \'<何を変えたか>\' (同じ印のまま文を変える)。'
             ' 別の問いなら key を問いごとに分ける (例: <key>#2)')}
@@ -1351,7 +1369,8 @@ def format_block(results):
         elif r['status'] == 'answered-before':
             lines.append(f"(問わない) {r['text'][:80]} 〔問 {r['label']}〕 は本人が答え済み: 「{r.get('quote', '')[:200]}」 — {r['message']}")
         else:
-            lines.append(f"(立てない) {r.get('text', '')[:80]} — {r['message']}")
+            nxt = f"→ {r['next']} — " if r.get('next') else ''
+            lines.append(f"(立てない) {nxt}{r.get('text', '')[:80]} — {r['message']}")
     return '\n'.join(lines)
 
 
@@ -3620,6 +3639,25 @@ def selftest():
             r2b = ask(None, [{'text': '全然ちがう問い', 'ground': 'choice', 'keys': ['todo:x:1']}], session='s2', path=led)
             check(r2b[0]['status'] == 'refused' and '別の問い' in r2b[0]['message'] and 'H1' in r2b[0]['message'],
                   '同じ key で文が違う問いは、 前の問いの印で出し直さずに断り、 key を分けるよう言う')
+            check(format_block(r2b).splitlines()[-1].startswith("(立てない) → 別の問いなら --key 'todo:x:1#2' で立て直す"),
+                  f'断りの行の頭に、 key を分けた立て直しの形が出る (切った出力でも読める) {format_block(r2b)}')
+            # an answered question holds the key: a second question out of the same request is refused, and the printed
+            # line starts with the split key (measured: the cut refusal hid it and the ask had no carrier)
+            led2 = Path(td) / 'asks-split.jsonl'
+            q1 = ask(None, [{'text': '当ててよいですか', 'recommend': 'はい', 'ground': 'choice', 'keys': ['request:r1']}],
+                     session='sp', path=led2)
+            answer(None, [q1[0]['label']], 'はい', 'confirmed', session='sp', path=led2)
+            q2 = ask(None, [{'text': '見出しを 1 回押してもらえますか', 'recommend': '押す', 'ground': 'choice', 'keys': ['request:r1']}],
+                     session='sp', path=led2)
+            check(q2[0]['status'] == 'refused' and format_block(q2).splitlines()[-1].startswith(
+                "(立てない) → 別の問いなら --key 'request:r1#2' で立て直す"),
+                  f'答え済みの問いと同じ key の別の問い = 断りの行の頭に #2 の立て直し {format_block(q2)}')
+            q3 = ask(None, [{'text': '見出しを 1 回押してもらえますか', 'recommend': '押す', 'ground': 'choice',
+                             'keys': ['request:r1#2']}], session='sp', path=led2)
+            q4 = ask(None, [{'text': 'もう 1 つ別の操作を頼めますか', 'recommend': '頼む', 'ground': 'choice', 'keys': ['request:r1']}],
+                     session='sp', path=led2)
+            check(q3[0]['status'] == 'made' and "'request:r1#3'" in (q4[0].get('next') or ''),
+                  f'#2 を持つ問いがあれば、 次の立て直しは #3 {q3} {q4}')
             check(ask(None, [{'text': '理由なし', 'ground': 'nothing'}], session='s1', path=led)[0]['status'] == 'refused',
                   '理由の無い問いは立てない')
             r4 = ask(None, [{'text': '規則', 'ground': 'rule'}], session='s1', path=led)
