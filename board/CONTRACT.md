@@ -715,7 +715,11 @@ print `posted`, it stays saved in the outbox and the old claim stays live, so th
 saved release with `retry --event-id <id> --project <key>` and claim right after it lands, instead of leaving it saved
 (measured: a renewal stopped this way, and the retry without `--project` was refused). Reclaiming, releasing or handing over the work does not answer the question, and a worker cannot
 submit while it is open. The reviewer's `update --reply-to <blocker>` resolves it. A submitted result still awaits
-receipt after lease expiry; only the reviewer can withdraw a request. A worker that takes over a request whose
+receipt after lease expiry; only the reviewer can withdraw a request. <a id="update-pending-submission-after-lapse"></a>A worker
+whose lease lapsed while its submission awaits receipt can neither submit again (`claim expired`) nor claim
+(`submission awaits receipt`): it posts the update as a `note` that names the submission and carries the new values and
+commits, and tells the reviewer, who accepts the pending submission with that note acknowledged, or revises it (then
+the worker claims and submits anew) (measured). A worker that takes over a request whose
 earlier claim expired reads `show --request <id>` and the files its notes name before starting: the earlier worker
 may have finished most of it, and the open step may be only an approval (measured). The earlier worker, resuming
 after its lease expired (for example when the approval it waited for finally arrives), reads `show --request <id>
