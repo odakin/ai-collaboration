@@ -25,7 +25,8 @@ board.json (format 1):
   visibility is the only boundary.
 - `launch_effort_floor` (optional) — the lowest effort a Claude role's worker is started on from this board:
   `request` and `launch --request` refuse a lower one in one line naming `rule`, unless `--effort-quote` carries the
-  owner's own words naming that effort. Absent = no floor (the engine's default).
+  owner's own words naming that effort. A Codex role's request is not refused; when it names no effort, its worker
+  starts at the floor or at the machine's own Codex default, whichever is higher. Absent = no floor (the engine's default).
 - `launch_model_allow` (optional) — the model tiers (`fable` / `opus` / `sonnet` / `haiku`) a Claude role's worker is
   started on from this board: `request` and `launch --request` refuse another tier in one line naming `rule`, unless
   `--model-quote` carries the owner's own words naming that model. Absent = every tier (the engine's default).

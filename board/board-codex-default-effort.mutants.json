@@ -1,0 +1,27 @@
+{
+ "_comment": "Codex の役宛ての依頼の effort の既定を掲示板の下限まで上げる所 (board.py の codex_default_effort と codex_fields) の試験に歯があることを確かめる spec (check-foil-teeth.py が読む)。",
+ "target": "board.py",
+ "run": "python3 -B -m unittest -v test_board.EffortFloor.test_codex_default_is_raised_to_the_floor test_board.EffortFloor.test_at_or_above_the_floor_is_unchanged",
+ "fail_marker": "FAIL: ",
+ "pass_marker": "test_",
+ "mutants": [
+  {
+   "name": "依頼の既定に下限を当てない (その機械の config.toml のまま)",
+   "pairs": [["codex_default_effort(bc.load(a.root),os.environ.get(CODEX_EFFORT_ENV) or de)", "(os.environ.get(CODEX_EFFORT_ENV) or de or '')"]],
+   "expect_fail": ["test_codex_default_is_raised_to_the_floor"],
+   "expect_pass": ["test_at_or_above_the_floor_is_unchanged"]
+  },
+  {
+   "name": "下限より高い既定も下限に下げる",
+   "pairs": [["return floor if own in scale and scale.index(own)<scale.index(floor) else own", "return floor if own in scale else own"]],
+   "expect_fail": ["test_codex_default_is_raised_to_the_floor"],
+   "expect_pass": ["test_at_or_above_the_floor_is_unchanged"]
+  },
+  {
+   "name": "依頼が名指した effort も下限まで上げる",
+   "pairs": [["(a.effort or codex_default_effort(bc.load(a.root),os.environ.get(CODEX_EFFORT_ENV) or de))", "codex_default_effort(bc.load(a.root),a.effort or os.environ.get(CODEX_EFFORT_ENV) or de)"]],
+   "expect_fail": ["test_codex_default_is_raised_to_the_floor"],
+   "expect_pass": ["test_at_or_above_the_floor_is_unchanged"]
+  }
+ ]
+}

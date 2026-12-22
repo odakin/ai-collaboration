@@ -64,7 +64,7 @@ DELIVER_LOCK='.deliver.lock'                             # outbox: one deliverer
 DELIVER_LOG='deliver.log'                                # outbox: one line per delivered or failed event, and the deliverers' own output
 CODEX_LAUNCHER_ENV='AGENT_BOARD_CODEX_LAUNCHER'          # request to a Codex role: the launcher (default: layer-1 claude-config scripts/codex-app-launch.py next to this engine; tests point it at a stub)
 CODEX_MODEL_ENV='AGENT_BOARD_CODEX_MODEL'                # request to a Codex role: the model when --expect-model is not given (else Codex's own config.toml)
-CODEX_EFFORT_ENV='AGENT_BOARD_CODEX_EFFORT'              # request to a Codex role: the effort when --effort is not given (else Codex's own config.toml)
+CODEX_EFFORT_ENV='AGENT_BOARD_CODEX_EFFORT'              # request to a Codex role: the effort when --effort is not given (else Codex's own config.toml; codex_default_effort raises both to the board's floor)
 CODEX_LAUNCHED='起動した: Codex thread'                   # the note a Codex launch posts on its request; a second launch reads it and stops
 CODEX_NATIVE_ID=r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
 PICKUP='引き受けた:'                                      # the note `pickup` posts on a request before the work on it starts (CONTRACT.md#pickup)
@@ -3592,6 +3592,18 @@ def codex_defaults():
     return got.get('model',''),got.get('model_reasoning_effort','')
 
 
+def codex_default_effort(cfg, own):
+    """The effort a Codex role's worker starts on when the request names none: `own` = this machine's default
+    (AGENT_BOARD_CODEX_EFFORT, else Codex's config.toml), raised to the board's `launch_effort_floor` when it is lower
+    or unset. Without the raise a request that named no effort got whatever the requesting machine's config.toml held
+    (measured: one held `low`), while a Claude role on the same board never started below the floor. An effort the
+    request names is used as given: the floor's refusal is for Claude roles (check_effort_floor)."""
+    own=(own or '').strip().lower(); floor=(cfg.get('launch_effort_floor') or {}).get('effort')
+    if floor not in EFFORTS: return own
+    scale=('','minimal')+tuple(EFFORTS)   # Codex has one level below ours; an unknown level is left alone
+    return floor if own in scale and scale.index(own)<scale.index(floor) else own
+
+
 CODEX_SLUG=re.compile(r'^gpt-(\d+(?:\.\d+)*)-([a-z]+)$')
 CODEX_FAMILY_WORD=re.compile(r'^[a-z]+$')
 
@@ -3785,7 +3797,7 @@ def codex_fields(a):
     governed=getattr(a,'_codex_model_policy',False)
     f={'host':host,
        'model':(a.expect_model or os.environ.get(CODEX_MODEL_ENV) or dm or '').strip(),
-       'effort':(a.effort or os.environ.get(CODEX_EFFORT_ENV) or de or '').strip(),
+       'effort':(a.effort or codex_default_effort(bc.load(a.root),os.environ.get(CODEX_EFFORT_ENV) or de)).strip(),
        'cwd':home_tilde(cwd),
        'surface':a.surface if a.surface in ('background','agent') else 'codex-app'}
     if governed:

@@ -4115,8 +4115,8 @@ class EffortFloor(EffortFlag):
     """A board whose board.json sets launch_effort_floor refuses a Claude role's worker below it on `request` and
     `launch --request`, in one line naming where the rule is, before anything is posted or written; at or above the
     floor, and with no --effort when the default is at the floor, nothing changes. The owner's own words naming the
-    lower effort (--effort-quote) let it through and go to the launch record. A board without the field, and a Codex
-    role, are not checked."""
+    lower effort (--effort-quote) let it through and go to the launch record. A board without the field refuses nothing.
+    A Codex role's request is not refused; the floor raises only its default (test_codex_default_is_raised_to_the_floor)."""
     test_order = test_three_surfaces = test_refusals_and_live_note = None   # EffortFlag's tests run once, in EffortFlag
     RULE='owner-notes/workers.md#effort-floor'
     QUOTE='この確認は high の worker でよい'
@@ -4156,9 +4156,29 @@ class EffortFloor(EffortFlag):
                     ('2026-01-01-fu-c',())):
             out=self.cli('request',*b,'--thread',t,'--to','claude','--to-session','role-eproj-'+t[-1],'--surface','desktop',*x).stdout
             self.assertNotIn('下限',out); self.assertEqual(board.launch_record(self.root,self.rid(out))['effort'],(x[1] if x else 'xhigh'))
-        # a Codex role is not checked (its effort scale and default come from Codex's own config)
+        # an effort named for a Codex role is used as given
         self.cli('request',*b,'--thread','2026-01-01-fu-d','--to','codex','--to-session','role-eproj-cx','--effort','low','--launch-host','elsewhere')
         self.assertEqual(self.requests(),4)
+
+    def test_codex_default_is_raised_to_the_floor(self):
+        import os
+        from unittest import mock
+        floor={'launch_effort_floor':{'effort':'xhigh'}}
+        for own,want in (('','xhigh'),('minimal','xhigh'),('low','xhigh'),('high','xhigh'),('xhigh','xhigh'),('max','max'),('newer-level','newer-level')):
+            self.assertEqual(board.codex_default_effort(floor,own),want,own)
+            self.assertEqual(board.codex_default_effort({},own),own)   # no floor: the machine's own default, as before
+        home=self.base/'codex-home'; home.mkdir(); (home/'config.toml').write_text('model_reasoning_effort = "low"\n')
+        b=self.post_args(); b[b.index('--expect-model')+1]='gpt-fixture'
+        def effort_of(t,*x):
+            out=self.cli('request',*b,'--thread',t,'--to','codex','--to-session','role-eproj-'+t[-1],'--launch-host','elsewhere',*x).stdout
+            with board.snapshot(self.root,fresh=True) as snap: ev=next(e for e in board.read(snap) if e['event_id']==self.rid(out))
+            return board.parse_codex_details(ev['details']).get('effort')
+        with mock.patch.dict(os.environ,{'CODEX_HOME':str(home)}):
+            os.environ.pop('AGENT_BOARD_CODEX_EFFORT',None)
+            self.assertEqual(effort_of('2026-01-01-fc-a'),'xhigh')                  # config.toml says low
+            self.assertEqual(effort_of('2026-01-01-fc-b','--effort','low'),'low')   # an effort the request names
+            os.environ['AGENT_BOARD_CODEX_EFFORT']='max'
+            self.assertEqual(effort_of('2026-01-01-fc-c'),'max')                    # a higher default is not lowered
 
     def test_owner_words_let_a_lower_effort_through(self):
         b=self.post_args()

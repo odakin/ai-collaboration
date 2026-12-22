@@ -238,8 +238,9 @@ time with every value typed out (measured: a command chained after another with 
 best-model --family <word>` reads Codex's model list there; a request for another machine keeps the word and that
 machine's `launch` resolves it; an unreadable list or a family it does not list stops the request, no id is guessed),
 and a versioned id is used as given (measured: a procedure that wrote a fixed id started workers one version behind
-once the newer one was out); effort = `--effort`, else `AGENT_BOARD_CODEX_EFFORT`, else the
-same file; working directory = `--launch-cwd`, else the workspace (under an app project: [#codex-app-project](#codex-app-project)); directories outside it that the work writes (a
+once the newer one was out); <a id="codex-default-effort"></a>effort = `--effort`, else `AGENT_BOARD_CODEX_EFFORT`, else the
+same file, and this default is raised to the board's `launch_effort_floor` ([#launch-effort-floor](#launch-effort-floor))
+when it is lower or unset (measured: one machine's `config.toml` held `low`); working directory = `--launch-cwd`, else the workspace (under an app project: [#codex-app-project](#codex-app-project)); directories outside it that the work writes (a
 blind-review sandbox, another working place) = `--launch-writable-root <dir>`, repeatable, named in the request because a
 running thread cannot be given one (they join the board's own cache, checkout and git dir; `~` is expanded on the
 machine that starts the worker; a directory missing there, `/`, the home directory and its parents are refused before
@@ -1635,7 +1636,8 @@ python3 board_asks.py digest --root <board> --session S
   posted or written. The owner's own words naming that effort, verbatim, in `--effort-quote` let it through and go to
   the launch record and the Remote Control fallback line. The floor is read from the board, not from a forwarder's
   environment, so every entry path meets it (measured: requesters also call the engine directly). A board without the
-  field (the engine's default, and a collaborators board unless it sets one) and a Codex role are not checked.
+  field (the engine's default, and a collaborators board unless it sets one) refuses nothing. A Codex role's request is
+  not refused either, but the floor is its default effort when the request names none ([#codex-default-effort](#codex-default-effort)).
   <a id="launch-model-allow"></a>A board whose `board.json` sets `launch_model_allow` (`{"tiers": ["<tier>", ...],
   "rule": "<where the rule is written>"}`, tiers = `fable` / `opus` / `sonnet` / `haiku`, Mythos counting as `fable`)
   refuses, at the same two entry points, a Claude role's worker whose model so resolved (`--expect-model`, else the
