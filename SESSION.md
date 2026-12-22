@@ -44,6 +44,8 @@
 
 - Session 宛て board との受領経路の接続は [verification-cycle-ops](conventions/verification-cycle-ops.md#board-receipt-boundary)。一般則の正本は README から既存 home へ参照し、Phase 2 の移設は未実施。
 
+- [ ] 価値の護り方 = [value-defense.md](conventions/value-defense.md) (共有の repo に配る文の源 = [§9](conventions/value-defense.md#shared-repo-text))。 Claude では、 配った文のとおりに AI が自分で弁護役を立てるのを作り物の論文で見た。 次 = Codex で試す (試し方 = claude-config [`shared-repo.md#digest-behavior-trial`](../claude-config/conventions/shared-repo.md#digest-behavior-trial))、 実際の仕事で頼まれずに立てたかを見る
+
 - [ ] Phase 2 の trigger 監視 (= DESIGN の表): Codex runner Pilot A 開始で `multi-session-coordination.md` と `codex/` を移設
 
 - [ ] 掲示板の旧 transport (一時 clone + 全 file の復号 = `board.py` の `snapshot_clone` / `_post_clone`、 `AGENT_BOARD_TRANSPORT=clone`、 test の `*Clone` class) を消す: trigger = 掲示板を使う全機械の engine の checkout が fetch の transport 以降になり、 1 版の間に切り戻しが要らなかったこと。 判断と測定 = [board/DESIGN.md](board/DESIGN.md) の Concurrency and delivery
