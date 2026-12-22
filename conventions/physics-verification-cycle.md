@@ -310,6 +310,7 @@ spec 側の教訓 (= 起票者向け): 環境の道具の欠落 (SDP solver 不�
 | [`helicity_bilinears.py`](../scripts/helicity_bilinears.py) | 与えた運動量で、 明示のスピノルから 2 つのカレントの縮約を 16 通りのヘリシティで出す (前方・高エネルギーの極限とヘリシティ反転の大きさの照合)。 selftest = スピンの和を跡 (trace) と閉じた式の 2 通りと照合 | 位相は規約に依る = 絶対値で比べるか、 文献の 2 成分を渡す |
 | [`yukawa_eikonal.py`](../scripts/yukawa_eikonal.py) | 質量のある粒子 1 種の交換の eikonal の和を、 次数ごと・全次数で出し、 途中の次数で切ったときのずれを実部・虚部・絶対値に分けて印字する。 selftest = 積分の既知の値、 光学定理、 角度分布からの弾性断面積 | 全次数の主張の範囲 = claude-config [`paper-audit.md#all-orders-scope`](../../claude-config/conventions/paper-audit.md#all-orders-scope) |
 | [`fetch-literature.py`](../scripts/fetch-literature.py) | 依頼が名指した一覧 (arXiv id か URL) を新しい dir に取り、 1 件ごとに URL・版の固定・HTTP の状態・`%PDF-` の印・大きさ・sha256 を manifest に書く。 既存 file を置き換えず、 1 件でも欠けたら非 0。 selftest = 手元の HTTP server で 200 の PDF・200 の HTML・404 を分ける | 下の kernel 25 |
+| [`shelve-literature.py`](../scripts/shelve-literature.py) | 取った PDF の 1 頁目・押印・頁数を並べ (`inspect`)、 manifest の sha256・安全検査の結果・使ったノートに番号が書いてあるかを照らしてから、 名を付けて置き場と共有フォルダに置く (`place`、 既定は並べるだけ)。 1 つでも合わなければ 1 本も置かない | 下の kernel 25 |
 
 **kernel** (reviewer 側で観測した一般則、 受領側の §12 と対):
 
