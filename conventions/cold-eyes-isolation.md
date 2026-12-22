@@ -5,7 +5,7 @@ summary: 別 session を立てただけでは目は冷えない — reviewer に
 -->
 # Cold-eyes 検品の汚染隔離 (cold-eyes isolation)
 
-cold-eyes とは「書いた本人と別の目」 で検品させることだが、 AI session を別に立てるだけでは目は冷えない。 起票 session の結論は、 指示 file の自動 load・hook の注入・spec の書き方・原稿内の注記・repo の記録を通じて reviewer に流れ込み、 reviewer は「言われた所に言われた物を見つける」 検品になる。 本 doc はその流入口の一覧と、 封じ方の recipe。 検証の中身 (rubric・止まる規律・cross-vendor) は [`physics-verification-cycle.md`](physics-verification-cycle.md) が正本で、 本 doc はその**運用側** (= session をどう隔離するか) を担う。
+cold-eyes とは「書いた本人と別の目」 で検品させることだが、 AI session を別に立てるだけでは目は冷えない。 起票 session の結論は、 指示 file の自動 load・hook の注入・spec の書き方・原稿内の注記・repo の記録を通じて reviewer に流れ込み、 reviewer は「言われた所に言われた物を見つける」 検品になる。 本 doc はその流入口の一覧と、 封じ方の recipe。 検証の中身 (rubric・止まる規律・cross-vendor) は [`physics-verification-cycle.md`](physics-verification-cycle.md) が正本で、 本 doc はその**運用側** (= session をどう隔離するか) を担う。 この隔離は正誤の判定のためのもの。 価値の弁護役は疑いを読んで答える役なので、 疑いを見せ、 同じ model の別の窓でもよい (正本 = [`value-defense.md`](value-defense.md#when-not-to-use))。
 
 ## <a id="contamination-channels"></a>1. 汚染経路 — reviewer session に著者の結論が流れ込む 7 つの口
 
