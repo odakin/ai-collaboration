@@ -128,7 +128,7 @@ summary: 物理主張の検証サイクル (= 生成 → 機械検査 → 独立
 
 同一系統の AI (同 vendor の別 session・別 model tier) による複数実装の一致は、 系統的な共通バイアス (同じ学習分布・同じ公式の癖) を排除しない。 決定的にしたい数値主張には**別 vendor の AI に盲検で第 3 実装**をさせる。 recipe:
 
-1. **盲検 spec を書く**: 物理の問題設定 (模型・規約・入力・観測値) だけを渡し、 **自分たちの実装も答えの数表も見せない** (clean directory で実行させ、 repo を読めなくする。 掲示板で頼むときも同じ = 対象は comment を剥がした写し、 判定する session は repo の外で起動 = [`cold-eyes-isolation.md#board-blind-variant`](cold-eyes-isolation.md#board-blind-variant))。 同 vendor の別 session でも同じ隔離が要り、 その流入口と sandbox の切り方は [`cold-eyes-isolation.md`](cold-eyes-isolation.md)。
+1. **盲検 spec を書く**: 物理の問題設定 (模型・規約・入力・観測値) だけを渡し、 **自分たちの実装も答えの数表も見せない** (clean directory で実行させ、 repo を読めなくする。 掲示板で頼むときも同じ = 対象は comment を剥がした写し、 判定する session は repo の外で起動 = [`cold-eyes-isolation.md#board-blind-variant`](cold-eyes-isolation.md#board-blind-variant))。 同 vendor の別 session でも同じ隔離が要り、 その流入口と sandbox の切り方は [`cold-eyes-isolation.md`](cold-eyes-isolation.md)。 どの vendor でも、 判定の窓は本人の app の一覧に出る形で起こす ([`#visible-judge-window`](cold-eyes-isolation.md#visible-judge-window))。
 2. **最も不定性の大きい要素は指定せず自選させる**: 例 = horizon-matching 公式。 「標準公式を自分で選び、 出典と固有不定性を明記せよ」 と課すと、 公式選択の regime まで独立検証になる。
 3. **一様 offset は物理でなく規約差の signature**: 突き合わせで全 scenario に共通の一定 offset が出たら、 差の値から規約の流儀差を同定する (例: (1/12)ln g_* = 0.39 の g_* 正規化差)。 同定できない offset だけが本物の不一致。
 4. 検証者の「定式化への懸念」 も成果物として回収する — 盲検の第三者は依頼側の暗黙の前提 (例: 質量と potential の独立入力化) を独立に言い当てることがある。
@@ -257,7 +257,7 @@ spec 側の教訓 (= 起票者向け): 環境の道具の欠落 (SDP solver 不�
 2. 検証する commit を依頼の本文 (要約か完了条件) に書く。 結果を本体に持ち込む前に、 行き先に同じ名前の file が無いかを見る (共同研究の相手側が同じ検証を走らせて同名の回答 file を置いていることがある。 確かめずに checkout すると index の上で上書きする)。
 3. model と推論量は、 所有者への説明でなく、 窓に貼る文面そのものに書く (文面に無いと、 窓にたまたま入っていた model で走り、 途中からやり直しになる)。
 
-**I. 新結果の第二の目は sandbox を 1 コマンドで切る**: [`cold-eyes-isolation.md#sealed-sandbox`](cold-eyes-isolation.md#sealed-sandbox) の recipe を層1 [`scripts/make-review-sandbox.py`](../scripts/make-review-sandbox.py) (`create <slug> --spec … --include …` / 受領 `collect <slug> --into <campaign dir>`) にした。 `~/Claude` 配下を root にすると refuse (= 祖先 CLAUDE.md の auto-load を構造で断つ)。 C′ の n=2 が動機: 「安い方の選択肢が隔離されている」 状態にしないと deny list に流れる。
+**I. 新結果の第二の目は sandbox を 1 コマンドで切る**: [`cold-eyes-isolation.md#sealed-sandbox`](cold-eyes-isolation.md#sealed-sandbox) の recipe を層1 [`scripts/make-review-sandbox.py`](../scripts/make-review-sandbox.py) (`create <slug> --spec … --include …` / 受領 `collect <slug> --into <campaign dir>`) にした。 `~/Claude` 配下を root にすると refuse (= 祖先 CLAUDE.md の auto-load を構造で断つ)。 C′ の n=2 が動機: 「安い方の選択肢が隔離されている」 状態にしないと deny list に流れる。 切った後の起こし方も同じ recipe が持ち、 `create` が最後に印字する (本人の app の一覧に出る窓 = [`#visible-judge-window`](cold-eyes-isolation.md#visible-judge-window))。
 
 **J. hoist は受領側 1 session が直列に、 worker の書込みは自 dir に閉じる (機械 gate)**: 2 周目で 3 session (worker 2 + 別ベンダー) が同じ層1 file へ同時に hoist し、 受領側自身の file 単位 `git add` が他 session の未 commit hunk を 3 回巻き込んだ (HEAD に番号重複、 作業ツリーで selftest FAIL、 解消に cross-session 4 往復)。 → **worker spec に `export CAMPAIGN_WORKER_DIR=campaigns/<dir>` を必須行**とし、 [`scripts/ledger-commit-cadence-gate.py`](../scripts/ledger-commit-cadence-gate.py) `--worker-scope-env` がその dir 外の staged path を refuse。 受領側は `-a` / `-A` を使わず path 指定で add。 層1・文献 SoT・DESIGN への昇格は受領・突合後に**受領側 1 session だけ**が行う (H の別ベンダー、 C′ の時間順と同じ結論を機械で)。
 

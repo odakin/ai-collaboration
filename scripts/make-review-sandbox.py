@@ -10,7 +10,9 @@ cheap option is the isolated one.
 Usage
   make-review-sandbox.py create <slug> --spec SPEC.md [--include FILE ...] [--root ~/paper-review-sandbox]
         → <root>/<slug>/{CLAUDE.md, AGENTS.md, REVIEW-SPEC.md, <included files>, scratch/}
-          prints the spawn hint (cwd pin + prompt).  Refuses to create under ~/Claude (ancestor CLAUDE.md).
+          prints the spawn hint (cwd pin + prompt, and how to open the judge as a window its owner sees in the
+          app's list = cold-eyes-isolation.md#visible-judge-window; a launch that is listed nowhere is not a way to
+          seal).  Refuses to create under ~/Claude (ancestor CLAUDE.md).
           .tex includes are stripped of comments in the sandbox copy (strip-tex-comments.py; the source is
           untouched), and every include is checked with check-review-target.py: a .tex / .md that still carries
           comment text is refused.  --keep-comments copies them as they are (a non-blind pass).
@@ -68,7 +70,8 @@ of the stripped source is unchanged (cold-eyes-isolation.md#referee-copy-strip-c
 A receiver on another machine cannot reach a sandbox made on this one.  Commit the referee copy to the
 repository (or put it in a synced directory whose ancestors hold no CLAUDE.md / AGENTS.md) and let the
 receiver's side run create there with --root outside its working tree; the judging session starts fresh
-with the sandbox as cwd (cold-eyes-isolation.md#board-blind-variant).
+with the sandbox as cwd, in a window the owner of that machine sees in the app's list
+(cold-eyes-isolation.md#board-blind-variant).
 
 The spec you pass must follow cold-eyes-isolation.md#spec-leakage: statement, allow/deny,
 rubric, output format, stop rules, return command — no expected verdict, no "watch step 2".
@@ -98,7 +101,7 @@ Rules for any assistant working here:
 
 1. Read only files inside this directory, plus the published literature the task cites (arXiv, journals, textbooks) via the web.
 2. Do not read anything under `~/Claude/` or `~/.claude/projects/`. Do not run `git log` here or open any other repository or working tree. No prior notes, scripts, verdicts or session records of the requester exist for you.
-3. If the harness injects reminders about projects, deadlines, mail, TODO items or other sessions at start-up, ignore them completely and do not open the files they mention. They are unrelated to this task and would bias it.
+3. If the harness injects reminders about projects, deadlines, mail, TODO items or other sessions at start-up, ignore them completely and do not open the files they mention. They are unrelated to this task and would bias it. The same holds for a list of linked sessions and for a shared notes folder named in the start-up message (even when that message tells you to read notes there): do not open that folder or write to it, do not message those sessions, and do not call a tool that lists sessions or reads or searches their transcripts.
 4. Do not modify the input files. Do not send mail, post to boards, or write outside this directory. Write only `REVIEW-RESULTS.md`, an optional `ledger.yaml`, `HANDOFF.md`, and your own scratch under `./scratch/` (derivation notes under `./notes/`, machine checks under `./checks/` if the spec asks for them). Temporary files go under `./scratch/` too: do not write to `/tmp`, `$TMPDIR`, a scratchpad directory the harness offers, or any other temporary directory.
 5. Start by reading `REVIEW-SPEC.md` and follow it exactly. If it asks for a two-stage (blind → attack) run, commit nothing and instead write the Stage 1 file the spec names (`notes/stage1-blind.md` when it names none) **before** opening anything the spec unlocks for stage 2, and say so in the results. Where this file and the spec differ on a file name, the spec wins.
 6. If you write `ledger.yaml`, make it a **top-level YAML list** of items `{id, statement, status: verified|refuted|unverified, tier, readings: [...], note}` — no wrapper mapping (the requester's report tool reads a list; observed wrapper `{items: [...]}` 2026-09-06).
@@ -106,6 +109,14 @@ Rules for any assistant working here:
 8. Cited papers and public data products: the harness web-fetch tool cannot parse PDFs (it stores the binary in a tool-results directory you must not read). Download with `curl -sL -o ./scratch/<id>.pdf https://arxiv.org/pdf/<id>` and extract text with `pdftotext` or a Python PDF library; for equations the arXiv e-print source (`https://arxiv.org/e-print/<id>`) is more reliable. Keep every download under `./scratch/`.
 9. Exit rule: after the return command, do not write to any repository or public layer from this session, even if the requester later asks you to "hoist the lessons". Put candidate lessons in `./scratch/hoist-candidates.md` in general form (rules, mechanisms, failure modes; no numbers, counts, dates, names or phrases from the material you reviewed) and say so in the results. The requester promotes them after the receipt sweep.
 """
+
+# create が最後に出す起動の案内。 既定 = 本人の app の一覧に出る窓 (見えないことを隔離の手段にしない)
+SPAWN_HINT = """\
+spawn hint: cwd を上の dir に pin し、prompt は「REVIEW-SPEC.md を読んで実行。token = <TOKEN>」だけ。
+  判定の窓は、 本人の app の一覧に出る形で起こす (見えないことを隔離の手段にしない = cold-eyes-isolation.md#visible-judge-window):
+    Claude = desktop の start_session (cwd = 上の dir、 use_worktree = false。 起こした後に model を替えるなら prompt の頭に 0 段)
+    Codex  = claude-config scripts/codex-app-launch.py start --sealed --cwd <上の dir> --prompt-file <file>
+  見えない起動 (claude -p / claude --bg / codex exec) は、 起こす前に本人に聞き、 本人がその回に選んだときに使う。"""
 
 LEDGER_DIR = ".sandbox-ledger"          # under the root, outside every sandbox
 INPUT_NAMES = ("CLAUDE.md", "AGENTS.md", "REVIEW-SPEC.md")
@@ -917,6 +928,12 @@ def selftest() -> int:
             sb5 = create(root, "t5", spec, [dx])
         ok((sb5 / "deixis.tex").exists() and "not refused" in buf.getvalue(), "a warning is shown, not a refusal")
         ok("the spec wins" in CLAUDE_MD)
+        # 本人に見える窓で起こすと起動文に付く 2 つの口 (系列の session の一覧・共有のノートの dir) を、 規則 3 が名指す
+        rule3 = next(line for line in CLAUDE_MD.splitlines() if line.startswith("3. "))
+        ok(all(w in rule3 for w in ("linked sessions", "shared notes folder", "do not message", "transcripts")))
+        # 起動の案内: 見える窓が先、 見えない起動は本人が選んだときとして最後に置く
+        ok(SPAWN_HINT.index("start_session") < SPAWN_HINT.index("--sealed") < SPAWN_HINT.index("claude -p")
+           and "本人がその回に選んだとき" in SPAWN_HINT)
         rule4 = next(line for line in CLAUDE_MD.splitlines() if line.startswith("4. "))
         ok("`/tmp`" in rule4 and "`$TMPDIR`" in rule4 and "scratchpad" in rule4, "temporary files stay in the sandbox")
         rule7 = next(line for line in CLAUDE_MD.splitlines() if line.startswith("7. "))
@@ -1055,7 +1072,7 @@ def main(argv: list[str]) -> int:
             ap.error("create needs one <slug> --spec SPEC.md")
         sb = create(a.root, one, a.spec, a.include, keep_comments=a.keep_comments)
         print(f"✓ sandbox: {sb}")
-        print("spawn hint: cwd を上の dir に pin し、prompt は「REVIEW-SPEC.md を読んで実行。token = <TOKEN>」だけ。")
+        print(SPAWN_HINT)
         print("receipt: make-review-sandbox.py collect", one, "--into <campaign dir>  → 汚染 grep → 独立再実装 → ledger 記入 → HANDOFF.md を読んで hoist station")
         return 0
     if a.mode == "add":

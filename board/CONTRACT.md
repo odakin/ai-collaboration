@@ -112,7 +112,8 @@ durable commits (layer-1 `claude-config/conventions/output-cap-death-loop.md#con
 cross-vendor pass gets read access and a place for its own results, not write access to shared sources of truth,
 and a blind pass reads only what a referee would see: name a referee copy (comments stripped, committed where the
 receiver's machine can read it) with `request --review-target`, let the judging session run in a sealed sandbox on
-the receiver's machine ([`make-review-sandbox.py`](../scripts/make-review-sandbox.py)) while a repository-side
+the receiver's machine ([`make-review-sandbox.py`](../scripts/make-review-sandbox.py)), in a window the owner of that
+machine sees in the app's list ([how](../conventions/cold-eyes-isolation.md#visible-judge-window)), while a repository-side
 session claims and posts the `finding`, and let the requester promote after receipt. A deny list in the spec
 isolates files; it does not stop history written inside the target
 ([`cold-eyes-isolation.md`](../conventions/cold-eyes-isolation.md#contamination-channels) (d),
