@@ -159,6 +159,13 @@ hand-off text is therefore passed by file (quoting-free) and names the model too
 defaults (account, model, effort) are environment variables set by the owner's wiring, so no personal path lives
 here.
 
+**A Codex role's default effort comes from the board's floor**: a request that names no effort takes the machine's own
+Codex default, raised to `launch_effort_floor`. Before, it took whatever that machine's `config.toml` held, so one
+request started at different efforts on different machines. Rejected: one line in the owner's forwarder (it is one line,
+but a requester that calls the engine directly skips it, measured; the floor lives in `board.json` for the same reason).
+Left as it was: a lower `--effort` named for a Codex role is used as given and not refused, since only the default was
+asked for; `check_effort_floor` is the place if that is wanted.
+
 ## <a id="path-touches"></a>Path touches
 
 Closing sweeps running in several sessions wrote the same shared files, and a v2 claim reserves a task, not files

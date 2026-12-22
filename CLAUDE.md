@@ -68,10 +68,12 @@ layer 1 (public、全 Claude Code / Codex ユーザー向け)。**依存でき�
 ```bash
 set -e
 for s in scripts/*.py; do python3 "$s" --selftest; done
-python3 board/board-view.py --selftest && python3 board/board-session-start.py --selftest && python3 board/board_transport.py --selftest && python3 board/board-post-reach-check.py --selftest && python3 board/test_board.py && python3 board/board_items.py --selftest && python3 board/board_acceptance.py --selftest   # git-crypt が要る (暗号化 transport の試験)
-AGENT_BOARD_TRANSPORT=clone python3 board/test_board.py   # 旧 transport (1 版だけ残す) も同じ試験を通す
+python3 board/board-view.py --selftest && python3 board/board-session-start.py --selftest && python3 board/board_transport.py --selftest && python3 board/board-post-reach-check.py --selftest && python3 scripts/run-board-tests.py && python3 board/board_items.py --selftest && python3 board/board_acceptance.py --selftest   # git-crypt が要る (暗号化 transport の試験)
+AGENT_BOARD_TRANSPORT=clone python3 scripts/run-board-tests.py   # 旧 transport (1 版だけ残す) も同じ試験を通す
 for m in scripts/*.mutants.json board/*.mutants.json; do python3 ../claude-config/scripts/check-foil-teeth.py "$m"; done   # selftest と試験の foil の歯 (修正の一部を外した mutant で落ちるか)、 claude-config の clone が隣に要る
 ```
+
+掲示板の試験 (`board/test_*.py`) は [`run-board-tests.py`](scripts/run-board-tests.py) が class ごとに分けて並べて回し、 走った数が在る数と違えば失敗にする (分ける script をその場で書かない)。 守られた file の候補を試すときは、 `.git` を除いた写しに候補を置いて `--board <写し>/board`。
 
 CI = `.github/workflows/checks.yml` (全 script の selftest。`secure-new-repo.sh --code` の baseline)。 `board/` の試験と mutant の spec (`scripts/*.mutants.json` と `board/*.mutants.json`、 書式 = claude-config の `check-foil-teeth.py` 冒頭) は CI に未配線 = 手元で回す (配線は本人の裁定待ち)。失敗した script の終了値を loop で失わない。 foil の結果を記録に書くときは、 一時 file で書き換えて回した結果でなく spec にして同梱する ([`conventions/physics-verification-cycle.md#scratch-foil-not-bundled`](conventions/physics-verification-cycle.md#scratch-foil-not-bundled))。
 

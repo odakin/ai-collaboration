@@ -47,6 +47,7 @@ Each module's first docstring line is the description source of truth. Every scr
 | [`povm_moment_variance.py`](povm_moment_variance.py) | Finite-POVM measured moments, first-operator variance and noise; --selftest. |
 | [`review-artifact-snapshot.py`](review-artifact-snapshot.py) | Capture and check immutable review inputs while listing newly added artifacts. |
 | [`review-markup-clean.py`](review-markup-clean.py) | review markup cleaner: 共著 review 用の着色と著者間問答を LaTeX source から外す (投稿前清掃 + 清掃版どうしの diff 用)。 |
+| [`run-board-tests.py`](run-board-tests.py) | Run the board's whole test suite split by test class, several processes at once, and fail when a test was left out. |
 | [`state_discrimination.py`](state_discrimination.py) | Binary discrimination certificates, qubit models and foil helpers (NumPy only). |
 | [`strip-tex-comments.py`](strip-tex-comments.py) | Strip LaTeX comments from a referee copy without changing the typeset output. |
 | [`svg-contour-extract.py`](svg-contour-extract.py) | Recover published contour / curve data from the vector paths of a paper figure (SVG from pdftocairo), self-calibrated (NumPy only). |
