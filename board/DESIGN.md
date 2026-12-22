@@ -97,6 +97,17 @@ encrypted board), builds one commit on top of the fetched commit in a temporary 
 is revalidated against the new state (at most three attempts); a competing live claim is rejected. An exact event is
 kept locally for idempotent recovery after an ambiguous network outcome.
 
+**A post that loses its three pushes is queued, not dropped** ([the contract](CONTRACT.md#lost-post-queue)). Three
+immediate attempts are enough while writers are few; with many, every loser fetches and retries at once and meets the
+next winner, so losses come in bursts (measured). The deliverer that posts background requests already waits between
+its attempts, so a lost foreground post joins its queue instead of getting a retry loop of its own. The command then
+exits 0, as a background request does: tools that call it read any other status as "not posted" and post again later,
+which would leave two events once the queue delivers the first. It prints no `posted` line, so a caller that needs the
+landing waits for the event id. Approvals and pickups stay out of the queue because another tool reads the `posted`
+line in their own command's result as the time of the act. Rejected: more immediate attempts (the same burst, and they
+hold the caller's turn); keeping the error that names `retry` (it posts one event, so a request lost its reviewer
+handover with it, measured).
+
 **Acknowledgments during delivery**: an intervening note can change the evidence a reviewer must read while
 leaving the workflow state at `submitted`. Revalidating the transition alone would allow that review to close
 the request. Commit order determines which notes follow the review's target, including same-second posts and
