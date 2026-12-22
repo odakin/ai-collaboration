@@ -1,0 +1,31 @@
+{
+  "_comment": "helicity_bilinears.py の selftest に歯があることを、 スピノルの下の成分の符号と計量を 1 つずつ壊した mutant で確かめる spec (check-foil-teeth.py が読む)。 結果は終了値を 1 行に畳んで照合する。",
+  "target": "helicity_bilinears.py",
+  "run": "sh -c 'if python3 \"$0\" --selftest >/dev/null 2>&1; then echo \"[PASS] selftest\"; else echo \"[FAIL] selftest\"; fi' {}",
+  "mutants": [
+    {
+      "name": "lower half unsigned",
+      "pairs": [
+        [
+          "lam * P / np.sqrt(E + m) * chi",
+          "P / np.sqrt(E + m) * chi"
+        ]
+      ],
+      "expect_fail": [
+        "selftest"
+      ]
+    },
+    {
+      "name": "metric Euclidean",
+      "pairs": [
+        [
+          "np.diag([1.0, -1.0, -1.0, -1.0])",
+          "np.diag([1.0, 1.0, 1.0, 1.0])"
+        ]
+      ],
+      "expect_fail": [
+        "selftest"
+      ]
+    }
+  ]
+}

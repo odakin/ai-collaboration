@@ -1,0 +1,43 @@
+{
+  "_comment": "gaussian_exponent.py の selftest に歯があることを、 平方根の枝・2 次でない指数・発散する積分を 1 つずつ壊した mutant で確かめる spec (check-foil-teeth.py が読む)。 結果は終了値を 1 行に畳んで照合する。",
+  "target": "gaussian_exponent.py",
+  "run": "sh -c 'if python3 \"$0\" --selftest >/dev/null 2>&1; then echo \"[PASS] selftest\"; else echo \"[FAIL] selftest\"; fi' {}",
+  "mutants": [
+    {
+      "name": "branch not chosen",
+      "pairs": [
+        [
+          "        root = -root\n",
+          "        pass\n"
+        ]
+      ],
+      "expect_fail": [
+        "selftest"
+      ]
+    },
+    {
+      "name": "cubic accepted",
+      "pairs": [
+        [
+          "if abs(want - got) > tol * scale:",
+          "if False:"
+        ]
+      ],
+      "expect_fail": [
+        "selftest"
+      ]
+    },
+    {
+      "name": "divergent accepted",
+      "pairs": [
+        [
+          "if lam.real.min() < -1e-9 * np.abs(lam).max():",
+          "if False:"
+        ]
+      ],
+      "expect_fail": [
+        "selftest"
+      ]
+    }
+  ]
+}
