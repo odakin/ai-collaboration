@@ -839,7 +839,7 @@ def background_delivery(a, cfg):
     if getattr(a,'foreground_delivery',False) or os.environ.get(BACKGROUND_DELIVERY_ENV,'').strip()=='0': return False
     if cfg.get('audience')!='owner' or bt.transport()=='clone' or is_codex_role_request(a): return False
     if a.to!='claude' or not (a.to_session or '').startswith('role-'): return False
-    return launch_surface(a,cfg['audience'])=='desktop'
+    return launch_surface(a,cfg['audience'],cfg)=='desktop'
 
 
 class PickupTaken(ValueError):
@@ -3180,6 +3180,55 @@ def check_model_allow(cfg, model, quote, agent=None, session=None, project=None)
           " (本人の最後の入力の中の発言と照らした。 起動の記録に残す)")
 
 
+def visible_launch(cfg):
+    """(the agents whose requests are opened by a card, the rule) of a board that starts its workers where the owner sees
+    them (board.json / board.options.json `launch_visible`), or None."""
+    v=(cfg or {}).get('launch_visible')
+    if not isinstance(v,dict): return None
+    return [str(x).strip().lower() for x in v.get('card_agents') or []],((v.get('rule') or '').strip() or f'{bc.CONFIG} の launch_visible')
+
+
+def owner_latest_words(agent, session, quote):
+    """Whether these words stand in the owner's latest input in the requester's window: (yes?, why not). Claude: the
+    transcript reader of the model quote (owner_turn.py). Codex: the owner's last message in this thread. Words from
+    another window, a paraphrase and words from before the owner's latest input are not the owner's answer to this."""
+    q=' '.join((quote or '').split())
+    if agent=='codex':
+        try: turns=codex_owner_turns(session)
+        except Exception as ex: return False,f'依頼元の窓の本人の発言を読めない ({ex.__class__.__name__})'
+        return (True,'') if q and turns and q in ' '.join(turns[-1].split()) else (False,'引いた文が、 この窓の本人の最後の入力に無い')
+    path=requester_transcript(agent,session)
+    if not path or not os.path.isfile(path): return False,f'依頼元の会話記録をこの機械で読めない (agent {agent or "?"})'
+    try: r=_owner_turn().find_quote(path,q)
+    except Exception as ex: return False,f'依頼元の会話記録を読めない ({ex.__class__.__name__})'
+    if not r['found']: return False,'引いた文が、 依頼元の窓の本人の発言に無い (言い換え・要約・別の窓の発言は通さない)'
+    if not r['in_latest']: return False,'引いた文は、 本人の最後の入力より前の発言 (前の問いへの答え)'
+    return True,''
+
+
+def check_background_words(cfg, a):
+    """On a board with `launch_visible`, a Claude role's worker asked for with --surface background (a CLI session that no
+    list of the owner's app shows) is refused before anything is written or posted, unless --background-quote carries
+    the owner's own words from the owner's latest input (CONTRACT.md#background-owner-words). The requester's reason
+    does not let it through: measured, sealed judges were started unseen several times, each time with a reason and
+    each time reported to the owner after the start. Not asked: the fallback a requester runs while the owner drives it
+    through Remote Control (`follow`: that worker is listed where the owner reads), and a requester that did not choose
+    the surface (a terminal's default stays as the owner set it). Returns the words for the launch record."""
+    v=visible_launch(cfg)
+    if v is None or (getattr(a,'surface',None) or '').strip()!='background': return None
+    if os.environ.get(LAUNCH_REMOTE_CONTROL_ENV,'').strip()=='follow': return None
+    q=' '.join((getattr(a,'background_quote',None) or '').split())
+    way='card' if (a.agent or '').lower() in v[0] else 'desktop'
+    ask=(f" --surface を省くか {way} で出し直す。 見えない形がよければ、 起こす前に本人に 1 行で聞き (「<仕事> を見えない形で起こしてよいですか。"
+         f" 理由 = …」)、 本人が選んだらその発言をそのまま --background-quote に付ける (規則 = {v[1]})")
+    head='--surface background の worker は本人の app の一覧に出ない = 本人の発言が無ければ起こさない'
+    if not q: raise ValueError(f"{head} (依頼元の理由では通らない)。{ask}")
+    ok,why=owner_latest_words(a.agent,a.session,q)
+    if not ok: raise ValueError(f"{head}。 {why}。{ask}")
+    print(f"ℹ️ 本人の app の一覧に出ない形で起こす = 本人の発言「{q}」 (本人の最後の入力と照らした。 起動の記録に残す)")
+    return q
+
+
 # `request --preview` shows the launch it would get without writing it (CONTRACT.md#preview-writes-nothing): the plans
 # still return the paths, but nothing lands in the outbox. Measured: every preview to a role left a hand-off, a launch
 # record and start_session arguments under a request id that was never posted.
@@ -3426,7 +3475,10 @@ def launch_cli_settings(rc_off, worktree=False):
     return json.dumps(s) if s else ''
 
 
-def launch_plan(root, role, request_id, spec, expect, session, project=None, policy=None, effort=None, reason=None, worktree=False, source=None, effort_quote=None, model_quote=None, dialogue=False, stage='other'):
+UNLISTED_NOTE='  (この形の worker は、 Claude の app の左の一覧に出ない = 本人は進み具合を見られない)'
+
+
+def launch_plan(root, role, request_id, spec, expect, session, project=None, policy=None, effort=None, reason=None, worktree=False, source=None, effort_quote=None, model_quote=None, dialogue=False, stage='other', background_quote=None):
     """The command that starts the addressed worker as a background CLI session with model, effort and config dir pinned.
 
     Returns (argv, env, shell line, hand-off file). Model = --expect-model, else the owner's default, else the
@@ -3444,6 +3496,7 @@ def launch_plan(root, role, request_id, spec, expect, session, project=None, pol
     write_launch_record(root,request_id,role=role,spec=spec,model=model,effort=effort,surface='background',requester=session,
                         **({'reason':reason} if reason else {}),**({'effort_quote':effort_quote} if effort_quote else {}),
                         **({'model_quote':model_quote} if model_quote else {}),**({'worktree':True} if worktree else {}),
+                        **({'background_quote':background_quote} if background_quote else {}),
                         **({'dialogue':dialogue} if dialogue else {}))
     cli=os.environ.get(LAUNCH_CLI_ENV) or 'claude'
     rc_off=os.environ.get(LAUNCH_REMOTE_CONTROL_ENV,'').strip() not in ('1','follow')
@@ -3483,14 +3536,39 @@ def dialogue_name_note(dialogue, *names):
             ' 研究の対話係の窓なら --dialogue を付けて出し直す (CONTRACT.md#dialogue-worker-handoff)')
 
 
-def launch_surface(a, audience):
-    """How a request's Claude worker starts: `desktop` / `background` / `agent`. Default: on an owner board a desktop
-    requester gets the desktop arguments (the owner sees that worker in the app; a background CLI session is listed
-    nowhere), whatever entry path called the engine (measured: a session that called the engine directly skipped the
-    forwarder's wiring and got the CLI line). Others get the CLI line."""
+def launch_surface(a, audience, cfg=None):
+    """How a request's Claude worker starts: `desktop` / `card` / `background` / `agent`. Default: on a board that starts
+    its workers where the owner sees them (`launch_visible`), a requester that cannot open a Claude window (its
+    card_agents, e.g. a Codex window) leaves it to a card; on an owner board a desktop requester gets the desktop
+    arguments (the owner sees that worker in the app; a background CLI session is listed nowhere), whatever entry path
+    called the engine (measured: a session that called the engine directly skipped the forwarder's wiring and got the
+    CLI line). Others get the CLI line."""
+    v=visible_launch(cfg if cfg is not None else bc.load(a.root))
+    if not getattr(a,'surface',None) and v and (getattr(a,'agent',None) or '').lower() in v[0]: return 'card'
     desktop_requester=os.environ.get('CLAUDE_CODE_ENTRYPOINT')=='claude-desktop'
     return (getattr(a,'surface',None) or os.environ.get(LAUNCH_SURFACE_ENV)
             or ('desktop' if audience=='owner' and desktop_requester else 'background')).strip()
+
+
+def card_plan(root, request_id, args):
+    """The start_session arguments of a worker the owner opens by pressing a card: the desktop arguments, proposed."""
+    args=dict(args,initiation='own_initiative')
+    return args,write_outbox(root,request_id+'.start_session.json',json.dumps(args,ensure_ascii=False,indent=1))
+
+
+def card_lines(root, request_id, args, path, agent):
+    """What a request opened by a card prints (CONTRACT.md#card-surface). Only a Claude desktop session can put the card
+    up; a Codex window gets the line that session runs, and starts nothing itself (measured: a Codex window's requests
+    opened Claude workers as background CLI sessions, and one the owner could not see stayed unclaimed for days)."""
+    if agent=='claude':
+        return ('→ 本人が押すと始まる card の引数 (initiation = own_initiative)。 この session の start_session にそのまま渡す。'
+                f' 引数 = {path} (全文が下):\n  '+json.dumps(args,ensure_ascii=False)+'\n'+CARD_NOTE)
+    line=(f'python3 {shlex.quote(str(ENGINE/"board.py"))} launch --root {shlex.quote(str(root))} --agent claude'
+          f' --session "$CLAUDE_CODE_SESSION_ID" --request {request_id} --surface card')
+    return ('→ 受け手 (Claude の worker) は、 本人が押すと始まる card で起こす = この窓からは起こさない (見えない起動もしない)。'
+            ' card を出すのは Claude の desktop の窓: 役割の番の依頼を拾う係の窓が居れば、 その窓が掲示板から拾って出す。'
+            f' 居なければ、 本人が開いた Claude の窓で次の 1 行:\n  {line}\n'
+            '  この窓では、 本人に「Claude の仕事を 1 件頼んだ。 Claude の窓に出る card を押すと始まる」 と 1 行伝えて、 結果は掲示板で待つ')
 
 
 def announce_launch(a, ev, audience):
@@ -3519,6 +3597,14 @@ def announce_launch(a, ev, audience):
               f' model {model or "?"} / effort {effort or "?"} を Agent の引数に、 prompt は hand-off 文 = {hpath}。'
               ' 本人が見る・話しかける worker と、 成果物と知見が残る仕事 (方針・実装・RCA・規則の追記) は --surface desktop で出し直す'
               ' (claude-config conventions/multi-session-coordination.md#self-closing-delegate)')
+        return None
+    if surface=='card':
+        args,_=desktop_plan(a.root,a.to_session,ev['event_id'],handoff_spec(a),a.expect_model,a.session,
+                            title=getattr(a,'title',None),project=a.project,summary=ev.get('summary'),detach=bool(getattr(a,'detach',False)),policy=a.policy,
+                            effort=a.effort,reason=a.reason,worktree=getattr(a,'worktree',False),source=a.source,effort_quote=a.effort_quote,
+                            model_quote=a.model_quote,dialogue=dialogue,stage=request_stage(ev.get('details')))
+        args,spath=card_plan(a.root,ev['event_id'],args)
+        print(title_line(args)); print(card_lines(a.root,ev['event_id'],args,spath,a.agent))
         return None
     if surface=='desktop':
         # The worker the owner wants to watch: a desktop session is listed in the app (a background CLI session with
@@ -3555,7 +3641,7 @@ def announce_launch(a, ev, audience):
     # pinned (measured: the chip opens on the parent's model, and a pasted hand-off ran on whatever the window had).
     argv,env,line,hpath=launch_plan(a.root,a.to_session,ev['event_id'],handoff_spec(a),a.expect_model,a.session,project=a.project,policy=a.policy,effort=a.effort,reason=a.reason,
                                     worktree=getattr(a,'worktree',False),source=a.source,effort_quote=a.effort_quote,model_quote=a.model_quote,dialogue=dialogue,
-                                    stage=request_stage(ev.get('details')))
+                                    stage=request_stage(ev.get('details')),background_quote=getattr(a,'background_quote',None))
     if audience=='owner':
         print(f'→ 受け手を起こす (model・effort・account を固定、 貼り付け不要。 依頼元の shell でそのまま):\n  {line}')
     else:
@@ -3563,6 +3649,7 @@ def announce_launch(a, ev, audience):
         print(f'→ 受け手を起こす 1 行 (共同研究者も読む掲示板: 役割が依頼元の側のときだけ依頼元の shell で。'
               f' 相手の側の役割は相手が自分の環境で開く):\n  {line}')
     print(f'  (hand-off 文 = {hpath}。 desktop の窓で steer したいときだけ chip、 その文面もこの file)')
+    if os.environ.get(LAUNCH_REMOTE_CONTROL_ENV,'').strip()!='follow': print(UNLISTED_NOTE)
     return argv,env
 
 
@@ -3662,6 +3749,22 @@ def codex_model_intent(work, model, quote):
     return {'work':work,'model-mode':'latest','model':family}
 
 
+def codex_owner_turns(session):
+    """What the owner typed in the Codex window that runs this command, oldest first (the reader the owner approval
+    gates use). Raises when the window is not the requester's or its record cannot be read."""
+    sid=os.environ.get('CODEX_THREAD_ID')
+    if not sid or sid!=session:
+        raise ValueError('Codex の現在の窓と依頼元が一致しない')
+    from importlib.machinery import SourceFileLoader
+    path=codex_launcher().parent/'manuscript-claim-guard.py'
+    spec=importlib.util.spec_from_loader('codex_quote_guard',SourceFileLoader('codex_quote_guard',str(path)))
+    guard=importlib.util.module_from_spec(spec)
+    sys.modules[spec.name]=guard
+    spec.loader.exec_module(guard)
+    path=guard.find_transcript('codex',sid)
+    return [t[1].strip() for t in guard.user_messages(path)] if path else []
+
+
 def check_codex_model_quote(a):
     """Use the same native human-message readers as the owner approval gates."""
     quote=a.model_quote
@@ -3671,18 +3774,8 @@ def check_codex_model_quote(a):
             proof=_owner_turn().find_quote(requester_transcript(a.agent,a.session),quote)
             verified=proof['found'] and proof['in_latest']
         elif a.agent=='codex':
-            sid=os.environ.get('CODEX_THREAD_ID')
-            if not sid or sid!=a.session:
-                raise ValueError('Codex の現在の窓と依頼元が一致しない')
-            from importlib.machinery import SourceFileLoader
-            path=codex_launcher().parent/'manuscript-claim-guard.py'
-            spec=importlib.util.spec_from_loader('codex_quote_guard',SourceFileLoader('codex_quote_guard',str(path)))
-            guard=importlib.util.module_from_spec(spec)
-            sys.modules[spec.name]=guard
-            spec.loader.exec_module(guard)
-            path=guard.find_transcript('codex',sid)
-            turns=guard.user_messages(path) if path else []
-            verified=bool(turns and quote==turns[-1][1].strip())
+            turns=codex_owner_turns(a.session)
+            verified=bool(turns and quote==turns[-1])
         else:
             verified=False
     except Exception:
@@ -4527,9 +4620,11 @@ def launch_claude_role(a, req, events, asg=None):
     check_model_allow(bc.load(a.root),launch_settings(a.expect_model,a.session,a.effort)[0],a.model_quote,a.agent,a.session,
                       project=req['project']['key'])
     role=(asg or req['assignee'])['session_id']   # asg = the addressee after any assignee handover (cmd_launch)
-    surface=(a.surface or os.environ.get(LAUNCH_SURFACE_ENV)
+    v=visible_launch(bc.load(a.root))
+    surface=(a.surface or ('card' if v and (a.agent or '').lower() in v[0] else '') or os.environ.get(LAUNCH_SURFACE_ENV)
              or ('desktop' if os.environ.get('CLAUDE_CODE_ENTRYPOINT')=='claude-desktop' else 'background')).strip()
-    if surface=='agent': raise ValueError('launch: --surface desktop か background (subagent に窓は要らない)')
+    if surface=='agent': raise ValueError('launch: --surface desktop・card・background のどれか (subagent に窓は要らない)')
+    background_quote=check_background_words(bc.load(a.root),a)
     project=req['project']['key']; policy=req['source_policy']; spec=handoff_spec(a,req,rec)
     dialogue=bool(getattr(a,'dialogue',False) or DIALOGUE_LINE in (req.get('details') or '').splitlines() or rec.get('dialogue'))
     if dialogue:
@@ -4541,14 +4636,17 @@ def launch_claude_role(a, req, events, asg=None):
     note=premium_note(*launch_settings(a.expect_model,a.session,a.effort),a.reason)
     if note: print(note)
     poster=(req.get('actor') or {}).get('session_id') or '?'
-    if surface=='desktop':
-        args,spath=desktop_plan(a.root,role,a.request,spec,a.expect_model,a.session,title=a.title,project=project,
+    if surface in ('desktop','card'):
+        args,spath=desktop_plan(a.root,role,a.request,spec,a.expect_model,a.session,title=a.title or rec.get('title'),project=project,   # the title the request was made with
                                 summary=req.get('summary'),detach=a.detach,policy=policy,effort=a.effort,reason=a.reason,worktree=a.worktree,source=getattr(a,'source',None),
                                 effort_quote=a.effort_quote,model_quote=a.model_quote,dialogue=dialogue,stage=request_stage(req.get('details')))
         args['background']=(f'Board request {a.request} for role {role}, posted by {poster} and opened here by session'
                             f' {(a.session or "")[:8]}. The request and its spec are the task; report through the board (claim,'
                             ' a note at each milestone, submit). The poster reviews the submission on the board.')
         spath=write_outbox(a.root,a.request+'.start_session.json',json.dumps(args,ensure_ascii=False,indent=1))
+        if surface=='card':
+            args,spath=card_plan(a.root,a.request,args)
+            print(title_line(args)); print(card_lines(a.root,a.request,args,spath,a.agent)); return
         cap=effort_cap_note(args.get('effort'))   # said before the arguments: the start lowers it without a word
         if cap: print(cap.strip())
         print(title_line(args))
@@ -4561,8 +4659,9 @@ def launch_claude_role(a, req, events, asg=None):
         return
     argv,env,line,hpath=launch_plan(a.root,role,a.request,spec,a.expect_model,a.session,project=project,policy=policy,
                                     effort=a.effort,reason=a.reason,worktree=a.worktree,source=getattr(a,'source',None),effort_quote=a.effort_quote,
-                                    model_quote=a.model_quote,dialogue=dialogue,stage=request_stage(req.get('details')))
+                                    model_quote=a.model_quote,dialogue=dialogue,stage=request_stage(req.get('details')),background_quote=background_quote)
     print(f'→ 既にある依頼 {a.request} の worker を起こす 1 行 (掲示板には何も書いていない):\n  {line}')
+    if os.environ.get(LAUNCH_REMOTE_CONTROL_ENV,'').strip()!='follow': print(UNLISTED_NOTE)
     if a.launch: print('→ 起動した: '+launch(argv,env,cwd=bc.workspace(a.root)).replace('\n','\n  '))
 
 
@@ -5131,7 +5230,7 @@ def main():
     ap.add_argument('--interval',type=float,default=30,help='watch: seconds between remote checks (default transport: one ls-remote round trip; when the branch moved, a fetch, and a full read only when the watched thread changed; clone transport: a full read)')
     ap.add_argument('--launch',action='store_true',help='request to a role: start the worker now with the printed CLI command (background session; the id is printed)')
     ap.add_argument('--no-launch',action='store_true',help=f'request to a role: only print the command even when {LAUNCH_DEFAULT_ENV}=1 (that default applies to owner boards only)')
-    ap.add_argument('--surface',choices=['background','desktop','agent'],help=f'request to a role: desktop = print the desktop app\'s start_session arguments (the worker is listed in the app); background = the CLI line (default; env {LAUNCH_SURFACE_ENV}); agent = the requester runs it as its own subagent (Agent tool, not listed in the app: work the owner does not watch)')
+    ap.add_argument('--surface',choices=['background','desktop','card','agent'],help=f'request to a role: desktop = print the desktop app\'s start_session arguments (the worker is listed in the app); card = the same arguments as a proposal the owner presses (the default of a requester that cannot open a Claude window, on a board with launch_visible); background = the CLI line (default; env {LAUNCH_SURFACE_ENV}); agent = the requester runs it as its own subagent (Agent tool, not listed in the app: work the owner does not watch)')
     ap.add_argument('--title',help='request to a role (--surface desktop, or a Codex role): the worker\'s title in the app\'s list (default: the summary\'s first clause); the model\'s family is added at the end in brackets, in place of any model or effort the title ends with (window_name.py)')
     ap.add_argument('--launch-host',help='request to a Codex role: the machine that starts the worker (default: this one). Written in the request; another machine\'s session starts it with `launch --request <id>`, this one does not')
     ap.add_argument('--launch-cwd',help='request to a Codex role: the worker\'s working directory (default: the workspace). A sealed blind-review judge is not a board worker: the worker starts it with codex-app-launch.py start --sealed (cold-eyes-isolation.md#board-blind-variant)')
@@ -5147,6 +5246,8 @@ def main():
                     help='ordinary Codex request or git-preflight: one worktree and its delivery mode, repeat for each target')
     ap.add_argument('--listed',action='store_true',help='request to a Codex role: leave this worker\'s window out of the sidebar sections'
                     ' (codex_sections), so it stays in sight in the app\'s list')
+    ap.add_argument('--background-quote',help='request to a role / launch --request for a Claude role with --surface background, on a board with launch_visible: the owner\'s'
+                    ' own words choosing a worker the app does not list, verbatim, from the owner\'s latest input in this window; without them it is refused')
     ap.add_argument('--headless-reason',help='request to a Codex role with --surface background: why a headless `codex exec` (listed nowhere in the Codex app) instead of the app-visible launch')
     ap.add_argument('--detach',action='store_true',help='request / launch to a role with --surface desktop: detach the worker from the requester once its model is right (default: it stays the requester\'s child, listed under it)')
     ap.add_argument('--worktree',action='store_true',help='request / launch to a Claude role: the worker works in a git worktree of its own'
@@ -5276,6 +5377,8 @@ def main():
         except ValueError as e: ap.error(str(e))
     if a.reason and a.command not in {'request','launch'}: ap.error('--reason is for request and launch only')
     if a.effort_quote and a.command not in {'request','launch'}: ap.error('--effort-quote is for request and launch only')
+    if a.background_quote and (a.command not in {'request','launch'} or a.surface!='background' or (a.command=='request' and a.to!='claude')):
+        ap.error('--background-quote is for request and launch of a Claude role with --surface background')
     if a.model_quote and a.command not in {'request','launch','codex-reconcile'}: ap.error('--model-quote is for request, launch and codex-reconcile')
     if a.command=='submit':
         # The review form's fields belong to the receipt (accept): submit kept none of them and said nothing (measured:
@@ -5306,8 +5409,8 @@ def main():
     if is_codex_role_request(a):
         # A Codex role's worker is started so the owner sees it in the Codex app (CONTRACT.md#codex-worker-launch);
         # the headless `codex exec` is listed nowhere there and is chosen only with a reason.
-        if a.surface=='desktop':
-            ap.error('--surface desktop は Claude の worker 用。 Codex の可視窓は --surface を省略する')
+        if a.surface in ('desktop','card'):
+            ap.error(f'--surface {a.surface} は Claude の worker 用。 Codex の可視窓は --surface を省略する')
         if a.surface=='agent':
             parent_id=re.fullmatch(r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}', a.session or '')
             if a.agent!='codex' or not parent_id or not (a.reason or '').strip():
@@ -5501,6 +5604,7 @@ def main():
         codex_fields(a)  # reject a mismatched family before posting or raising a reviewer
         check_codex_model_quote(a)
     if a.command=='request' and a.to=='claude' and (a.to_session or '').startswith('role-'):
+        check_background_words(cfg,a)                                    # before the board is fetched or anything is written
         check_effort_floor(cfg,launch_effort(a.effort),a.effort_quote)   # before the board is fetched or anything is written
         check_model_allow(cfg,launch_settings(a.expect_model,a.session,a.effort)[0],a.model_quote,a.agent,a.session,project=a.project)
     if is_codex_role_request(a) and project_model_allow(cfg,a.project,'codex'):

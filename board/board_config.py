@@ -13,6 +13,7 @@ board.json (format 1):
      "launch_model_allow": {"tiers": ["opus", ...], "rule": "<where the rule is written>"},
      "launch_model_by_project": {"projects": {"<project>": {"tiers": ["opus", ...], "codex": ["sol", ...]}},
                                  "rule": "<where the rule is written>"},
+     "launch_visible": {"card_agents": ["codex"], "rule": "<where the rule is written>"},
      "policy_stage_check": {"rule": "<where the rule is written>", "confirmed_words": ["<word>", ...]},
      "accept_review_form": {"rule": "<where the rule is written>"}}
 
@@ -34,6 +35,11 @@ board.json (format 1):
   listed project starts only on a tier in that project's `tiers` (and in `launch_model_allow`'s when it is set), a Codex
   role's worker only on a family in its `codex` (`sol` / `astra`); the same refusal and `--model-quote` as above. A
   project not listed keeps the board-wide rule (CONTRACT.md#launch-model-by-project). Absent = no project narrows.
+- `launch_visible` (optional, owner boards) — a Claude role's worker is started where the owner sees it: `--surface
+  background` (listed nowhere in the owner's app) is refused in one line naming `rule`, unless `--background-quote`
+  carries the owner's own words, and a request by one of `card_agents` (an agent that cannot open a Claude window, e.g.
+  `codex`) starts nothing and is opened by a card the owner presses (CONTRACT.md#background-owner-words,
+  CONTRACT.md#card-surface). It may stand in board.options.json. Absent = neither (the engine's default).
 - `policy_stage_check` (optional) — `request` prints one notice line (never a refusal) for a request without a policy
   stage mark (`--stage`), an implementation quoting no confirmed policy, and a reply-drafting request with neither a
   policy stage nor a confirmed policy; `confirmed_words` adds the board's own words that say a policy was confirmed.
@@ -108,8 +114,8 @@ OPTIONS = 'board.options.json'
 GITCRYPT_MAGIC = b'\x00GITCRYPT'
 AUDIENCES = {'owner', 'collaborators'}
 ENCRYPTIONS = {'git-crypt', 'none'}
-FIELDS = {'board_format', 'name', 'case_names', 'codex_sections', 'audience', 'encryption', 'branch', 'sources', 'readable', 'labels', 'description', 'launch_effort_floor', 'launch_model_allow', 'launch_model_by_project', 'policy_stage_check', 'accept_review_form', 'request_desk', 'delegation_roles', 'ask_prior_search', 'title_fallback', 'owner_names', 'codex_model_policy', 'review_routes', 'review_claim_receipts', 'decision_requests', 'receipt_profiles', 'reviewer_takeover', 'codex_app_project'}
-SKIPPABLE = {'name', 'case_names', 'labels', 'description', 'title_fallback', 'codex_app_project', 'codex_sections'}   # what board.options.json may set
+FIELDS = {'board_format', 'name', 'case_names', 'codex_sections', 'audience', 'encryption', 'branch', 'sources', 'readable', 'labels', 'description', 'launch_effort_floor', 'launch_model_allow', 'launch_model_by_project', 'policy_stage_check', 'accept_review_form', 'request_desk', 'delegation_roles', 'ask_prior_search', 'title_fallback', 'owner_names', 'codex_model_policy', 'review_routes', 'review_claim_receipts', 'decision_requests', 'receipt_profiles', 'reviewer_takeover', 'codex_app_project', 'launch_visible'}
+SKIPPABLE = {'name', 'case_names', 'labels', 'description', 'title_fallback', 'codex_app_project', 'codex_sections', 'launch_visible'}   # what board.options.json may set
 EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')   # a worker's reasoning effort, lowest first
 KEY_RE = re.compile(r'[a-z0-9][a-z0-9-]{1,63}')
 
@@ -230,6 +236,14 @@ def validate(cfg: dict) -> dict:
                                   and allow['tiers'] and all(isinstance(t, str) and t.strip() for t in allow['tiers'])
                                   and isinstance(allow.get('rule', ''), str)):
         problems.append('launch_model_allow is {"tiers": ["<tier>", ...], "rule": "<where the rule is written>"}')
+    vis = cfg.get('launch_visible')
+    if vis is not None:
+        if not (isinstance(vis, dict) and set(vis) <= {'card_agents', 'rule'} and isinstance(vis.get('rule', ''), str)
+                and isinstance(vis.get('card_agents', []), list)
+                and all(isinstance(x, str) and x.strip() for x in vis.get('card_agents', []))):
+            problems.append('launch_visible is {"card_agents": ["<agent>", ...], "rule": "<where the rule is written>"}')
+        elif cfg.get('audience') != 'owner':
+            problems.append("launch_visible is for owner boards (a collaborator board cannot tell whose app a role's worker belongs in)")
     byp = cfg.get('launch_model_by_project')
     if byp is not None:
         names = lambda v: isinstance(v, list) and v and all(isinstance(t, str) and t.strip() for t in v)

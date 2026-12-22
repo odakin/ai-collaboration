@@ -4384,6 +4384,121 @@ class ModelAllow(EffortFlag):
             board.check_model_allow({**ok,'launch_model_allow':{'tiers':['opus']}},'claude-fable-5-1',None)
 
 
+class VisibleLaunch(EffortFlag):
+    """A board with launch_visible starts a Claude role's worker where its owner sees it: --surface background needs the
+    owner's own words from the owner's latest input in the requester's window (--background-quote), checked on `request`
+    and `launch --request` before anything is posted or written, and a request by one of its card_agents starts nothing:
+    the worker opens from a card the owner presses, put up by a Claude desktop session. A board without the field, the
+    Remote Control fallback and a requester that did not choose the surface are unchanged."""
+    test_order = test_three_surfaces = test_refusals_and_live_note = test_preview_writes_nothing_to_the_outbox = None   # EffortFlag's tests run once, in EffortFlag
+    RULE='owner-notes/workers.md#visible'
+    QUOTE='今回は見えない形で起こしていいよ'
+    KEYS=EffortFlag.KEYS+(board.REQUESTER_TRANSCRIPT_ENV,'CLAUDE_CODE_SESSION_ID','CODEX_THREAD_ID')
+    owner_said,need_reader,requests=ModelAllow.owner_said,ModelAllow.need_reader,ModelAllow.requests
+
+    def setUp(self):
+        import os
+        super().setUp()
+        self.configure({'card_agents':['codex'],'rule':self.RULE})
+        stub=self.base/'claude-stub'; stub.write_text('#!/bin/sh\necho backgrounded deadbeef\n'); stub.chmod(0o755)
+        os.environ.update({'AGENT_BOARD_LAUNCH_DEFAULT':'1','AGENT_BOARD_LAUNCH_CLI':str(stub),'AGENT_BOARD_LAUNCH_EFFORT':'xhigh'})   # the owner's wiring: a CLI worker starts at once
+        self._tx=tempfile.TemporaryDirectory(); self.transcript=Path(self._tx.name)/'requester.jsonl'
+        os.environ[board.REQUESTER_TRANSCRIPT_ENV]=str(self.transcript)
+        self.owner_said('この照合を頼む',self.QUOTE)
+
+    def tearDown(self):
+        super().tearDown(); self._tx.cleanup()
+
+    def configure(self, value):
+        """The field stands in board.options.json (an engine without it skips it instead of stopping the board)."""
+        (self.root/'board.options.json').write_text(json.dumps({'launch_visible':value} if value else {}))
+        board.run(self.root,'add','board.options.json'); board.run(self.root,'commit','-q','-m','Set where workers open'); board.run(self.root,'push','-q','origin','main')
+
+    def ask(self, thread, *extra, agent='claude', session='claude-win-9', ok=True):
+        b=self.post_args(); b[b.index('--agent')+1]=agent; b[b.index('--session')+1]=session
+        return self.cli('request',*b,'--thread','2026-01-01-vis-'+thread,'--to','claude','--to-session','role-eproj-'+thread,*extra,ok=ok)
+
+    def refused(self, p, *words):
+        self.assertEqual(p.returncode,1,p.stdout+p.stderr); err=p.stderr.strip()
+        self.assertEqual(len(err.splitlines()),1,err)
+        for s in (self.RULE,'--background-quote')+words: self.assertIn(s,err)
+
+    def nothing_written(self):
+        self.assertEqual(self.requests(),0); self.assertEqual(list(board.outbox_dir(self.root).glob('*.launch.json')),[])
+
+    def test_background_without_the_owners_words_is_refused(self):
+        self.need_reader()
+        self.refused(self.ask('a','--surface','background',ok=False),'一覧に出ない','desktop')
+        self.refused(self.ask('b','--surface','background','--reason','隔離のため',ok=False))                    # the requester's reason is no word of the owner's
+        self.refused(self.ask('c','--surface','background','--background-quote','  ',ok=False))
+        self.refused(self.ask('d','--surface','background','--background-quote','見えない形で起こす許可を得た',ok=False),'本人の発言に無い')
+        self.refused(self.ask('e','--surface','background','--preview',ok=False))
+        self.owner_said(self.QUOTE,'次は別の仕事')                                                              # an answer to an earlier question
+        self.refused(self.ask('f','--surface','background','--background-quote',self.QUOTE,ok=False),'前の発言')
+        self.nothing_written()
+
+    def test_the_owners_words_start_it_and_are_recorded(self):
+        self.need_reader()
+        out=self.ask('a','--surface','background','--background-quote',self.QUOTE).stdout
+        self.assertIn('起動した: backgrounded deadbeef',out); self.assertIn('左の一覧に出ない',out)
+        self.assertEqual(board.launch_record(self.root,self.rid(out))['background_quote'],self.QUOTE)
+
+    def test_codex_request_opens_by_a_card(self):
+        import os
+        os.environ['CLAUDE_CODE_ENTRYPOINT']='claude-desktop'                                                     # inherited by a Codex process a Claude window started
+        out=self.ask('a','--expect-model','claude-fable-5-1','--title','照合',agent='codex',session='codex-win-1').stdout
+        self.assertNotIn('起動した',out); self.assertIn('card',out); self.assertNotIn('"prompt"',out)            # nothing started, no arguments a Codex window cannot use
+        rid=self.rid(out)
+        self.assertIn(f'--request {rid} --surface card',out); self.assertEqual(self.requests(),1)
+        rec=board.launch_record(self.root,rid); self.assertEqual((rec['surface'],rec['model'],rec['effort']),('desktop','claude-fable-5-1','xhigh'))
+        # the Claude window puts the card up: a proposal, with the model, effort and hand-off the request was made with
+        base=['--root',str(self.root),'--agent','claude','--session','claude-win-2','--request',rid]
+        card=self.cli('launch',*base,'--surface','card').stdout; self.assertNotIn('起動した',card)
+        args=json.loads((board.outbox_dir(self.root)/(rid+'.start_session.json')).read_text())
+        self.assertEqual((args['initiation'],args['model'],args['effort'],args['title']),('own_initiative','claude-fable-5-1','xhigh','照合 [fable]'))
+        self.assertIn(rid,args['prompt']); self.assertIn(json.dumps(args,ensure_ascii=False),card)
+        self.cli('launch',*base,'--surface','desktop')
+        self.assertEqual(json.loads((board.outbox_dir(self.root)/(rid+'.start_session.json')).read_text())['initiation'],'user_asked')
+        # a Codex window's own `launch` starts nothing either
+        again=self.cli('launch','--root',str(self.root),'--agent','codex','--session','codex-win-1','--request',rid).stdout
+        self.assertNotIn('起動した',again); self.assertIn('card',again)
+
+    def test_codex_background_needs_the_words_too(self):
+        from unittest import mock
+        p=self.ask('a','--surface','background','--background-quote',self.QUOTE,agent='codex',session='codex-win-1',ok=False)
+        self.refused(p,'card'); self.nothing_written()                                                            # this process is not that Codex window: its owner's words cannot be read
+        with mock.patch.object(board,'codex_owner_turns',lambda s: ['前の問い','うん、'+self.QUOTE]):
+            self.assertEqual(board.owner_latest_words('codex','codex-win-1',self.QUOTE),(True,''))
+            self.assertFalse(board.owner_latest_words('codex','codex-win-1','前の問い')[0])
+
+    def test_unchanged_elsewhere(self):
+        import os
+        # a requester that did not choose the surface keeps its default (a terminal: the CLI line), said to be unlisted
+        out=self.ask('a').stdout; self.assertIn('起動した: backgrounded deadbeef',out); self.assertIn('左の一覧に出ない',out)
+        # the Remote Control fallback of a desktop request needs no words: that worker is listed where the owner reads
+        desk=self.ask('b','--surface','desktop').stdout
+        line=next(l for l in desk.splitlines() if 'AGENT_BOARD_LAUNCH_REMOTE_CONTROL=follow' in l)
+        ran=subprocess.run(line.strip(),shell=True,capture_output=True,text=True)
+        self.assertEqual(ran.returncode,0,ran.stderr); self.assertIn('起動した',ran.stdout); self.assertNotIn('左の一覧に出ない',ran.stdout)
+        # ... the same line without that mark is a hidden start
+        rid=self.rid(self.ask('c','--surface','desktop').stdout)
+        self.refused(self.cli('launch','--root',str(self.root),'--agent','claude','--session','claude-win-9','--request',rid,'--surface','background',ok=False))
+        # a board without the field: as before
+        self.configure(None)
+        self.assertIn('起動した',self.ask('d','--surface','background').stdout)
+        self.assertIn('起動した',self.ask('e',agent='codex',session='codex-win-1').stdout)
+
+    def test_option_and_field(self):
+        import board_config as bc
+        p=self.ask('a','--surface','desktop','--background-quote',self.QUOTE,ok=False); self.assertEqual(p.returncode,2); self.assertIn('--surface background',p.stderr)
+        ok={'board_format':1,'audience':'owner','encryption':'none'}
+        bc.validate({**ok,'launch_visible':{'card_agents':['codex'],'rule':'x.md#y'}}); bc.validate({**ok,'launch_visible':{}})
+        for bad in ('yes',{'card_agents':'codex'},{'card_agents':['']},{'agents':['codex']},{'rule':3}):
+            with self.assertRaisesRegex(ValueError,'launch_visible'): bc.validate({**ok,'launch_visible':bad})
+        with self.assertRaisesRegex(ValueError,'owner boards'):
+            bc.validate({'board_format':1,'audience':'collaborators','encryption':'none','sources':['p'],'launch_visible':{}})
+
+
 class ProjectModelAllow(ModelAllow):
     """launch_model_by_project narrows the model list for a listed project's requests (CONTRACT.md#launch-model-by-project):
     a Claude role's worker on Fable for the listed project is refused on `request` and `launch --request` unless the

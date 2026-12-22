@@ -42,7 +42,8 @@ per-thread ACLs and no branch tricks.
   role's worker starts on from this board, [#launch-effort-floor](#launch-effort-floor)), `launch_model_allow` (the
   model tiers a Claude role's worker starts on from this board, [#launch-model-allow](#launch-model-allow)),
   `launch_model_by_project` (the tiers and Codex families one project's workers start on,
-  [#launch-model-by-project](#launch-model-by-project)).
+  [#launch-model-by-project](#launch-model-by-project)), `launch_visible` (owner boards: a Claude role's worker starts
+  where the owner sees it, [#background-owner-words](#background-owner-words), [#card-surface](#card-surface)).
 
 **Which board a command uses**: `--root <board dir>`, or `--board <name>` (`board.py boards` lists the boards in the
 workspace), or `AGENT_BOARD_ROOT`. There is no silent default, because a post must know who reads it. The
@@ -1794,7 +1795,27 @@ python3 board_asks.py digest --root <board> --session S
   --launch` with the same model and effort and `AGENT_BOARD_LAUNCH_REMOTE_CONTROL=follow`, a background CLI session
   with Remote Control on under the same config dir, listed where the owner is reading (not the requester's child).
   `follow` = the worker takes the requester's exposure; a refusal shows that the owner kept Remote Control on in the
-  requester's window, so a forwarder that drops `1` for an account shared with other people lets `follow` through. <a id="worker-questions-to-requester"></a>The desktop hand-off text sends the worker's
+  requester's window, so a forwarder that drops `1` for an account shared with other people lets `follow` through.
+  <a id="background-owner-words"></a>**A worker the owner's app does not list needs the owner's words.** On a board with
+  `launch_visible` (`{"card_agents": ["codex"], "rule": "<where the rule is written>"}`, in `board.json` or
+  `board.options.json`; owner boards only), `request` and `launch --request` refuse a Claude role's worker asked for with
+  `--surface background`, in one line naming the rule, before anything is posted or written, unless
+  `--background-quote '<the owner's words>'` carries words from the owner's latest input in the requester's own window
+  (the same reader as `--model-quote`; a Codex requester's thread is read by the owner approval gates' reader). The
+  words go to the launch record. A requester's reason does not let it through (measured: sealed judges were started
+  unseen several times, each time for a reason, and the owner heard of it after the start). Not asked: the Remote
+  Control fallback above (`follow`: that worker is listed where the owner reads) and a requester that did not choose the
+  surface (a terminal keeps its default, whose printed line says the app does not list the worker). Layer-1
+  `claude-config/hooks/codex-headless-launch-check.sh` asks the same of a hidden start typed by hand. A Codex role keeps
+  `--headless-reason` ([#codex-worker-launch](#codex-worker-launch)).
+  <a id="card-surface"></a>**`--surface card`** (the default, on such a board, of a request by one of `card_agents` = an
+  agent that cannot open a Claude window) starts nothing: it writes the same hand-off, launch record and `start_session`
+  arguments with `initiation` = `own_initiative`, and the worker opens when the owner presses the card. Only a Claude
+  desktop session can put a card up, so a Codex requester gets the line such a session runs, `launch --request <id>
+  --surface card` (the model, effort, reason and title come from the launch record on the posting machine), and tells the
+  owner in one line that a card will appear in a Claude window; a session that picks up unclaimed requests finds it on
+  the board. Measured: Codex windows' requests opened Claude workers as background sessions the owner could not see, and
+  one stayed unclaimed for days. <a id="worker-questions-to-requester"></a>The desktop hand-off text sends the worker's
   questions of judgment, approval and acceptance to the requester, which decides them at review and asks the owner where
   the owner's own ruling is needed; the worker asks the owner in its own window only for what only that window can give
   (a tool permission prompt, or an operation the permission check holds until the owner approves it in that session:

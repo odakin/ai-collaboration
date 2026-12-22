@@ -24,7 +24,7 @@ AI の批判は、 式・数値・引用の誤りの指摘と、 既知・当た
 
 起こし方は、 上から順に、 使えるものを使う。
 
-1. 新しい窓 (session) を起こす道具があれば、 新しい窓を起こす。
+1. 新しい窓 (session) を起こす道具があれば、 新しい窓を起こす。 本人の app の一覧に出る形で起こす (起こし方の既定 = claude-config [`multi-session-coordination.md#launch-default-table`](../../claude-config/conventions/multi-session-coordination.md#launch-default-table))。
 2. 無ければ、 会話を引き継がない子の agent (subagent) に頼む。 会話を写して分かれる子 (fork) は使わない。
 3. どちらも起こせない環境では、 [貼るだけの依頼文](#request-text)の欄を埋めて著者に渡す。
 
