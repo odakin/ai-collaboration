@@ -1,9 +1,17 @@
 #!/usr/bin/env python3
-"""Content-free progress check and receipt checks for a reviewer run in a sealed sandbox, from a Claude transcript or a Codex app rollout: tool-call and stop-reason counts, output-limit loop detection, seal before the literature (network and Stage-2 documents), web lookups, outside paths, contamination-term counts, Codex app state and effort records; --selftest.
+"""Content-free checks of a reviewer run in a sealed sandbox, from a Claude transcript or a Codex app rollout: what a window was given before it reads the task (exposure), progress, and the receipt: tool-call and stop-reason counts, output-limit loop detection, seal before the literature (network and Stage-2 documents), web lookups, outside paths, contamination-term counts, Codex app state and effort records; --selftest.
 
 Why: a reviewer launched headless in a sealed sandbox (make-review-sandbox.py) prints nothing until it ends, and the
-requester should not read its messages while it runs.  Two things were being done by hand with throw-away snippets:
+requester should not read its messages while it runs.  Three things are read from its record:
 
+  exposure Before `go` (make-review-sandbox.py launch, step 3): what the window was given at its start, before it has read
+           anything of the task.  Reads the text delivered to the window (hook output, also the part of a late hook that
+           is delivered with the next turn; app notices, instructions, prompts), never a tool result, and prints the
+           window's id in the owner's app, each hook that delivered text with its size, the tools handed over that a
+           judge has no use for, and the count of each case term (--term / --terms-file; the sandbox's own path is not
+           counted).  Exit 1 = do not send `go`: a case term was delivered, the app has no record of the window (a start
+           listed nowhere), or the window called a tool before `go`.  Discard such a window and start a new sandbox
+           (measured: the contamination used to be found only after the receipt).
   status   Is it alive or dead?  Reads only metadata of the session transcript (tool names, stop reasons, token
            counts, timestamps), never message text.  Flags the output-limit loop: consecutive responses that end with
            stop_reason "max_tokens" and consist of thinking only (output-cap-death-loop.md).  Such a run does not
@@ -57,6 +65,7 @@ writes (cold-eyes-isolation.md#codex-rollout-receipt (b), (c)):
            status --codex-rollout prints the rollout's record and tool counts, turn events and last token totals.
 
 Usage
+  inspect-review-sandbox.py exposure SANDBOX_DIR --terms-file FILE [--term T ...] [--session ID] [--config-dir DIR ...]
   inspect-review-sandbox.py status  SANDBOX_DIR [--config-dir DIR ...] [--codex-rollout ID|PATH ...] [--codex-launch FILE]
   inspect-review-sandbox.py receipt SANDBOX_DIR [--results DIR] [--term T ...] [--terms-file FILE] [--context N]
                                     [--stage2 NAME ...] [--stage2-file FILE]
@@ -717,6 +726,102 @@ def cmd_status(sandbox: Path, config_dirs: list[Path], seal_name: str, rollouts:
     return 0
 
 
+# attachment fields that the window is not given as text (a late or suppressed hook output stays in stdout only)
+NOT_DELIVERED = {"stdout", "stderr", "command", "toolUseID", "hookName", "digests"}
+
+
+def delivered_text(obj: dict) -> str:
+    """The text one transcript record put into the window at its start: an attachment (without the fields it is not
+    given), or a prompt.  A tool result and the window's own words are not what it was given."""
+    att = obj.get("attachment")
+    if isinstance(att, dict):
+        return json.dumps(scrub({k: v for k, v in att.items() if k not in NOT_DELIVERED}), ensure_ascii=False)
+    if obj.get("type") != "user":
+        return ""
+    c = (obj.get("message") or {}).get("content")
+    if isinstance(c, str):
+        return c
+    if isinstance(c, list) and not any(isinstance(b, dict) and b.get("type") == "tool_result" for b in c):
+        return "\n".join(str(b.get("text") or "") for b in c if isinstance(b, dict))
+    return ""
+
+
+def app_window(session: str) -> dict | None:
+    """The owner's desktop app's record of this session ({local_id, model, effort, ...}), or None: not in the app, or the
+    companion reader (claude-config scripts/lib/desktop_sessions.py, next to this checkout) is missing."""
+    lib = Path(__file__).resolve().parents[2] / "claude-config" / "scripts" / "lib"
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("desktop_sessions", lib / "desktop_sessions.py")
+        ds = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ds)
+        return ds.find(session)
+    except Exception:
+        return None
+
+
+def cmd_exposure(sandbox: Path, config_dirs: list[Path], terms: list[str], session: str = "") -> int:
+    transcripts = [t for t in find_transcripts(sandbox, config_dirs) if t.stem.startswith(session)]
+    if not transcripts:
+        print("exposure: no transcript of this sandbox yet (the window has not ended its first turn, or it was not started here)")
+        return 1
+    t = transcripts[-1]
+    rec = app_window(t.stem)
+    bad = []
+    if rec:
+        print(f"window: {rec.get('local_id')} in the owner's app ({rec.get('model')} / {rec.get('effort')}), transcript {t.stem[:8]}")
+    else:
+        print(f"window: transcript {t.stem[:8]} has NO RECORD IN THE OWNER'S APP")
+        bad.append("the owner's app does not list this window")
+    if len(transcripts) > 1:
+        print(f"  ({len(transcripts)} sessions were started in this sandbox; the latest is read, --session picks another)")
+    hooks: collections.Counter = collections.Counter()
+    tools: set[str] = set()
+    texts, prompts, calls = [], 0, 0
+    path_words = [str(sandbox), *slug_candidates(sandbox), sandbox.name]
+    with t.open(encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            att = obj.get("attachment") if isinstance(obj.get("attachment"), dict) else {}
+            kind = str(att.get("type") or "")
+            if kind.startswith("hook_"):
+                c = att.get("content")
+                n = len(c if isinstance(c, str) else "".join(map(str, c or []))) + len(att.get("heldContent") or "")
+                if n:
+                    hooks[Path(str(att.get("command") or att.get("hookName") or kind).split()[0]).name] += n
+            tools.update(map(str, att.get("addedNames") or []) if kind == "deferred_tools_delta" else [])
+            tools.difference_update(map(str, att.get("removedNames") or []) if kind == "deferred_tools_delta" else [])
+            for x in (att.get("tools") or []) if kind == "prompt_snapshot" else []:
+                tools.add(str(x.get("name") if isinstance(x, dict) else x))
+            text = delivered_text(obj)
+            if text:
+                prompts += not att
+                for w in path_words:
+                    text = text.replace(w, "<sandbox>")
+                texts.append(text)
+            if obj.get("type") == "assistant" and prompts <= 1:
+                blocks = (obj.get("message") or {}).get("content")
+                calls += sum(1 for b in blocks if isinstance(b, dict) and b.get("type") == "tool_use") if isinstance(blocks, list) else 0
+    print(f"hooks that delivered text: {len(hooks)} ({sum(hooks.values())} characters)"
+          + (": " + ", ".join(f"{k} {v}" for k, v in hooks.most_common()) if hooks else ""))
+    deny = _sibling("make-review-sandbox.py").DENY_TOOLS
+    extra = sorted(n for n in tools if n in deny or n.startswith("mcp__"))
+    print(f"tools a judge has no use for: {len(extra)} handed over" + (f" (the sandbox's denials did not reach them): {', '.join(extra[:8])}"
+          + (f", … (+{len(extra) - 8})" if len(extra) > 8 else "") if extra else ""))
+    if calls:
+        bad.append(f"it called {calls} tool(s) before `go`")
+    hits = {term: n for term in terms if (n := sum(count_term(term, x) for x in texts))}
+    print(f"case terms delivered: {sum(hits.values())}" + ("".join(f"\n  {k!r} x{v}" for k, v in hits.items()) if hits else f" (of {len(terms)} terms)"))
+    if hits:
+        bad.append("case terms were delivered")
+    print("DO NOT SEND `go`: " + "; ".join(bad) + " → archive this window, start again in a new sandbox" if bad else
+          "ok: nothing of the case was delivered → send `go`")
+    return 1 if bad else 0
+
+
 def sandbox_listing(sandbox: Path) -> str:
     parts = []
     for p in sorted(sandbox.iterdir(), key=lambda x: x.name):
@@ -813,6 +918,61 @@ def cmd_receipt(sandbox: Path, results: Path, config_dirs: list[Path], seal: str
     return status
 
 
+def selftest_exposure(run, tmp: Path) -> None:
+    """A window with no case word passes; a word in a delivered or a held hook text, a window the app does not list, and a
+    tool call before `go` each stop it; the sandbox's own path and a hook's undelivered stdout are not hits."""
+    sandbox = tmp / "exposure" / "wp-case-a"
+    sandbox.mkdir(parents=True)
+    proj = tmp / "exposure-cfg" / "projects" / slug_candidates(sandbox)[0]
+    proj.mkdir(parents=True)
+    sid = "0a0b0c0d-0000-4000-8000-000000000001"
+    apps = tmp / "exposure-app" / "acct" / "env"
+    apps.mkdir(parents=True)
+    record = apps / "local_00000000-0000-4000-8000-000000000001.json"
+    lib = Path(__file__).resolve().parents[2] / "claude-config" / "scripts" / "lib" / "desktop_sessions.py"
+    saved = os.environ.get("CLAUDE_DESKTOP_SESSIONS_DIR")
+    os.environ["CLAUDE_DESKTOP_SESSIONS_DIR"] = str(tmp / "exposure-app")
+
+    def hook(content="", held="", stdout="", name="~/.claude/hooks/session-start-x.sh"):
+        return {"type": "attachment", "attachment": {"type": "hook_success", "hookEvent": "SessionStart", "content": content,
+                                                     "heldContent": held, "stdout": stdout, "command": name}}
+
+    def window(*rows, listed=True):
+        head = [{"type": "attachment", "attachment": {"type": "environment", "snapshot": {"workingDirectory": str(sandbox)}}},
+                {"type": "attachment", "attachment": {"type": "deferred_tools_delta", "addedNames": ["Monitor", "TaskStop"], "removedNames": []}},
+                {"type": "user", "message": {"role": "user", "content": "Step 0 ... token = T"}},
+                {"type": "assistant", "message": {"id": "m1", "content": [{"type": "text", "text": "I run on x. case-a"}], "stop_reason": "end_turn"}}]
+        (proj / f"{sid}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in [*head, *rows]))
+        record.write_text(json.dumps({"sessionId": record.stem, "cliSessionId": sid if listed else "ffffffff-0", "model": "claude-x", "effort": "xhigh"}))
+        return run(cmd_exposure, sandbox, [tmp / "exposure-cfg"], ["case-a", "coupling"])
+
+    try:
+        rc, out = window(hook(stdout="case-a was not delivered"))
+        if lib.is_file():
+            assert rc == 0 and "local_00000000" in out and "case terms delivered: 0" in out and "hooks that delivered text: 0" in out, out
+        else:
+            assert rc == 1 and "NO RECORD" in out, out      # without the companion reader nothing says the owner sees the window
+        rc, out = window(hook(content="deadline list: the coupling note"))
+        assert rc == 1 and "'coupling' x1" in out and "session-start-x.sh" in out and "DO NOT SEND" in out, out
+        rc, out = window(hook(held="a late list: the coupling note"))
+        assert rc == 1 and "'coupling' x1" in out, out
+        rc, out = window(listed=False)
+        assert rc == 1 and "NO RECORD IN THE OWNER'S APP" in out, out
+        call = {"type": "assistant", "message": {"id": "m2", "content": [{"type": "tool_use", "id": "t1", "name": "Read", "input": {}}]}}
+        rc, out = window(call)
+        assert rc == 1 and "before `go`" in out, out
+        rc, out = window({"type": "user", "message": {"role": "user", "content": "go"}}, call,
+                         {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "the coupling"}]}})
+        assert "before `go`" not in out and "case terms delivered: 0" in out, out     # after `go` the task is read
+        rc, out = window({"type": "attachment", "attachment": {"type": "deferred_tools_delta", "addedNames": ["mcp__uuid-1__read", "SendMessage"]}})
+        assert "2 handed over" in out and "mcp__uuid-1__read" in out, out
+        assert run(cmd_exposure, sandbox, [tmp / "exposure-cfg"], ["x"], "ffff")[0] == 1       # no such session
+    finally:
+        os.environ.pop("CLAUDE_DESKTOP_SESSIONS_DIR", None)
+        if saved is not None:
+            os.environ["CLAUDE_DESKTOP_SESSIONS_DIR"] = saved
+
+
 def selftest() -> int:
     import contextlib
     import io
@@ -833,6 +993,7 @@ def selftest() -> int:
     cap = {"output_tokens": 64000, "output_tokens_details": {"thinking_tokens": 64000}}
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp).resolve()
+        selftest_exposure(run, tmp)
         home = str(tmp / "home" / "someone")
         sandbox = tmp / "box.one" / "run_a"
         (sandbox / "notes").mkdir(parents=True)
@@ -1082,7 +1243,7 @@ def main(argv: list[str]) -> int:
     if "--selftest" in argv:
         return selftest()
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("command", choices=("status", "receipt"))
+    ap.add_argument("command", choices=("exposure", "status", "receipt"))
     ap.add_argument("sandbox", type=Path)
     ap.add_argument("--config-dir", type=Path, action="append", default=None)
     ap.add_argument("--results", type=Path, default=None, help="directory holding the collected results (default: the sandbox)")
@@ -1098,6 +1259,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--codex-launch", type=Path, default=None,
                     help="codex-app-launch.py --json output: the launch's model and effort, and the thread id when --codex-rollout is not given")
     ap.add_argument("--codex-home", type=Path, default=None, help="default: $CODEX_HOME or ~/.codex")
+    ap.add_argument("--session", default="", help="exposure: the transcript id (or its head) when several sessions were started in the sandbox")
     ap.add_argument("--context", type=int, default=2,
                     help="receipt: show the first N places of each hit with surrounding text, so the receipt can say why a hit is benign (0 = counts only)")
     args = ap.parse_args(argv)
@@ -1124,6 +1286,10 @@ def main(argv: list[str]) -> int:
     terms = list(args.term)
     for tf in args.terms_file:
         terms += [t.strip() for t in tf.read_text(encoding="utf-8").splitlines() if t.strip() and not t.startswith("#")]
+    if args.command == "exposure":
+        if not terms:
+            ap.error("exposure needs the case's words: --terms-file FILE (one per line) or --term T")
+        return cmd_exposure(sandbox, config_dirs, terms, args.session)
     stage2 = list(args.stage2)
     if args.stage2_file:
         stage2 += [t.strip() for t in args.stage2_file.read_text(encoding="utf-8").splitlines() if t.strip() and not t.startswith("#")]
