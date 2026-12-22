@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Campaign ledger plumbing for parallel sub-workers: merge per-group item files into ledger.yaml in gated batches, and map an equation inventory onto ledger items (coverage table); --selftest.
+"""Campaign ledger plumbing for parallel sub-workers: merge per-group item files into ledger.yaml in gated batches, map an equation inventory onto ledger items (coverage table), and check the form of a ledger a reviewer returned; --selftest.
 
 Why (layer-1 hoist, measured in one campaign): when a primary worker splits a paper into groups and
 background sub-workers write `notes/<group>-items.yaml` (no git), the primary must merge dozens of
@@ -14,6 +14,7 @@ Usage:
     verification-ledger-tools.py merge <items.yaml> <ledger.yaml> <id>[:severity] ... [--notes notes.yaml] [--max 3]
     verification-ledger-tools.py coverage <campaign-dir> [--inventory notes/equation-inventory.json]
                                    [--extra B.2-B.9] [--fix eq=text ...] [--write]
+    verification-ledger-tools.py check <ledger.yaml>
     verification-ledger-tools.py --selftest
 
 merge     appends the named entries (raw text) from a group file; `id:severity` inserts `severity:`
@@ -21,6 +22,10 @@ merge     appends the named entries (raw text) from a group file; `id:severity` 
 coverage  expands `(a)–(b)` ranges in inventory order, reads `(x.ya,b)` as x.ya and x.yb, and writes
           notes/coverage.md (eq → items with their status letter).  --extra adds numbers absent from
           the inventory (e.g. an appendix block the HTML collapsed); --fix overrides one row by hand.
+check     the form of a ledger that came from someone else (a sealed review, another vendor): a top-level list of
+          mappings, each with id / statement / status / tier / readings / note, status one of the three claim
+          states, readings a list, no duplicate id.  Prints every problem and the status counts; exit 1 on a problem.
+          It says nothing about whether an item is right.
 Rules this implements: conventions/physics-verification-cycle.md#campaign-tooling (M).
 """
 import argparse
@@ -143,6 +148,39 @@ def render_coverage(rows: list) -> str:
     return "\n".join(out) + "\n"
 
 
+REQUIRED = ("id", "statement", "status", "tier", "readings", "note")
+STATES = ("verified", "refuted", "unverified")
+
+
+def check_form(text: str) -> tuple:
+    """(problems, {status: count}) of a ledger given as text."""
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as e:
+        return [f"not YAML: {str(e).splitlines()[0]}"], {}
+    if not isinstance(data, list):
+        return [f"top level is {type(data).__name__}, not a list (a wrapper such as items: is not read)"], {}
+    problems, seen, counts = [], set(), {}
+    for n, item in enumerate(data, start=1):
+        if not isinstance(item, dict):
+            problems.append(f"entry {n}: {type(item).__name__}, not a mapping")
+            continue
+        name = str(item.get("id", f"entry {n}"))
+        missing = [k for k in REQUIRED if k not in item]
+        if missing:
+            problems.append(f"{name}: missing {', '.join(missing)}")
+        if name in seen:
+            problems.append(f"{name}: duplicate id")
+        seen.add(name)
+        status = item.get("status")
+        counts[str(status)] = counts.get(str(status), 0) + 1
+        if "status" in item and status not in STATES:
+            problems.append(f"{name}: status {status!r}, not one of {', '.join(STATES)}")
+        if "readings" in item and not isinstance(item["readings"], list):
+            problems.append(f"{name}: readings is {type(item['readings']).__name__}, not a list")
+    return problems, counts
+
+
 def parse_extra(spec: str) -> list:
     out = []
     for part in filter(None, spec.split(",")):
@@ -184,6 +222,13 @@ def selftest() -> None:
         assert table["1.2"].startswith("G-01 [r]") and table["1.4b"].startswith("G-02 [v]")
         assert unmapped == ["1.5", "A.2"], unmapped
         assert table["A.3"] == "manual" and "(unmapped)" in render_coverage(rows)
+    good = ("- {id: L1, statement: s, status: verified, tier: machine, readings: [as printed], note: n}\n"
+            "- {id: L2, statement: s, status: unverified, tier: machine, readings: [], note: n}\n")
+    assert check_form(good) == ([], {"verified": 1, "unverified": 1})
+    for bad, word in ((good.replace("L2", "L1"), "duplicate id"), (good.replace("verified, tier", "ok, tier", 1), "status 'ok'"),
+                      (good.replace("[as printed]", "as printed"), "not a list"), (good.replace(", note: n", "", 1), "missing note"),
+                      ("items:\n" + good, "top level is dict"), ("- just a string\n", "not a mapping"), ("- {id: [\n", "not YAML")):
+        assert any(word in p for p in check_form(bad)[0]), (word, check_form(bad))
     print("verification-ledger-tools selftest: PASS")
 
 
@@ -205,7 +250,16 @@ def main(argv: list) -> int:
     c.add_argument("--extra", default="")
     c.add_argument("--fix", nargs="*", default=[])
     c.add_argument("--write", action="store_true")
+    k = sub.add_parser("check")
+    k.add_argument("ledger")
     a = ap.parse_args(argv)
+    if a.cmd == "check":
+        problems, counts = check_form(Path(a.ledger).read_text(encoding="utf-8"))
+        for line in problems:
+            print("✗", line)
+        print(f"{a.ledger}: {sum(counts.values())} entries, " + ", ".join(f"{s} {n}" for s, n in sorted(counts.items()))
+              + (f"; {len(problems)} problem(s)" if problems else "; form ok"))
+        return 1 if problems else 0
     if a.cmd == "merge":
         notes = yaml.safe_load(Path(a.notes).read_text(encoding="utf-8")) if a.notes else {}
         print("merged:", merge(Path(a.items), Path(a.ledger), a.ids, notes or {}, a.max))

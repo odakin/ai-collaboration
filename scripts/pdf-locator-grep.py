@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pin page and equation locators: page-numbered regex hits in a PDF text layer, page-marked text dump, page renders, zoomed crops, printed page numbers and a copy's sha256 (arXiv id or local file); --selftest.
+"""Pin page and equation locators: page-numbered regex hits in a PDF text layer, the pages of quoted phrases, page-marked text dump, page renders, zoomed crops, printed page numbers and a copy's sha256 (arXiv id or local file); --selftest.
 
 Use after reading equations from the e-print source, to record where a statement sits in the PDF a
 reader opens, and to read a scanned source by eye. A value that exists only in a figure has no
@@ -7,6 +7,7 @@ text-layer hit; flag it as read by eye.
 
     python3 pdf-locator-grep.py 2104.01798 'position uncertainty' --cache ./scratch
     python3 pdf-locator-grep.py paper.pdf 'Eq\\. *\\(4[0-9]\\)' --context 200
+    python3 pdf-locator-grep.py paper.pdf --phrase 'for every value of' --phrase 'in the limit of'   # one line of pages per phrase
     python3 pdf-locator-grep.py paper.pdf --dump scratch/paper.txt          # whole text, one marker per page
     python3 pdf-locator-grep.py paper.pdf --render 3,7-8 --render-dir scratch/pages
     # a journal copy whose PDF page 1 is an archive cover: printed page = PDF page + 100
@@ -20,6 +21,12 @@ e-print source); when a check written from a transcription fails, compare the tr
 render first (conventions/physics-verification-cycle.md#pdf-text-is-an-index). The text layer of a scan
 (OCR) garbles formulas: use it for finding words only, and read formulas from --render / --crop.
 
+--phrase TEXT (repeatable) answers "on which page is this sentence?" for a report that cites pages: a literal,
+case-sensitive search after line breaks and runs of spaces are collapsed, words hyphenated at a line end are
+joined and ligatures are expanded, on both sides.  It prints one line per phrase with its pages, and exits 1
+when a phrase is on no page.  Look a page number up this way instead of writing it from memory.  A phrase that
+contains mathematics, or that runs over a page break, is not found: quote a short run of plain words.
+
 --page-offset N: printed page = PDF page + N (find N from the page numbers on a rendered page, or
 estimate it with claude-config scripts/scan-book-survey.py offset). Hits, --dump markers and file names
 then carry both numbers, and --render / --crop take printed page numbers.
@@ -29,8 +36,8 @@ narrowed. --sha256 HEX: stop before reading anything when the copy's digest diff
 (a collation read from another copy does not match its record).
 
 --dump, --render and --crop never replace an existing file (choose a fresh path; collected evidence stays
-as it was) and refuse to write onto the input PDF. A pattern is optional when --dump, --render or --crop
-is given. An arXiv id is downloaded once into --cache (default: current directory); for fetches that must
+as it was) and refuse to write onto the input PDF. A pattern is optional when --phrase, --dump, --render or
+--crop is given. An arXiv id is downloaded once into --cache (default: current directory); for fetches that must
 be recorded with version, status and digest use fetch-literature.py instead. Requires PyMuPDF.
 """
 from __future__ import annotations
@@ -81,6 +88,25 @@ def hits(pdf: Path, pattern: str, context: int) -> list[tuple[int, int, str]]:
                 s, e = max(0, m.start() - context), min(len(text), m.end() + context)
                 out.append((i, n, text[s:e]))
     return out
+
+
+LIGATURES = {"\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl", "\ufb03": "ffi", "\ufb04": "ffl"}
+
+
+def plain(text: str, hyphen: str = "") -> str:
+    """One line of plain words: ligatures expanded, white space collapsed, a line-end hyphen dropped (or kept: "-")."""
+    for k, v in LIGATURES.items():
+        text = text.replace(k, v)
+    return re.sub(r"\s+", " ", re.sub(r"(?<=\w)-\s*\n\s*(?=\w)", hyphen, text)).strip()
+
+
+def phrase_pages(pdf: Path, phrases: list[str]) -> tuple[int, dict[str, list[int]]]:
+    """(number of pages, {phrase: PDF pages that hold it})."""
+    import fitz
+    with fitz.open(pdf) as doc:
+        pages = [(plain(t), plain(t, "-")) for t in (page.get_text() for page in doc)]   # con-/stant and well-/known
+    return len(pages), {ph: [i for i, both in enumerate(pages, start=1) if plain(ph) and any(plain(ph) in t for t in both)]
+                        for ph in phrases}
 
 
 def fresh(path: Path, pdf: Path) -> None:
@@ -179,6 +205,16 @@ def selftest() -> int:
         checks["hit on page 2 of 2"] = len(got) == 1 and got[0][0] == 2 and got[0][1] == 2
         checks["no false hit"] = hits(pdf, r"absent phrase", 10) == []
         checks["local file kept"] = resolve(str(pdf), Path(d)) == pdf
+        broken = Path(d) / "broken.pdf"
+        doc = fitz.open()
+        doc.new_page().insert_text((72, 72), "nothing of interest here")
+        doc.new_page().insert_text((72, 72), ["the ratio stays con-", "stant  over the whole", "range of well-", "known values"])
+        doc.new_page().insert_text((72, 72), "the ratio stays constant at zero")
+        doc.save(broken)
+        want = ["the ratio stays constant", "constant over the\nwhole range", "The ratio", "of well-known values", "absent words"]
+        checks["phrase over line breaks and a hyphen"] = phrase_pages(broken, want) == (3, {want[0]: [2, 3], want[1]: [2], want[2]: [], want[3]: [2], want[4]: []})
+        checks["regex misses the broken phrase"] = [h[0] for h in hits(broken, "stays constant", 5)] == [3]   # why --phrase exists
+        checks["ligatures expanded"] = plain("e\ufb03cient  \n \ufb01t") == "efficient fit"
         out = Path(d) / "t.txt"
         checks["dump pages"] = dump(pdf, out) == 2 and "===== PDF PAGE 2/2 =====" in out.read_text()
         for label, fn in [("dump refuses existing", lambda: dump(pdf, out)),
@@ -247,6 +283,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("target", nargs="?", help="arXiv id or path to a PDF")
     ap.add_argument("pattern", nargs="?", help="regular expression")
+    ap.add_argument("--phrase", action="append", default=[], metavar="TEXT",
+                    help="print the pages that hold this text, whatever its line breaks (repeatable; exit 1 when one is on no page)")
     ap.add_argument("--context", type=int, default=160)
     ap.add_argument("--cache", type=Path, default=Path("."))
     ap.add_argument("--dump", type=Path, help="write the whole text layer with one marker per page (fresh path)")
@@ -264,8 +302,8 @@ def main() -> int:
         return selftest()
     if not a.target:
         ap.error("target is required")
-    if not (a.pattern or a.dump or a.render or a.crop):
-        ap.error("give a pattern, --dump, --render or --crop")
+    if not (a.pattern or a.phrase or a.dump or a.render or a.crop):
+        ap.error("give a pattern, --phrase, --dump, --render or --crop")
     if (a.render or a.crop) and not a.render_dir:
         ap.error("--render and --crop need --render-dir")
     pdf = resolve(a.target, a.cache)
@@ -285,6 +323,11 @@ def main() -> int:
         for page, total, snippet in found:
             print(f"[{page_label(page, total, off)}] ...{snippet}...")
         print(f"-- {len(found)} match(es) in {pdf.name}")
+    if a.phrase:
+        total, pages = phrase_pages(pdf, a.phrase)
+        for ph, on in pages.items():
+            print(f"{ph!r}: " + (", ".join(page_label(i, total, off) for i in on) or "on no page"))
+        return 0 if all(pages.values()) else 1
     return 0
 
 

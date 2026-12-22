@@ -16,6 +16,9 @@ requester should not read its messages while it runs.  Three things are read fro
            counts, timestamps), never message text.  Flags the output-limit loop: consecutive responses that end with
            stop_reason "max_tokens" and consist of thinking only (output-cap-death-loop.md).  Such a run does not
            recover; stop it and relaunch with a lower reasoning effort or a split spec.
+           Also prints the time since the last record, the longest silences between two records and the automatic
+           context compactions: one response of a deep run can be silent for a quarter of an hour, and a long run
+           compacts its context many times (both measured), so silence by itself is not a sign that it stopped.
   receipt  After the run:
            (1) the sha256 in the Stage-1 seal file equals the sha256 of the sealed note, and the note's file mode
                (read-only or not);
@@ -236,10 +239,13 @@ def writes_seal(tool: str, inp, seal_name: str) -> bool:
 
 # --- reading a Claude transcript -------------------------------------------------------------------------------
 
+SILENCE_S = 240      # a silence between two records worth a line in status (seconds)
+
+
 def _new_info() -> dict:
     return {"lines": 0, "first": None, "last": None, "tools": collections.Counter(), "stops": collections.Counter(),
             "cap_hits": 0, "thinking_only_cap": 0, "max_consecutive_thinking_cap": 0,
-            "denied": 0, "seal_ts": None, "net": [], "calls": [], "records": []}
+            "denied": 0, "seal_ts": None, "net": [], "calls": [], "records": [], "gaps": [], "compactions": []}
 
 
 def parse(transcript: Path, seal_name: str) -> dict:
@@ -264,8 +270,13 @@ def parse(transcript: Path, seal_name: str) -> dict:
             info["records"].append(obj)
             ts = obj.get("timestamp")
             if ts:
+                before, now = _parse_ts(info["last"]), _parse_ts(ts)
+                if before and now and (now - before).total_seconds() >= SILENCE_S:
+                    info["gaps"].append((now - before).total_seconds() / 60)
                 info["first"] = info["first"] or ts
                 info["last"] = ts
+            if obj.get("subtype") == "compact_boundary":
+                info["compactions"].append(((obj.get("compactMetadata") or {}).get("durationMs") or 0) / 60000)
             msg = obj.get("message") or {}
             content = msg.get("content") if isinstance(msg, dict) else None
             blocks = content if isinstance(content, list) else []
@@ -708,6 +719,15 @@ def cmd_status(sandbox: Path, config_dirs: list[Path], seal_name: str, rollouts:
         print("  tool calls: " + (", ".join(f"{k} {v}" for k, v in sorted(info["tools"].items())) or "none"))
         print("  stop reasons: " + (", ".join(f"{k} {v}" for k, v in sorted(info["stops"].items())) or "none"))
         print(f"  permission denials: {info['denied']}")
+        last = _parse_ts(info["last"])
+        if last:
+            print(f"  last record {(dt.datetime.now(dt.timezone.utc) - last).total_seconds() / 60:.0f} min ago")
+        if info["gaps"]:
+            print(f"  silences of {SILENCE_S // 60} min or more between two records so far: {len(info['gaps'])}, longest"
+                  f" {max(info['gaps']):.0f} min (one long response: not a stop by itself)")
+        if info["compactions"]:
+            print(f"  automatic context compactions: {len(info['compactions'])}, {max(info['compactions']):.0f} min at most"
+                  " (what the reviewer writes from memory after one comes from a summary: check numbers against its output files)")
         if info["max_consecutive_thinking_cap"] >= 2:
             print(f"  WARNING output-limit loop: {info['thinking_only_cap']} responses hit the output limit with thinking only "
                   f"({info['max_consecutive_thinking_cap']} in a row). It will not recover: stop it, lower the reasoning effort "
@@ -1039,6 +1059,17 @@ def selftest() -> int:
         assert info["denied"] == 1 and info["seal_ts"] == "T04"
         assert [n[1] for n in info["net"]] == ["search", "download"] and "example.org" in info["net"][1][2]
         assert find_transcripts(sandbox, [cfg]) == [proj / "a.jsonl"]
+        # silences and compactions: metadata only, and a short pause is not listed
+        quiet = proj / "q.jsonl"
+        quiet.write_text(assistant("2026-01-01T00:00:00Z", []) + assistant("2026-01-01T00:03:00Z", [])
+                         + line({"type": "system", "subtype": "compact_boundary", "timestamp": "2026-01-01T00:05:30Z",
+                                 "compactMetadata": {"trigger": "auto", "durationMs": 150000}})
+                         + assistant("2026-01-01T00:20:30Z", []))
+        qi = parse(quiet, "stage1-seal")
+        assert qi["gaps"] == [15.0] and qi["compactions"] == [2.5], (qi["gaps"], qi["compactions"])
+        out = run(cmd_status, sandbox, [cfg], "stage1-seal")[1]
+        assert "longest 15 min" in out and "compactions: 1" in out and "min ago" in out, out
+        quiet.unlink()
         assert run(cmd_status, sandbox, [cfg], "stage1-seal")[0] == 0
         args = (sandbox, sandbox, [cfg], "notes/stage1-seal.txt", "notes/stage1-blind.md")
         assert run(cmd_receipt, *args, [], home=home)[0] == 0
