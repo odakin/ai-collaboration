@@ -617,6 +617,57 @@ def queue_event(root, event):
     m.chmod(0o600)
 
 
+LOST_POST='posting failed after three attempts'   # exhausted_post_error's opening: three pushes lost to other writers
+
+
+def lost_post(ex):
+    """Whether a post failed only because other writers' pushes came first, three times (nothing was refused)."""
+    return isinstance(ex,ValueError) and str(ex).startswith(LOST_POST)
+
+
+def lost_post_queues(a, cfg, *, edit=False, touch=False):
+    """Whether a foreground post that lost its three pushes goes to this machine's delivery queue instead of ending in an
+    error (CONTRACT.md#lost-post-queue). Measured: in an hour with many writers a third of the posts lost all three, a
+    request posted in the foreground then dropped its reviewer handover (`retry` posts the request alone), and the
+    deliverer that waits and tries again was already there. Not for: a reviewer's approval, which the rule guard counts
+    only when its own command prints `posted` (CONTRACT.md#edit-approval); a touch, whose verdict is read right after
+    the post; a decision request or a routine receipt; an agent other than Claude; a collaborators' board; the previous
+    transport; and where the background delivery is switched off."""
+    if edit or touch or a.agent!='claude' or getattr(a,'decision_for',None) or getattr(a,'routine_receipt',None): return False
+    if getattr(a,'foreground_delivery',False) or os.environ.get(BACKGROUND_DELIVERY_ENV,'').strip()=='0': return False
+    return cfg.get('audience')=='owner' and bt.transport()!='clone'
+
+
+def queue_lost(root, events):
+    """Save (when not saved yet) and queue events a foreground post could not land, in this order, and start a deliverer."""
+    out=outbox_dir(root)
+    for ev in events:
+        p=out/(ev['event_id']+'.json')
+        if not p.exists():
+            with p.open('x',encoding='utf-8') as f: json.dump(ev,f,ensure_ascii=False,indent=2)
+            p.chmod(0o600)
+        queue_event(root,ev)
+    if os.environ.get(DELIVER_SPAWN_ENV,'').strip()!='0': spawn_deliverer(root)
+
+
+def lost_post_lines(a, ev, handover_line=''):
+    """What the poster reads after a lost post went to the queue: it is not on the board yet, do not post it again, and
+    how to wait for it."""
+    lines=['delivery=queued (3 回続けてほかの投稿に先を越された = まだ掲示板に載っていない。 この機械の背景の配送係が、 間を置いて出し直す。'
+           ' 同じ投稿を打ち直さない = 二重に載る)',f"queued {ev['event_id']}"]
+    if handover_line: lines.append(handover_line)
+    lines.append('→ 載ったかを確かめる (載るまで待つ。 諦めたら retry の 1 行を出す。 Claude = Bash の run_in_background):'
+                 f" python3 {ENGINE/'board.py'} inbox --root {a.root} --agent {a.agent} --session {a.session} --sync"
+                 f" --wait-request {ev['event_id']}")
+    if ev['kind']=='claim':
+        lines.append('→ 引き受けは載るまで決まらない = 確かめるまで仕事を始めない (先に引き受けた窓があれば断られる)')
+    elif ev['kind']=='request' and not a.no_launch:
+        lines.append(f"→ worker は載ってから起こす: python3 {ENGINE/'board.py'} launch --root {a.root} --agent {a.agent}"
+                     f" --session {a.session} --request {ev['event_id']}")
+    else: lines.append('→ 相手への SendMessage は、 載ったのを確かめてから')
+    return lines
+
+
 def queued_events(root):
     """[(event, marker)] saved for background delivery and not posted yet, in the order they were saved."""
     try: out=outbox_dir(root)
@@ -692,7 +743,7 @@ def _deliver_log(out, word, ev, why=''):
 def _network_failure(ex):
     """A post that may land if tried again: a network or git failure, or three pushes lost to other writers."""
     s=str(ex)
-    return transient_sync_error(ex) or s.startswith('posting failed after three attempts') or 'Could not resolve' in s
+    return transient_sync_error(ex) or lost_post(ex) or 'Could not resolve' in s
 
 
 def _deliver_one(root, ev, out):
@@ -806,8 +857,10 @@ def wait_request_landed(root, request_id, minutes, interval=10.0):
     while True:
         st=delivery_state(root,request_id)
         if st=='failed':
-            print('\n'.join(failure_lines(root,request_id,delivery_failure(root,request_id))))
-            print('→ worker: spec を読まない。 上の行を依頼元に SendMessage で 1 通送って止まる (依頼元が送り直したら inbox からやり直す)')
+            rec=delivery_failure(root,request_id)
+            print('\n'.join(failure_lines(root,request_id,rec)))
+            if (rec or {}).get('kind') in (None,'request'):   # else the poster itself waits for its own post (lost_post_lines)
+                print('→ worker: spec を読まない。 上の行を依頼元に SendMessage で 1 通送って止まる (依頼元が送り直したら inbox からやり直す)')
             sys.exit(4)
         if st!='queued':
             if repo is None: return
@@ -1043,9 +1096,15 @@ def _validate_post(dest, event, cfg, ack_receipt=None):
 def exhausted_post_error(event, stderr):
     # Push may print a URL containing user info. Retain the reason without publishing URL credentials.
     reason=re.sub(r'(?<=://)[^\s/@]+@','<redacted>@',stderr).strip()[-1200:]
-    return ValueError(f"posting failed after three attempts; sync first, then use `retry --event-id {event['event_id']}` "
+    return ValueError(f"{LOST_POST}; sync first, then use `retry --event-id {event['event_id']}` "
                       'with the original --agent, --session, --policy and project or source if it is missing.'
                       + (' Last push error: '+reason if reason else ''))
+
+
+def lost_reason(ex):
+    """The last push error a lost post carries, for a message that replaces the `retry` advice."""
+    why=str(ex).partition('Last push error:')[2].strip()
+    return ' Last push error: '+why if why else ''
 
 
 def _post_fetch(root, event, rel, *, before_push=None, landed=None, ack_receipt=None):
@@ -2822,7 +2881,7 @@ def restricted_handoff_parts(policy, source, session_name):
 
 DIALOGUE_SCOPE=(" You are a research dialogue window: do research and drafting with the owner here, and nothing else."
     " Do not write any file in a repository, do not run git (no pull, commit or push), do not apply edits to protected"
-    " files and do not post board notes: put what you hand over (a decided draft, a judgment, a check script you ran) in"
+    " files and do not post board notes: put what you hand over (a decided draft, a judgment, a check of a formula you ran) in"
     " the shared notes folder or your scratchpad and send its path to the requester (the conductor), which moves it into"
     " the repository, commits, pushes and checks it. Hand the requester anything else you notice (a stale record, a tool"
     " that misbehaves, a chore) in one line, without looking into it yourself; work you are unsure about goes to the"
@@ -2856,11 +2915,32 @@ def dialogue_scope(desk=''):
     if not desk: return DIALOGUE_SCOPE
     return (" You are a research dialogue window: do research and drafting with the owner here, and nothing else."
             " Do not write any file in a repository, do not run git (no pull, commit or push), do not apply edits to protected"
-            " files and do not post board notes: put what you hand over (a decided draft, a judgment, a check script you ran) in"
+            " files and do not post board notes: put what you hand over (a decided draft, a judgment, a check of a formula you ran) in"
             f" the shared notes folder or your scratchpad and send its path to the copy-and-typeset desk (role `{desk}`), the"
             " requester's resident child that moves it into the repository, typesets and checks it, commits and pushes. Hand"
             " the requester (the conductor) anything else you notice (a stale record, a tool that misbehaves, a chore) in one"
             " line, without looking into it yourself; work you are unsure about goes to the requester too.")
+
+
+def dialogue_upper_scope(model, desk=''):
+    """The line between a dialogue window's own work and what it hands over, for a window on the upper model tier (the
+    same family test as upper_tier_handoff), or ''. Measured: dialogue windows on the upper tier, whose hand-off named
+    research and drafting only, spent close to half of their work on what is settled once the way is decided (counting and
+    splitting data that exist, extracting, checking that something was applied); every worker window whose hand-off drew
+    the line split its work first. A lower-tier dialogue window has no cheaper window to hand such work to."""
+    if not model or model_tier(model)!='fable': return ''
+    to='the desk' if desk else 'the requester'
+    return (" This window runs on the upper model tier. Its work is the content you decide with the owner (what a claim"
+            " says, a derivation, what to compare and how to split it, the wording) and checking that a formula or an"
+            " argument holds. Work that is settled once you have said how to do it is not this window's, even in your"
+            " scratchpad and even when it answers the owner's question: counting, splitting or tabulating data that exist,"
+            " extracting from files or records, checking that something handed over was applied, typesetting. Send it to"
+            f" {to} in one message (the input, how to split or count, the check that shows it is right, what to send back). A"
+            " number that one command prints is fine here; a script you would have to write for it is not. Work that needs a"
+            f" window of its own (an independent check, or more than a few minutes) is one work-order file: give it to {to},"
+            " which puts it in the repository"+(" and tells the requester its path" if desk else '')+". When you have read"
+            " the materials, and before you start on them, tell the requester in at most three lines which of the spec's"
+            " work you do here and which you hand over.")
 
 
 def dialogue_step_three(scope, src, submit_tail, desk=''):
@@ -2995,7 +3075,7 @@ def handoff_text(root, role, request_id, spec, model, effort, surface='backgroun
     if restricted: plain=''
     if dialogue:
         desk=dialogue if isinstance(dialogue,str) and DIALOGUE_DESK_ROLE.match(dialogue) else ''
-        tree=dialogue_scope(desk); ask=DIALOGUE_ASK if surface=='desktop' else ''
+        tree=dialogue_scope(desk)+dialogue_upper_scope(model,desk); ask=DIALOGUE_ASK if surface=='desktop' else ''
         step3=dialogue_step_three(scope,src,submit_tail,desk)
     else:
         step3=(f"{POLICY_FIRST_HANDOFF}; when done, `submit` with the same --root, --session, --request{scope}{src},{submit_tail}"
@@ -4376,7 +4456,16 @@ def post_request_note(a, request_id, summary, label='起動の記録', details=N
             ev['references'] = refs
     probs=errors(ev,json.loads(SCHEMA_PATH.read_text()))+[x for x in reduce_workflow(same+[ev],view.now_utc())['errors'] if x.startswith(ev['event_id']+':')]
     if probs: raise ValueError('; '.join(probs))
-    print('posted '+post(a.root,ev)+f' ({label})')
+    try: done=post(a.root,ev)
+    except ValueError as exc:
+        if a.command!='pickup' or not lost_post(exc): raise
+        # A pickup is saved in no outbox, so the `retry` the error names always failed (measured); it is not queued either:
+        # the rule guard dates a reviewer's work from the pickup's own `posted` line (CONTRACT.md#edit-approval).
+        mark=summary.startswith(PICKUP+' ')
+        again='--takeover は済んだ = 付けずに、 同じ pickup' if mark and getattr(a,'takeover',None) else '同じ pickup'
+        raise ValueError(f'{label}が、 3 回続けてほかの投稿に先を越されて載らなかった。 送信箱に控えが無いので retry では送れない ='
+                         f' {again} をもう一度打つ'+(' (載るまで、 引き受けは決まっていない)' if mark else '')+'。'+lost_reason(exc)) from exc
+    print('posted '+done+f' ({label})')
 
 
 def cmd_pickup(a):
@@ -5940,7 +6029,19 @@ def main():
     landed=[]
     if cfg.get('audience')=='owner' and a.policy=='ordinary' and a.request and (edit_cmd or a.command in {'accept','revise','claim'}):
         mark_review_desk(a,a.root,review_desk_role(a,events))
-    print('posted '+post(a.root,ev,landed=landed,ack_receipt=ack_receipt))
+    queues=lost_post_queues(a,cfg,edit=bool(edit_cmd),touch=bool(touch_cmd))
+    try: done=post(a.root,ev,landed=landed,ack_receipt=ack_receipt)
+    except ValueError as exc:
+        if not lost_post(exc): raise
+        if edit_cmd:
+            raise ValueError('検収係の承認が、 3 回続けてほかの投稿に先を越されて載らなかった。 retry では送れない ='
+                             f' 同じ approve-edit をもう一度打つ (規則 = {EDIT_APPROVAL_DOC})。'+lost_reason(exc)) from exc
+        if not queues: raise
+        hev=reviewer_handover_event() if a.command=='request' and reviewer else None
+        queue_lost(a.root,[ev]+([hev] if hev else []))
+        print('\n'.join(lost_post_lines(a,ev,reviewer_line('queued',hev['event_id']) if hev else '')))
+        return
+    print('posted '+done)
     print('Local view is a snapshot; use inbox --sync to read the latest remote state.')
     state=request_state_line(reduce_workflow(landed or same+[ev],view.now_utc()))
     if state: print(state)
@@ -5967,11 +6068,16 @@ def main():
             try:
                 reviewer_event=post(a.root,hev)
             except (ValueError, OSError, subprocess.SubprocessError) as exc:
-                if not (a.reviewer_agent or reviewer_binding):
+                if queues and lost_post(exc):
+                    # the request is on the board: its handover follows from the queue, and the command goes on
+                    queue_lost(a.root,[hev]); reviewer_event=None
+                elif not (a.reviewer_agent or reviewer_binding):
                     raise
-                raise ValueError(f"request {ev['event_id']} was published; reviewer handover {hev['event_id']} is unconfirmed. "
-                                 f"Inspect this request with show --sync. Recheck the receiver and finish its handover before launch. {exc}") from exc
-            print(reviewer_line('posted',reviewer_event))
+                else:
+                    raise ValueError(f"request {ev['event_id']} was published; reviewer handover {hev['event_id']} is unconfirmed. "
+                                     f"Inspect this request with show --sync. Recheck the receiver and finish its handover before launch. {exc}") from exc
+            print(reviewer_line('posted',reviewer_event) if reviewer_event else
+                  reviewer_line('queued',hev['event_id'])+'\n  (3 回続けてほかの投稿に先を越された = 背景の配送係が出し直す。 打ち直さない)')
         plan=announce_launch(a,ev,cfg['audience'])
         if plan and launch_now(a,cfg['audience']):
             if getattr(a,'_codex_launch',False): run_codex_launch(a,ev['event_id'],*plan)

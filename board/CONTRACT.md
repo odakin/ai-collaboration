@@ -510,7 +510,18 @@ project, thread, person, result or path in a commit subject or branch name.
   `event_id=<id>` and before `posted`, so the event stays in the outbox and never lands, while the output looks like a
   post (measured: two posts went missing this way and other sessions' `touching` did not see the declaration). Check
   for the `posted` line, and `retry --event-id` the saved event with the same identity, policy and `--project`.
-  A `request` whose post fails stops there: its follow-ups (the reviewer handover from `--reviewer`, the launch
+  <a id="lost-post-queue"></a>**A post whose three pushes all lose to other writers is queued, not dropped** (an owner
+  board, a Claude poster, the default transport): the command prints a second `delivery=queued` line, `queued <event-id>`
+  (for a request, the reviewer handover's too, saved right after it) and the `inbox --sync --wait-request <event-id>` line
+  that waits for it, exits 0 without a `posted` line, and starts the background deliverer, which tries again after its
+  waits ([#background-delivery](#background-delivery)). Do not post it again. A queued claim holds nothing until it
+  lands: wait for it before starting. A request that landed and lost only its handover goes on, with the handover
+  queued. Measured: in an hour with many writers a third of one machine's posts lost all three pushes. Not queued: a
+  reviewer's approval and a pickup (the rule guard reads their own `posted` line: type the same command again, which the
+  error says; `retry` has no saved copy of a pickup), a `touch`, a decision request, a routine receipt, a Codex or human
+  poster, a collaborators' board, `--foreground-delivery` and `AGENT_BOARD_BACKGROUND_DELIVERY=0`: these end in the
+  error and its `retry` line as before.
+  A `request` whose post fails otherwise stops there: its follow-ups (the reviewer handover from `--reviewer`, the launch
   arguments, the watch line) are neither posted nor printed, and `retry` posts only the saved request (measured: the
   reviewer of a retried request was missing until the requester noticed). After retrying a request, read it with
   `show --request <id> --sync`; if `--reviewer` was given and no reviewer handover follows the request, post it with
@@ -1238,7 +1249,8 @@ python3 board.py pickup --root <board> --agent claude --session <id> --request <
 ```
 
 `pickup` posts a `note` beginning `引き受けた:`. The check runs on every attempt against the board as just fetched, also
-after a rejected push, so pushes decide: of two pickups at once exactly one lands, on any number of machines. The first
+after a rejected push, so pushes decide: of two pickups at once exactly one lands, on any number of machines. A pickup that
+lost three pushes is saved nowhere: type the same `pickup` again ([#lost-post-queue](#lost-post-queue)). The first
 pickup after the request's last transition holds it until the next transition, two hours, or a release note that names
 it ([#pickup-release](#pickup-release)), whichever comes first; the same session may post again. It is not a claim: a
 worker still claims, a reviewer still accepts. `GET /due` and the viewer's button leave a picked-up request out.
@@ -1696,14 +1708,22 @@ python3 board_asks.py digest --root <board> --session S
   `launch --request` on another machine gives the same text (a restricted request writes no `details`: there the mark
   is in the launch record only, which the posting machine alone reads). In place of the working-tree line the text says the window
   does research and drafting with the owner and nothing else: it writes no file in a repository, runs no git, applies
-  no protected-file edit and posts no board note, and it hands what it places (a decided draft, a judgment, a check
-  script) to the requester by its path in the shared notes folder or its scratchpad; the requester moves it into the
+  no protected-file edit and posts no board note, and it hands what it places (a decided draft, a judgment, a check of
+  a formula it ran) to the requester by its path in the shared notes folder or its scratchpad; the requester moves it into the
   repository, commits, pushes and checks it. Step 3 is the research and drafting with the owner, one message to the
   requester per decided item, and one submit of the result file the requester writes when the owner closes the window
   (the policy-first stop is left out: the request itself is the owner's word to open the window). On desktop the
   questions line is replaced too: research questions are discussed with the owner in the window, questions about the
   operation go to the requester, and a candidate for a protected file that the owner answers there is applied by the
   requester ([claude-config manuscript-claim-ownership.md#owner-answer-in-another-window-manuscript](../../claude-config/conventions/manuscript-claim-ownership.md#owner-answer-in-another-window-manuscript)).
+  <a id="dialogue-upper-scope"></a>A dialogue window on the upper tier (the same family test as
+  [#upper-tier-handoff](#upper-tier-handoff)) is also told where its own work ends: the content it decides with the
+  owner and the check that a formula or an argument holds stay; counting, splitting or tabulating data that exist,
+  extracting, checking that something was applied and typesetting go to the desk (else the requester) in one message,
+  a job that needs a window of its own goes as one work-order file, and before starting on the materials it says in at
+  most three lines what it does and what it hands over. It does not get the worker's paragraph, which has it write work
+  packages in notes. Measured: dialogue windows on the upper tier without this line spent close to half of their work on
+  what a lower tier does as well, while every worker window that had the worker's paragraph split its work first.
   The board decides from the flag alone: a role, title or summary that reads like a dialogue window but has no flag
   prints one line pointing at it, and the text stays the worker's (measured: the working-tree line told a dialogue
   window to commit and push, and it moved material into a repository, committed, pushed and reported the post-commit

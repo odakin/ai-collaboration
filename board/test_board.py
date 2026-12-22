@@ -6381,7 +6381,8 @@ class SessionWatchClone(SessionWatch):
 class UpperTierHandoff(unittest.TestCase):
     """A worker on the upper model tier (Claude Fable, Mythos counting as Fable; Codex Astra) gets the work-package
     paragraph in step 3 of its hand-off (claude-config multi-session-coordination.md#upper-tier-scope-handback); the
-    other models' hand-offs and a research dialogue window's do not, and the policy line stays first in step 3."""
+    other models' hand-offs do not, and the policy line stays first in step 3. A research dialogue window on that tier
+    gets a line of its own instead (what it does with the owner, what it hands over), and one on another tier neither."""
     RID='20990101T000000Z-claude-000001'
     MARK='This window runs on the upper model tier'
 
@@ -6405,8 +6406,20 @@ class UpperTierHandoff(unittest.TestCase):
         self.assertIn('as the reason above names it',self.claude('claude-fable-5-2',reason='the worker derives the curve'))
         self.assertNotIn('as the reason above names it',self.claude('claude-fable-5-2'))
 
-    def test_dialogue_window_keeps_its_own_step(self):
-        self.assertNotIn(self.MARK,self.claude('claude-fable-5-2',dialogue=True))
+    def test_dialogue_window_gets_its_own_line(self):
+        for desk,to in ((True,'the requester'),('role-fixture-build-desk','the desk')):
+            for m in ('claude-fable-5-2','claude-mythos-1','fable'):
+                t=self.claude(m,dialogue=desk); first,rest=t.split('\n',1)
+                self.assertEqual(t.count(self.MARK),1,m); self.assertNotIn('#upper-tier-scope-handback',t)   # not the worker's paragraph
+                own=first[first.index(self.MARK):]
+                for w in ('Its work is the content you decide with the owner','counting, splitting or tabulating data that exist',
+                          'even when it answers the owner\'s question',f'Send it to {to} in one message',f'give it to {to}, which puts it',
+                          'a script you would have to write for it is not','which of the spec\'s work you do here and which you hand over'):
+                    self.assertIn(w,own)
+                self.assertNotIn('the desk' if to=='the requester' else 'the requester, which puts it',own)
+                self.assertNotIn('check script',t); self.assertIn('a check of a formula you ran',first)
+            for m in ('claude-opus-5-5','fixture-model'):
+                t=self.claude(m,dialogue=desk); self.assertNotIn(self.MARK,t,m); self.assertIn('a check of a formula you ran',t)
 
     def test_codex_astra_only(self):
         step3=self.codex('gpt-6.2-astra').split('\n3. ',1)[1]
@@ -6617,6 +6630,114 @@ class BackgroundDelivery(EffortFlag):
         w=board.view.derive(evs,board.view.now_utc())[('eproj','2026-01-01-bg-j')]['workflow']
         self.assertEqual(w['reviewer']['session_id'],'role-eproj-reviewer')
         self.assertFalse(list(board.outbox_dir(self.root).glob('*'+board.FAILED_SUFFIX)))
+
+
+class LostPost(EffortFlag):
+    """CONTRACT.md#lost-post-queue: a foreground post whose three pushes all lost to other writers is queued for the
+    background deliverer, a request with its reviewer handover right after it. Why (measured): a third of the posts of a
+    busy hour failed, a `--no-launch` request lost its handover because `retry` posts the request alone, and `retry` of a
+    pickup never worked because no copy was saved."""
+    test_order = test_three_surfaces = test_preview_writes_nothing_to_the_outbox = test_refusals_and_live_note = None
+    KEYS = BackgroundDelivery.KEYS; setUp = BackgroundDelivery.setUp; remote_events = BackgroundDelivery.remote_events
+
+    def lose(self, plan):
+        """The remote answers the next pushes from `plan`, one letter each: r = rejected (another writer won), . = taken."""
+        (self.base/'plan').write_text(plan)
+        hook=self.remote/'hooks'/'pre-receive'
+        hook.write_text(f"""#!/bin/sh
+p='{self.base/'plan'}'
+c=$(head -c1 "$p"); tail -c +2 "$p" > "$p.n"; mv "$p.n" "$p"
+[ "$c" != r ]
+"""); hook.chmod(0o700)
+
+    def left(self): return (self.base/'plan').read_text()
+
+    def request(self, thread, *extra, ok=True):
+        return self.cli('request',*self.post_args(),'--thread',thread,'--to','claude','--to-session','role-eproj-bgworker',*extra,ok=ok)
+
+    def act(self, op, *args, session='role-eproj-bgworker', ok=True):
+        return self.cli(op,'--root',str(self.root),'--agent','claude','--session',session,'--source',str(self.base/'eproj'),
+                        '--policy','ordinary','--project','eproj',*args,ok=ok)
+
+    def ids(self): return [e['event_id'] for e in self.remote_events()]
+
+    def test_request_and_its_handover_go_to_the_queue(self):
+        self.lose('rrr'); p=self.request('2026-01-01-lost-a','--no-launch'); rid=self.rid(p.stdout)
+        self.assertEqual(self.left(),'')
+        self.assertIn('\ndelivery=queued (3 回続けて',p.stdout); self.assertNotIn('\nposted ',p.stdout)
+        queued=[l.split()[1] for l in p.stdout.splitlines() if l.startswith('queued ')]
+        self.assertEqual(queued[0],rid); self.assertEqual(len(queued),2); hid=queued[1]
+        self.assertIn(f'--wait-request {rid}',p.stdout); self.assertNotIn(' launch --root',p.stdout)   # --no-launch: no line to start one
+        self.assertEqual([e['event_id'] for e,_ in board.queued_events(self.root)],[rid,hid]); self.assertNotIn(rid,self.ids())
+        d=self.cli('deliver','--root',str(self.root))
+        self.assertEqual([l for l in d.stdout.splitlines() if l.startswith('posted ')],[f'posted {rid}',f'posted {hid}'])
+        w=board.view.derive(self.remote_events(),board.view.now_utc())[('eproj','2026-01-01-lost-a')]['workflow']
+        self.assertEqual(w['reviewer']['session_id'],'role-eproj-owner-review')
+
+    def test_handover_alone_lost(self):
+        self.lose('.rrr'); p=self.request('2026-01-01-lost-b','--no-launch'); rid=self.rid(p.stdout)
+        self.assertEqual(self.left(),''); self.assertIn(f'\nposted {rid}',p.stdout)
+        hid=next(l.split()[1] for l in p.stdout.splitlines() if l.startswith('queued '))
+        self.assertEqual([e['event_id'] for e,_ in board.queued_events(self.root)],[hid])
+        self.assertIn(f'--request {rid}',p.stdout)                                  # the command went on to its watch line
+        self.cli('deliver','--root',str(self.root)); self.assertIn(hid,self.ids())
+
+    def test_two_losses_still_post_in_the_command(self):
+        self.lose('rr'); p=self.request('2026-01-01-lost-c','--no-launch')
+        self.assertEqual(self.left(),''); self.assertEqual(p.stdout.count('\nposted '),2); self.assertEqual(board.queued_events(self.root),[])
+
+    def test_claim_waits_for_its_own_landing(self):
+        rid=self.rid(self.request('2026-01-01-lost-d','--no-launch').stdout)
+        self.lose('rrr'); c=self.act('claim','--request',rid,'--summary','受け持つ'); cid=self.rid(c.stdout)
+        self.assertIn('確かめるまで仕事を始めない',c.stdout); self.assertNotIn('\nposted ',c.stdout)
+        # another worker's claim lands first (written by hand, as another machine's would): the queued one is refused
+        r=next(e for e in self.remote_events() if e['event_id']==rid); other=dict(json.loads((board.outbox_dir(self.root)/(cid+'.json')).read_text()))
+        other['event_id']='20260101T000000Z-claude-0f0f0f'; other['actor']=dict(other['actor'],instance='claude@fixture-other',task='0f0f0f0f (opus)')
+        marker=board.outbox_dir(self.root)/(cid+board.QUEUED_SUFFIX); text=marker.read_text(); marker.unlink()
+        board.post(self.root,other); marker.write_text(text)
+        k=self.cli('deliver','--root',str(self.root),ok=False); self.assertEqual(k.returncode,1)
+        w=self.cli('inbox','--root',str(self.root),'--agent','claude','--session','role-eproj-bgworker','--sync','--wait-request',cid,ok=False)
+        self.assertEqual(w.returncode,4); self.assertIn(f'配送に失敗: {cid}',w.stdout); self.assertNotIn('spec を読まない',w.stdout)
+        self.assertNotIn(cid,self.ids()); self.assertEqual(r['kind'],'request')
+
+    def test_the_command_starts_the_deliverer(self):
+        import os, time
+        os.environ.pop('AGENT_BOARD_DELIVER_SPAWN')
+        rid=self.rid(self.request('2026-01-01-lost-e','--no-launch').stdout)
+        self.lose('rrr'); c=self.act('claim','--request',rid,'--summary','受け持つ'); cid=self.rid(c.stdout)
+        deadline=time.time()+90                                                    # looked at before the wait: without a deliverer that waits its full 15 minutes
+        while board.queued_events(self.root) and time.time()<deadline: time.sleep(0.2)
+        self.assertEqual(board.queued_events(self.root),[])
+        self.cli('inbox','--root',str(self.root),'--agent','claude','--session','role-eproj-bgworker','--sync','--wait-request',cid)
+        self.assertIn(cid,self.ids())
+
+    def test_pickup_names_itself_not_retry(self):
+        rid=self.rid(self.request('2026-01-01-lost-f','--no-launch').stdout)
+        self.lose('rrr'); p=self.act('pickup','--request',rid,'--summary','読む',session='claude-win-9',ok=False)
+        self.assertEqual(p.returncode,1); self.assertIn('同じ pickup をもう一度打つ',p.stderr)
+        self.assertNotIn('retry --event-id',p.stderr); self.assertIn('Last push error',p.stderr)
+        self.assertEqual(board.queued_events(self.root),[])
+        q=self.act('pickup','--request',rid,'--summary','読む',session='claude-win-9'); self.assertIn('posted ',q.stdout)
+
+    def test_what_is_not_queued(self):
+        import argparse
+        from unittest import mock
+        own={'audience':'owner'}; ns=lambda **k: argparse.Namespace(**dict(dict(agent='claude',decision_for=None,routine_receipt=None,foreground_delivery=False),**k))
+        self.assertTrue(board.lost_post_queues(ns(),own))
+        for a,cfg,kw in ((ns(),own,{'edit':True}),(ns(),own,{'touch':True}),(ns(agent='codex'),own,{}),(ns(agent='human'),own,{}),
+                         (ns(decision_for=('a','b','c')),own,{}),(ns(routine_receipt='x'),own,{}),(ns(foreground_delivery=True),own,{}),
+                         (ns(),{'audience':'collaborators'},{})):
+            self.assertFalse(board.lost_post_queues(a,cfg,**kw),(a,cfg,kw))
+        with mock.patch.dict('os.environ',{board.BACKGROUND_DELIVERY_ENV:'0'}): self.assertFalse(board.lost_post_queues(ns(),own))
+        with mock.patch.object(board.bt,'transport',return_value='clone'): self.assertFalse(board.lost_post_queues(ns(),own))
+        # --foreground-delivery: the error and its retry line as before
+        self.lose('rrr'); p=self.request('2026-01-01-lost-g','--no-launch','--foreground-delivery',ok=False)
+        self.assertEqual(p.returncode,1); self.assertIn('retry --event-id',p.stderr); self.assertEqual(board.queued_events(self.root),[])
+
+    def test_a_refusal_is_not_a_lost_post(self):
+        for m in ('git push failed: denied','thread is closed','three attempts'): self.assertFalse(board.lost_post(ValueError(m)),m)
+        self.assertTrue(board.lost_post(board.exhausted_post_error({'event_id':'x'},'! [rejected]')))
+        self.assertFalse(board.lost_post(OSError(board.LOST_POST)))
 
 
 if __name__=='__main__': unittest.main()
