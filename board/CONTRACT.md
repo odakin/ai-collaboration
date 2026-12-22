@@ -308,6 +308,12 @@ outside on purpose (the launcher refuses the two options together): a judge insi
 instructions there. Windows that did not come through the board are named by claude-config
 `scripts/check-codex-window-placement.py --board <board>`. How the listing rule and the permission were read and
 measured: claude-config `scripts/lib/codex_placement.py`.
+<a id="codex-app-project-new-machine"></a>Before a machine's name goes into `hosts`, check two things on that machine: the project is registered in its
+app, and claude-config `scripts/lib/codex_placement.py --live-check` exits 0 (it makes its trial window in a throwaway
+home, so nothing appears in the app). An older Codex CLI adds `/tmp` and `$TMPDIR` to the folders such a window may
+write; the launcher then finds the write folders different and sends no hand-off, so every start on that machine would
+leave an unused window and stop (measured with the check, not with a real start: exit 1 on CLI 0.159 and 0.171, exit 0
+on 0.179 after the app was updated).
 
 <a id="codex-sections"></a>**Sections of the app's sidebar.** On the machines named in an owner board's `codex_sections`, the hand-off of a
 Codex worker that opens under the app project also has the window put itself in a section, before its claim: it asks
@@ -765,7 +771,9 @@ printed, and the error names the open blocker (measured: each such slip cost a r
 <a id="owner-word-blocker"></a>A blocker that waits for the owner's word in the worker's window closes the same way: when the owner
 answers there, the worker records the answer in a `note` and sends the reviewer a message asking for the `update`; the
 worker's `submit` is refused until that `update` (measured: an answer the owner gave in the worker's window still needed
-the reviewer's `update` before the submission went through).
+the reviewer's `update` before the submission went through). The same holds when the requester answers by message
+and the reviewer is another window (a review desk): ask that window for the `update` when the answer arrives, not when
+the work is done (measured: finished work waited for it at `submit`).
 
 ### <a id="reviewer-reply-delivery"></a>Reviewer reply delivery
 
