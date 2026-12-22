@@ -1,5 +1,5 @@
 <!-- doc-meta
-when: 論文・研究ノートの主張を機械検査で守る体制を組むとき / 外部論文を検証読みするとき / 検証系 AI workflow (verify-to-learn・adversarial pass) を設計するとき / 検証 campaign の repo・ledger・spec・第二の目・繰り越しを整備するとき / 連続 outcome の rank-one POVM の極値性・joint 一意性を検証するとき / POVM moment・非有界作用素・有限観測窓の定義域を査読するとき
+when: 論文・研究ノートの主張を機械検査で守る体制を組むとき / 外部論文を検証読みするとき / 検証系 AI workflow (verify-to-learn・adversarial pass) を設計するとき / 検証 campaign の repo・ledger・spec・第二の目・繰り越しを整備するとき / 連続 outcome の rank-one POVM の極値性・joint 一意性を検証するとき / POVM moment・非有界作用素・有限観測窓の定義域を査読するとき / 別の agent や人が書いたノートの値・計算・「独立」 の主張を検収するとき (#originals-first-note-review)
 category: research-domain
 summary: 物理主張の検証サイクル (= 生成 → 機械検査 → 独立した第二の目 → 人間の判断) — 主張ごとの機械 anchor / foil (negative control) / 検証 tier 宣言 / claim 3 状態 / verify-to-learn / 第二の目の独立性 / rubric 事前登録 / 止まる規律 / cross-vendor 盲検 (= 同系統 AI の N 実装一致は独立でない) / campaign 運用 (ledger schema・2 段階第二の目・👁 繰り越し・cadence gate・git 由来 stats・efficacy proxy) / 近似階層の妥当性は判断でなく計算 / 外部 AI 査読レポートの前提検証 pass / verify-to-learn campaign の実測 kernel (certificate ベース定性判定・正規化検査・無限次元 supp→range・問いと主張の refuted 分離・foil の前提・WLOG 分岐・連続 rank-one POVM の極値性→joint 一意性) / 盲検 reviewer 側の道具と kernel (公開 chain の HPD 信用水準・図の等高線復元・厳密背景の Floquet・完了予算・一ループ極の厳密抽出・mostly-plus Dirac 代数・heat kernel a4 の fit・Ward 恒等式の符号を不変汎関数で検証・「残差なし」 の構造数え・制限背景の cross-check の死角・Stückelberg mode の符号)。 数ヶ月の paper-anchored audit fleet 運用 + 2026-08 の散文主張 RCA + 2026-09 campaign からの hoist
 -->
@@ -111,6 +111,14 @@ summary: 物理主張の検証サイクル (= 生成 → 機械検査 → 独立
 **なぜ**: 実測で、生成 pass が見落とした同 class エラーを、同じ model の directed sweep pass が同日 6 件捕捉した — 独立性は model を替えることより **pass を分けて検査対象を named にする**ことから先に効く。handoff の機構 (spawn / token / 返送 spine) は [`multi-session-coordination.md`](../../claude-config/conventions/multi-session-coordination.md)。 **別 session を立てただけでは目は冷えない** — 起票側の結論が cwd 祖先の CLAUDE.md・hook 注入・spec・原稿内の注記・repo 記録から流れ込む。 隔離の recipe = [`cold-eyes-isolation.md`](cold-eyes-isolation.md) (2026-09-02)。
 
 <a id="cross-vendor-red-team"></a>**Cross-vendor red-team (2026-08 実測)**: 「pass 分離が先」には上限もある — ある共同研究で、同 model の生成 + self-check を通過して配布 PDF まで達した致命的誤り 2 件 (比較条件の不公平・基準の取り違え 〔= 主観測量の大きな変化が artifact〕) を、**別ベンダーの独立運用 AI に repo 一式を渡した敵役 pass** が 2 回とも捕捉した (2/2、 いずれも撤回の直接契機。 当事者の教訓記録も、 外部 red-team が 2 回とも効き、 自力では見つけられなかった、 という趣旨)。 機能した protocol: (i) 散文の主張でなく **repo 一式を渡す** — 機械 anchor (#machine-anchor-per-claim) があるから敵役は「完全再現 → それから壊す」 の順に入れる / (ii) 敵役 memo は暫定 verdict + scope 限定 (「効果そのものの否定ではない」) + 人間による数式再確認の推奨を明記 / (iii) **受け手は敵役の code を走らせず一から独立再実装して確認** (= 一致合わせは検証でない、 #verification-tier) / (iv) 受け入れ後、 自分の返信・代替案にもう 1 周敵役を回す (= 実測でここから自己訂正が 1 件出た)。 位置づけ: 別ベンダー pass は同 model 盲点の安価な decorrelation であって、 機械検査と人間の代替ではない (n=2 の観察で、 fresh-eyes・反証 framing との交絡は分離できていない)。
+
+<a id="originals-first-note-review"></a>**書かれたノートの独立の検収 — 原典を先に写す** (別の agent や人が残した、 原典の値の表・計算・「独立」 の主張を持つノートを、 残すか直すか決めるとき)。 値・計算・主張は別々の壊れ方をするので、 順に別々に確かめる:
+
+1. **原典から先に写す** — ノートの数を伏せて ([`scripts/mask-numbers.py`](../scripts/mask-numbers.py)) どの原典のどの表かだけを拾い、 値・誤差・相関・版を原典から自分の file に写し終えてから、 ノートを開く。 値を先に見ると、 行・版・誤差の取り方をノートに合わせて選ぶ。 ノートの表を入力にした再計算は計算の確かめで、 入力の確かめにはならない
+2. **書き手の code を読み込まずに計算し直す** — 印字された数を全部、 印字の桁で照らす (切り捨てた丸めはここで出る)。 ノートが名指す規約を 1 つずつ替え、 数がどれだけ動くかも出す
+3. **独立・置き換え・共有の文を 1 つずつ拾い、 支える文を原典で引く** — 見る所 = 後の論文が前の値との関係を書いた段落 (置き換える・新しく取り直したデータ・平均を勧めない)、 評価機関の報告が装置を説明する段落、 一覧の脚注。 データは別でも補正の入力が共通、 という中間の形がある。 測った本人たちが平均を勧めていない組をノートが平均しているなら、 そのことを書かせる (実測)。 支える文が無ければ「原典で確かめられない」 と書く
+4. **その project がもう持つ記録と照らす** — 同じデータの一覧が既に在るか、 値の版と採否の言い方が食い違わないか。 数の正しいノートが新しい候補に見え、 実は取り込み済みの行のことがある (実測)
+5. **判定は「そのまま / 直す (どの文をどう) / 消す」** — 消すのは、 中身の誤りか、 足すものの無い重なりのとき。 食い違いは、 ノートの側・手元の記録の側・原典の側のどれかを分けて書く (原典の側の扱い = [#verify-to-learn](#verify-to-learn))。 検収の中では対象の file を変えず、 直しは別の依頼にする
 
 ## <a id="rubric-before-run"></a>8. 評価基準は走らせる前に決める — 判定不能は判定不能と言う
 
