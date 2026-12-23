@@ -1,5 +1,5 @@
 <!-- doc-meta
-when: cold-eyes / 盲検 review を別 session (同 vendor) に投げる前 / 盲検の指摘を受けて直した版の確かめを頼む前 / 掲示板で別 vendor・別の機械の session に査読を頼む前 / referee 版の原稿を用意する時 / review 結果を受け取って独立性を判定する時
+when: cold-eyes / 盲検 review を別 session (同 vendor) に投げる前 / 盲検の指摘を受けて直した版の確かめを頼む前 / 掲示板で別 vendor・別の機械の session に査読を頼む前 / referee 版の原稿を用意する時 / review 結果を受け取って独立性を判定する時 / 記録の一覧に、 文献を読んで札を付ける仕事を別の agent に頼む時 (#literature-labels)
 category: research-domain
 summary: 別 session を立てただけでは目は冷えない — reviewer に起票側の結論が流れ込む 7 つの口 (cwd 祖先の CLAUDE.md・SessionStart hook 注入・spec 自体の漏洩・対象 file 自体が運ぶ来歴 (著者注・comment・前の round の記録)・repo 文脈と著者 script・同 vendor バイアス・依頼者の同定) と、 封じた sandbox の recipe (CLAUDE.md 祖先の無い dir + referee copy + 結論ゼロの spec + 注入無視の明示 + 受領後の汚染 grep)、 判定の窓は本人の app の一覧に出る形で起こす (見えないことを隔離の手段にしない)、 掲示板経由・別の機械の受け手の変種 (写しを対象にし、 判定は repo の外の新しい session)。 physics-verification-cycle §7/§10 の運用側 sibling
 -->
@@ -134,6 +134,18 @@ cold-eyes とは「書いた本人と別の目」 で検品させることだが
 
 **再開した突合が対象の来歴で止まったとき**: [`#discard-stopped-judge`](#discard-stopped-judge) は盲検の判定 session の規則で、 突合の session は自分の finding を知った上で再開しているから、 止まった理由が「訂正が finding を受けたものだと述べる注」 のように 2 回目の指示書の前提そのものを言い直しただけなら、 材料を直して同じ session を再開してよい (実測)。 漏れたのが別の情報 (別の査読者の verdict、 著者の判断の経緯) なら捨て、 6. の代わりに移る。 どちらでも、 止まった走の記録は下位 dir に残し、 受領記録に漏れた中身と判断を書く。 同じ session を 3 回まで再開して訂正→突合→検収と回した例で、 3 回目は新しい独立の指摘が 0 件になった (= 収束の目安)。
 
+## <a id="literature-labels"></a>4.10 変種: 記録の一覧に、 文献を読んで札を付けさせる
+
+記録を 1 件ずつ、 文献を読んで分ける仕事 (同じ・違う・決められない など) を別の agent に頼むとき (実測)。 札の分けが結果に効くので、 付ける者には結果も、 機械で付けた札も見せない。 起こし方は [§2 の 5](#visible-judge-window) の既定のとおり。
+
+1. **渡すのは機械で作った packet だけ**: 名前・札・文献の題と所在を残し、 値・誤差・結果の向き・機械の札を落とす。 順番は無作為に並べ替え、 番号から記録への対応表は渡さない (対応表の固定と、 受け取るときの照合 = [`physics-verification-cycle.md#preregistered-comparison-receipt`](physics-verification-cycle.md#preregistered-comparison-receipt) の 2)。 packet を作る道具も commit する (何を落としたかが残る)。
+2. **読まないものは、 場所でまとめて書く** ([§4.5](#external-paper-variant) の (b) と同じ): 作業ルートの下の全部・掲示板・ほかの session の記録。
+3. **1 件ごとに「札にしなかったつながり」 と「読めなかったもの」 の欄を持たせる** — 線の引き方で札が変わる件が、 付けた者の申告で分かる。 受け取った側は札を変えず、 変わりうる件を結果の隣に並べる。
+4. **札を開く前に、 どの組で何を数えるかを決めて commit する** — 表の形は、 作り物の札で試す (数える側の段取り = claude-config [`paper-audit.md#blind-count-stages`](../../claude-config/conventions/paper-audit.md#blind-count-stages))。
+5. **付けている間は、 結果の文を共有の file (`SESSION.md` など) にも書かない** (commit の件名は [§1 (e)](#contamination-channels)) — 書いてしまったら、 書いた側が時刻を申告し、 受け取る側が、 付ける者がその file も履歴も開いていないことを会話記録で確かめる (実測)。
+6. **受け取ったら、 実際に開いたものの一覧を会話記録から出して、 結果の隣に置く** — subagent なら claude-config `scripts/subagent-reports.py <session> --opened --term '<その仕事だけの語>'`、 sandbox の窓なら [§4 の受領の記録](#receipt-record-four-items)の (2)。 札が結果に効く件は、 根拠の頁を受け取った側も読み直す。 subagent で回したなら、 封じた窓ではなかったことと、 目に入ったと付けた者が申告したものも、 結果に書く (自動で入る指示の文は止められない = [§1 (a)](#contamination-channels))。
+7. **「file を保存しない」 とだけ書いた指示は、 長い PDF では守られない** (実測: 頁から抜いた text と頁の画像を作業場に置いた) — 置いてよい一時の dir と、 終わりに消して申告することを、 指示に書く。
+
 ## <a id="post-check"></a>4. 受領後の汚染 check
 
 結果 file を受け取ったら、 禁止 source にしか無い情報 (SESSION の用語・却下した旧題・internal な note 名・起票 session だけが知る数値) が現れていないか grep する。 現れていれば汚染として記録し、 該当 finding の独立性を割り引く (= 汚染していない finding と分けて扱う)。 現れていなければ「独立した第二の目」 として採用できる。
@@ -167,7 +179,7 @@ cold-eyes とは「書いた本人と別の目」 で検品させることだが
 
 ## <a id="external-paper-variant"></a>4.5 変種: 外部論文の検証読み (verify-to-learn) は sandbox でなく deny list (2026-09)
 
-自著の盲検と違い、 外部論文の検証読みで隔離すべきは「**起票者の仮説・解釈**」 だけ (著者注・来歴・却下案は無い)。 sandbox を切らず repo 内の campaign dir で走らせ、 (a) spec に期待 verdict を書かない (§3 と同じ) + (b) 起票者の note / 教科書 dir を deny list に列挙 + (c) 受領後に汚染 grep、 で足りた (初回: 0 hit、 worker は起票者の知らない結果を出した)。 repo の道具 (ledger / check / refs) を worker に触らせる利点が上回る。 再訪 trigger = 汚染 grep で hit → sandbox 方式へ (**同日 n=1 で発火**: 検証 pass が産んだ新結果の第二の目では、 auto-load の projects 一覧に書かれた verdict の方向が worker に見えていた = 汚染経路 1 は deny list で塞げない。 ∴ 新結果の第二の目は §2 の sandbox、 deny list 方式は「verdict が事前に存在しない一次検証読み」 限定)。 検証 pass が産んだ**新結果**の第二の目は 2 段階 (盲検 → 攻撃) = [`physics-verification-cycle.md#campaign-tooling`](physics-verification-cycle.md#campaign-tooling) C。
+自著の盲検と違い、 外部論文の検証読みで隔離すべきは「**起票者の仮説・解釈**」 だけ (著者注・来歴・却下案は無い)。 sandbox を切らず repo 内の campaign dir で走らせ、 (a) spec に期待 verdict を書かない (§3 と同じ) + (b) 起票者の note と教科書を、 file 名でなく置いてある dir で deny list に書く (答えの入った file を名指すと、 在りかを教える) + (c) 受領後に汚染 grep、 で足りた (初回: 0 hit、 worker は起票者の知らない結果を出した)。 repo の道具 (ledger / check / refs) を worker に触らせる利点が上回る。 再訪 trigger = 汚染 grep で hit → sandbox 方式へ (**同日 n=1 で発火**: 検証 pass が産んだ新結果の第二の目では、 auto-load の projects 一覧に書かれた verdict の方向が worker に見えていた = 汚染経路 1 は deny list で塞げない。 ∴ 新結果の第二の目は §2 の sandbox、 deny list 方式は「verdict が事前に存在しない一次検証読み」 限定)。 検証 pass が産んだ**新結果**の第二の目は 2 段階 (盲検 → 攻撃) = [`physics-verification-cycle.md#campaign-tooling`](physics-verification-cycle.md#campaign-tooling) C。
 
 ## <a id="proposal-variant"></a>4.6 変種: 審査を受ける文書 (研究費の計画調書・応募書類) の盲検
 
