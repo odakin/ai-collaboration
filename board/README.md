@@ -22,6 +22,7 @@ board/
   board_schema.py    # dependency-free strict schema validator
   board_config.py    # board.json, board selection, discovery, reader gate, scaffold
   board_transport.py # one fetch, one push: read and write through the object store, decrypt each event once per machine
+  board_pack.py      # the committed events, parsed and checked once per machine, in the one file every read uses
   board_items.py     # item claims among parallel sessions on one machine (checkout-local ledger, not posted)
   board_asks.py      # questions to the owner and the owner's answers: board labels, the gate before asking, binding (CONTRACT.md#owner-asks)
   board_acceptance.py  # request notice: a page count without a value, or overfull boxes, in --acceptance (CONTRACT.md#acceptance-value-check)
