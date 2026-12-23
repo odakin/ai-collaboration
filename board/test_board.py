@@ -6491,18 +6491,19 @@ class UpperTierHandoff(unittest.TestCase):
 
 class SourceFetchHandoff(unittest.TestCase):
     """CONTRACT.md#source-fetch-handoff: every worker's step 3, on any model tier, tells it to read a paper that is not on
-    disk but on arXiv in the HTML version and to ask the requester for the file, after the upper-tier paragraph whose
-    work-package rule the text limits. It never tells the worker to download without the owner's word in that window. A
+    disk but on arXiv in the HTML version, to list it in the submit and to ask the requester for the file, after the
+    upper-tier paragraph whose work-package rule the text limits. It says not to download it in the worker's window. A
     research dialogue window keeps its own step 3."""
-    MARK='not on disk but is on arXiv, do not leave it as unverified or write a work package for it, on any model tier'
+    MARK='A paper the work needs that is on arXiv but not on disk: read its HTML version without saving a file'
     RID=UpperTierHandoff.RID; claude=UpperTierHandoff.claude; codex=UpperTierHandoff.codex
 
     def step3(self, text, upper, tell):
         s=text.split('\n3. ',1)[1].split('\n4. ',1)[0]
         self.assertEqual(s.count(self.MARK),1,s[:400])
         own=s[s.index(self.MARK):].split('#arxiv-source-fetch)',1)[0]
-        for w in ('without saving a file','https://arxiv.org/html/<id>vN',tell+' (file name, URL with the version, size)',
-                  'the requester gets it and returns the path','Download it in this window only if the owner says so here'):
+        for w in ('https://arxiv.org/html/<id>vN','list its id and version in the submit',
+                  'do not download it in this window unless the owner asks for it here: '+tell+' and go on',
+                  'Do not leave the paper as unverified or write a work package for it'):
             self.assertIn(w,own)
         self.assertNotIn('without asking',own)
         self.assertEqual('SendMessage' in own,'SendMessage' in tell)
@@ -6511,7 +6512,7 @@ class SourceFetchHandoff(unittest.TestCase):
         if upper: self.assertLess(s.index('#upper-tier-scope-handback'),s.index(self.MARK))
 
     def test_every_claude_worker(self):
-        tell='name it to the requester in one line (SendMessage)'
+        tell='ask the requester in one line (SendMessage)'
         for m,upper in (('claude-fable-5-2',True),('claude-opus-5-5',False),('fixture-model',False)):
             for stage in ('policy','implement-ref','other'): self.step3(self.claude(m,stage=stage),upper,tell)
         self.step3(board.handoff_text(Path('/fixture/board'),'role-fixture-worker',self.RID,None,'claude-opus-5-5','xhigh',
@@ -6519,7 +6520,7 @@ class SourceFetchHandoff(unittest.TestCase):
 
     def test_every_codex_worker(self):
         for m,upper in (('gpt-6.3-astra',True),('gpt-6.2-sol',False)):
-            self.step3(self.codex(m),upper,'name it to the requester in a `note`')
+            self.step3(self.codex(m),upper,'ask the requester in a `note`')
 
     def test_dialogue_window_without_it(self):
         self.assertNotIn(self.MARK,self.claude('claude-fable-5-2',dialogue=True))

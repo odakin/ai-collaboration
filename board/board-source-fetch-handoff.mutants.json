@@ -9,7 +9,9 @@
   {"name": "Codex の hand-off に文を足さない", "pairs": [["fam or '')+source_fetch_handoff(codex=True)", "fam or '')"]], "expect_fail": ["test_every_codex_worker"], "expect_pass": ["test_every_claude_worker"]},
   {"name": "Codex にも SendMessage と書く", "pairs": [["fam or '')+source_fetch_handoff(codex=True)", "fam or '')+source_fetch_handoff()"]], "expect_fail": ["test_every_codex_worker"], "expect_pass": ["test_every_claude_worker"]},
   {"name": "上位の段落の前に置く", "pairs": [["               +upper_tier_handoff(model,reason=reason)+source_fetch_handoff())", "               +source_fetch_handoff()+upper_tier_handoff(model,reason=reason))"]], "expect_fail": ["test_every_claude_worker"], "expect_pass": ["test_every_codex_worker"]},
-  {"name": "本人の言葉が無くても自分で取らせる", "pairs": [["Download it in this window only if the\"\n            \" owner says so here", "Download it in this window\"\n            \" without asking"]], "expect_fail": ["test_every_claude_worker"], "expect_pass": ["test_dialogue_window_without_it"]},
+  {"name": "この窓では取らない、 を外す", "pairs": [["do not download it in this window unless the owner asks for it here: ask the", "ask the"]], "expect_fail": ["test_every_claude_worker", "test_every_codex_worker"], "expect_pass": ["test_dialogue_window_without_it"]},
+  {"name": "本人の言葉が無くても自分で取らせる", "pairs": [["do not download it in this window unless the owner asks for it here: ask the", "download it in this window without asking, or ask the"]], "expect_fail": ["test_every_claude_worker", "test_every_codex_worker"], "expect_pass": ["test_dialogue_window_without_it"]},
+  {"name": "読んだ論文を提出に並べさせない", "pairs": [[" and list its id and version in the submit.", "."]], "expect_fail": ["test_every_claude_worker", "test_every_codex_worker"], "expect_pass": ["test_dialogue_window_without_it"]},
   {"name": "研究の対話係の窓にも足す", "pairs": [["        step3=dialogue_step_three(scope,src,submit_tail,desk)", "        step3=dialogue_step_three(scope,src,submit_tail,desk)+source_fetch_handoff()"]], "expect_fail": ["test_dialogue_window_without_it"], "expect_pass": ["test_every_claude_worker"]}
  ]
 }

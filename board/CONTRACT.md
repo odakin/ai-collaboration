@@ -1637,10 +1637,10 @@ python3 board_asks.py digest --root <board> --session S
   item it did itself (claude-config `conventions/multi-session-coordination.md#upper-tier-scope-handback`). The board
   decides by the model's family only and never judges the work from its words; the requester's `--reason`, when
   given, names the upper-tier work. <a id="source-fetch-handoff"></a>Every worker's step 3, on any tier, also says
-  what to do with a paper the work needs that is not on disk but is on arXiv: read its HTML version without saving a
-  file, and where the file itself is needed name it to the requester (one `SendMessage` line; a `note` from a Codex
-  worker), which gets it and returns the path; the worker downloads only when the owner says so in its own window
-  (claude-config `conventions/web-tools.md#arxiv-source-fetch`). A research dialogue window keeps its own step 3
+  what to do with a paper the work needs that is on arXiv but not on disk: read its HTML version without saving a
+  file and list its id and version in the submit; where the file itself is needed, do not download it in that window
+  unless the owner asks for it there, but ask the requester (one `SendMessage` line; a `note` from a Codex worker). Which
+  window may save a file, and when, is in one place: claude-config `conventions/web-tools.md#fetch-permission`. A research dialogue window keeps its own step 3
   without it. Measured: a worker handed arXiv papers back as work packages because the spec said so, and after the
   spec was changed to fetch them on the spot it still did not, because its window needs the owner's word there.
   <a id="claude-model-floor"></a>A tier word (`opus`, `fable`) is passed as

@@ -1605,21 +1605,20 @@ UPPER_TIER_SCOPE_REF="claude-config conventions/multi-session-coordination.md#up
 
 
 # A paper the work needs, not on disk but on arXiv (claude-config conventions/web-tools.md#arxiv-source-fetch): the worker
-# reads on and the requester's window gets the file. Measured, in one request: the spec said to mark what is not on disk
-# as unverified, and the worker handed arXiv papers back as work packages; with the spec changed to fetch them on the
-# spot, quoting the owner, the worker still did not, because the desktop app's windows download a file only after the
-# owner allows it in that window's own chat, where neither a quoted word nor another session's message counts. So this
-# text never tells a worker to download: it names what the worker can do without it. It stands in every worker's hand-off
-# (a test on the spec's words for literature would miss specs), after the upper-tier paragraph, whose work-package rule
-# it limits.
+# reads on, and a window that talks with the owner gets the file. Measured, in one request: the spec said to mark what is
+# not on disk as unverified, and the worker handed arXiv papers back as work packages; with the spec changed to fetch them
+# on the spot, quoting the owner, the worker still did not, because the desktop app's windows save a file only after the
+# owner allows it in that window's own chat (#fetch-permission there). So this text names what the worker can do without
+# the file and says not to download it: a window of another kind (Codex, the CLI) may not carry the app's rule itself. It
+# stands in every worker's hand-off (a test on the spec's words for literature would miss specs), after the upper-tier
+# paragraph, whose work-package rule it limits.
 def source_fetch_handoff(codex=False):
     tell="in a `note`" if codex else "in one line (SendMessage)"
-    return (" If the work needs a paper that is not on disk but is on arXiv, do not leave it as unverified or write a work"
-            " package for it, on any model tier: read its HTML version without saving a file (claude-config"
-            " scripts/page-text.py on https://arxiv.org/html/<id>vN); where the file itself is needed or this window"
-            " cannot reach arXiv, name it to the requester "+tell+" (file name, URL with the version, size) and go on with the"
-            " rest while the requester gets it and returns the path. Download it in this window only if the"
-            " owner says so here (claude-config conventions/web-tools.md#arxiv-source-fetch).")
+    return (" A paper the work needs that is on arXiv but not on disk: read its HTML version without saving a file"
+            " (claude-config scripts/page-text.py https://arxiv.org/html/<id>vN) and list its id and version in the submit."
+            " If you need the file itself, do not download it in this window unless the owner asks for it here: ask the"
+            " requester "+tell+" and go on. Do not leave the paper as unverified or write a work package for it"
+            " (claude-config conventions/web-tools.md#arxiv-source-fetch).")
 
 
 def upper_tier_handoff(model=None, *, codex_family_word=None, reason=None):
