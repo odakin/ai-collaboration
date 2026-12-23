@@ -557,7 +557,8 @@ def load_intents(value: str) -> dict:
 def fill_sidecar(text: str, intents: dict[str, dict[str, str]], discretion: str | None = None) -> str:
     """Fill the empty 種類 / ID / 意図 cells of a scaffolded sidecar (2026-09-11).
 
-    Keys of `intents` are a hunk number ("3") or an old start line ("L1064"); values are
+    Keys of `intents` are a hunk number ("3"), an old start line ("L1064"), or "*" = every empty row
+    that no other key names (one decision over the whole pass, e.g. a rename); values are
     {"kind": ..., "id": ..., "intent": ...}. A prefilled kind (実装+削除 on a net deletion) is kept
     unless the entry gives one; a missing kind defaults to 実装. Rows already carrying an ID or an
     intent are left alone. Raises ValueError when an empty row has no entry, when an entry matches
@@ -572,6 +573,7 @@ def fill_sidecar(text: str, intents: dict[str, dict[str, str]], discretion: str 
             kind, id_, intent = parts[3].strip(), parts[4].strip(), parts[5].strip()
             if not id_ and not intent:
                 key = n if n in intents else ("L" + re.match(r"-(\d+)", pos).group(1))
+                key = key if key in intents or "*" not in intents else "*"
                 if key not in intents:
                     raise ValueError(f"no entry for hunk {n} ({pos}); give \"{n}\" or \"{key}\"")
                 e = intents[key]
@@ -694,6 +696,16 @@ def selftest() -> int:
         filled = fill_sidecar(text, mapping, "- hunk 3: transition sentence, not in any decision.\n- hunk 4: merged beyond R02's scope.")
         ok, names = run_check(filled)
         expect(ok, f"--fill output (keys by hunk and by old start line) passes ({names})")
+        same = fill_sidecar(text, {"*": {"id": "F01", "intent": "rename X to Y"}, "2": {"id": "R02", "intent": "compress"}})
+        rows = {r.hunks[0]: r for r in parse_sidecar(same).rows}
+        ok, names = run_check(same)
+        expect(ok and rows[1].ids == rows[4].ids == ["F01"] and rows[2].ids == ["R02"], f"--fill '*' fills every row no other key names ({names})")
+        expect("削除" in rows[4].kinds and "削除" not in rows[1].kinds, "--fill '*' keeps the prefilled kind of a net deletion")
+        try:
+            fill_sidecar(same, {"*": mapping["1"]})
+            expect(False, "--fill must refuse '*' when no row is empty")
+        except ValueError:
+            expect(True, "--fill refuses '*' when no row is empty")
         for bad, why in (({"1": mapping["1"]}, "row without an entry"), (dict(mapping, **{"9": mapping["1"]}), "entry matching no row"),
                          ):
             try:
@@ -735,7 +747,7 @@ def main() -> int:
     ap.add_argument("--date", default=_dt.date.today().isoformat(), help="date for the sidecar (scaffold)")
     ap.add_argument("--out", help="write the scaffold here (refuses to overwrite); default stdout")
     ap.add_argument("--fill", metavar="SIDECAR", help="fill the empty 種類/ID/意図 cells of a scaffolded sidecar in place, then check it")
-    ap.add_argument("--intents", help='JSON for --fill, as a file path or inline text starting with "{": {"<hunk>" or "L<old start>": {"kind": ..., "id": ..., "intent": ...}}')
+    ap.add_argument("--intents", help='JSON for --fill, as a file path or inline text starting with "{": {"<hunk>" or "L<old start>" or "*" (every other empty row): {"kind": ..., "id": ..., "intent": ...}}')
     ap.add_argument("--discretion", help="text for the ## 裁量 section when filling (default なし)")
     ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args()
