@@ -46,6 +46,10 @@ for s in scripts/*.py; do python3 "$s" --selftest; done
 
 Then read `CLAUDE.md` for the minimal setup of your own verification repo.
 
+## Sending a local change back
+
+If you improve this repository in your own clone and cannot push to it, do not leave the change there: the clone stops updating, and nobody else gets the fix. `claude-config` carries it to a pull request from a fork (`python3 ../claude-config/scripts/upstream-pr.py status` shows what is waiting). The tool scans everything the pull request would publish before anything is pushed, and an assistant asks you once, with all pull requests of that turn in one list, before it sends them. The flow is described in [`claude-config/conventions/upstream-pr.md`](https://github.com/odakin/claude-config/blob/main/conventions/upstream-pr.md) (Japanese).
+
 ## Credits
 
 The four-station framing (investigate → machine check → another AI doubts → a human judges), the name *verify-to-learn*, and the "stop when there are no grounds" motto come from Yoshimasa Hidaka's public talk *AI による理論物理研究の自動化* (PPP2026, 2026-08). The practice here converged on it independently; the boundary is recorded at the top of `conventions/physics-verification-cycle.md`.
