@@ -1244,6 +1244,9 @@ python3 board.py untouch --root <board> --agent claude --policy ordinary --proje
 - Paths outside the workspace and in credential repositories are refused (no-post). A git-crypt file, or any file in
   a repository whose `CLAUDE.md` is git-crypt, is posted as `h:<hash>`: collisions still match, the board never
   names it. On a collaborator board, paths outside its sources are refused.
+- <a id="same-file-notice"></a>`request` and `submit` also name, after the post, the other open requests that change the same file (a declared
+  path, a deliverable, a candidate's flat name, the files of a commit named `<repo>@<sha>`): a notice, nothing is
+  stopped (layer-1 `multi-session-coordination.md#parallel-full-text-candidates`).
 - Holding a file does not make another session's uncommitted hunks yours: commit with the race defences of layer-1
   `multi-session-coordination.md#staging-window-race`.
 

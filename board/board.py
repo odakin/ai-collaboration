@@ -22,6 +22,7 @@ import board_review_routes as routes
 import board_decisions as decisions
 import window_name
 import board_receipts as receipts
+import board_same_file as same_file
 import board_transport as bt
 
 ENGINE=Path(__file__).resolve().parent
@@ -238,6 +239,19 @@ def vanishing_path_hints(ev):
     return [f"⚠️ この投稿が指す path のうち {len(hits)} 件は、 desktop app が session の家族を archive するときに丸ごと消す folder"
             f" ({VANISHING_DIR}) の下 = 後で読めなくなる。 残すものは repo の中に写し、 その path で書き直す"
             f" (claude-config conventions/multi-session-coordination.md#side-session-notes-deleted-on-archive): {first}"]
+
+
+def same_file_hints(ev, events, a):
+    """Other open requests that change the same file as a request or submit (board_same_file.py): a notice printed
+    with the hints, nothing is stopped (claude-config conventions/multi-session-coordination.md
+    #parallel-full-text-candidates, item 3). A failure is named in one line and does not stop the post."""
+    if ev.get('kind') not in ('request', 'submit'): return []
+    ws=touch_base(getattr(a,'root',None))
+    try:
+        return same_file.notice_lines([*events,ev],ev,ws=str(ws),now=view.now_utc(),touch_state=touch_state,
+                                      norm=lambda p: norm_touch(p,ws),overlaps=touch_overlaps,hours=getattr(a,'hours',12))
+    except Exception as exc:
+        return [f'ℹ️ 同じ file を変える別の開いた依頼を確かめられなかった ({type(exc).__name__}: {exc})']
 
 
 def other_party(w, me):
@@ -6020,7 +6034,7 @@ def main():
         print(f"→ 相手の書き込みで起こされるように、 background で見張る (Claude = Bash の run_in_background。 配送に失敗したら、 この見張りが"
               f" 🔴 と送り直しの 1 行で終わる): python3 {Path(__file__).resolve()} watch --root {a.root} --agent {a.agent} --session {a.session}"
               f" --request {ev['event_id']}")
-        hints=kind_hints(ev,w_before,(a.agent,a.session))+vanishing_path_hints(ev)+spec_hint
+        hints=kind_hints(ev,w_before,(a.agent,a.session))+vanishing_path_hints(ev)+spec_hint+same_file_hints(ev,events,a)
         if hints:
             sys.stdout.flush(); print('\n'.join(hints),file=sys.stderr)
         return
@@ -6102,7 +6116,7 @@ def main():
     if a.command in {'request','claim','submit','accept','blocker','revise','update','handover','release','abandoned'} or (a.command=='note' and a.request):
         note=counterpart_note((a.agent,a.session),ev,events,root=a.root)
         if note: print(note)
-    hints=kind_hints(ev,w_before,(a.agent,a.session))+vanishing_path_hints(ev)+spec_hint
+    hints=kind_hints(ev,w_before,(a.agent,a.session))+vanishing_path_hints(ev)+spec_hint+same_file_hints(ev,events,a)
     if hints:
         # last, on stderr: a caller that pipes stdout through `tail` still sees it, and `2>&1 | tail` keeps it
         sys.stdout.flush()
