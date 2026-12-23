@@ -155,7 +155,9 @@ messaged (another machine), connect to the thread instead: after `request`, `cla
 the requester on each one; `--quiet-kind note` keeps watching through notes and prints them with the next event of
 another kind (claim, submit, blocker). The line printed after `submit` carries `--quiet-kind note`: the worker waits
 for the receipt or a question, and pickup marks posted while the submission waits had woken its watch over and over
-(measured; with the option it woke once, at the receipt, with the marks printed alongside). The lines after `request`
+(measured; with the option it woke once, at the receipt, with the marks printed alongside). A submission that asks for
+the approval of a protected file is watched without the option: the approval ([`approve-edit`](#edit-approval)) and the
+reviewer's word that the owner will be asked instead are notes, which the quiet watch holds back until the receipt. The lines after `request`
 and `claim` still wake on notes (a requester's note may change the work). <a id="watch-session"></a>`watch --session
 <id>` without `--request` watches the session's whole inbox: it exits when a new request or a new turn reaches it (a
 request or a handover addressed to it, a returned submission, an answered question), from someone else; the turns
@@ -1158,7 +1160,8 @@ commands and a common line it had typed). A candidate whose path ends with the t
 makes that relative name count before the pickup too, so the worker names candidates flatly (`<repo>__<dir>__<name>`)
 in a new directory (measured). <a id="candidate-outside-repo-copies"></a>The worker writes and edits the candidate there, not in a copy of the
 repository: a copy that keeps `.git` (`git clone`, `cp -R`) is the same repository to the guard, which stops an editing
-tool on its protected files (measured). To run the tests, copy the repository without `.git`, copy the candidate into
+tool on its protected files (measured). To run the tests, copy the repository without `.git`, link claude-config next to
+the copy (some tests read it: without the link they fail on an unchanged copy too, measured), copy the candidate into
 that tree with `cp`, and compare the tested file with the candidate (`cmp`) before submitting. That directory is the request's own: it holds only that submission's files (its candidates and
 the absolute paths the submit lists as deliverables; `.DS_Store` aside). When that directory sits inside a Git repository,
 keep a full candidate untracked until it is applied, or follow the placement rules in claude-config

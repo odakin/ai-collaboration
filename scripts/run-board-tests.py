@@ -11,7 +11,9 @@ usage:
   run-board-tests.py --selftest
 
   --board DIR   the directory with test_*.py (default: ../board of this script). To test a candidate of a protected
-                file, copy the repository without `.git`, copy the candidate in, and name that copy's board/ here.
+                file, copy the repository without `.git`, link claude-config next to the copy, copy the candidate in,
+                and name that copy's board/ here. Without that link `test_board_wrap_settlement` fails on an unchanged
+                copy too (it reads claude-config scripts/lib/close_settlement.py, measured); a failing run says so.
   NAME          only the classes whose `module.Class` contains NAME (a substring), e.g. `CodexLaunch`
   --logs DIR    keep one log per class there (default: a temporary directory, kept only when something failed)
 
@@ -98,16 +100,22 @@ def run(board: Path, jobs: int, logs: Path, timeout: float, names: list[str], ou
                 wrong.append(name)
                 out(f"❌ {name}: exit {code}, ran {ran} of {want[name]} ({secs:.0f} s)\n{tail}\n")
     expected = sum(want.values())
+    sibling = board.resolve().parents[1] / "claude-config"
+    if wrong and not sibling.is_dir():
+        out(f"⚠️ no {sibling} = the tested copy has no claude-config next to it; some tests read it. Link it there"
+            f" (ln -s <claude-config> {sibling}) and run again before reading a failure as the change's")
     out(f"{'❌' if wrong else '✅'} {len(want)} classes, ran {total} of {expected} tests, {len(wrong)} with a problem"
         f" ({time.time() - start:.0f} s, {jobs} at once, {board})")
     return 1 if wrong or total != expected else 0
 
 
 def selftest() -> int:
-    def suite(files: dict[str, str], names=(), timeout=60.0):
+    def suite(files: dict[str, str], names=(), timeout=60.0, sibling=False):
         with tempfile.TemporaryDirectory() as td:
-            board, logs, lines = Path(td) / "board", Path(td) / "logs", []
-            board.mkdir(); logs.mkdir()
+            board, logs, lines = Path(td) / "repo" / "board", Path(td) / "logs", []
+            board.mkdir(parents=True); logs.mkdir()
+            if sibling:
+                (Path(td) / "claude-config").mkdir()
             for name, text in files.items():
                 (board / name).write_text("import time, unittest\n" + text)
             code = run(board, 2, logs, timeout, list(names), out=lines.append)
@@ -120,6 +128,10 @@ def selftest() -> int:
                    and logs == ["test_x.A", "test_x.B", "test_y.A"]))
     code, text, _ = suite({"test_x.py": ok + "class F(unittest.TestCase):\n    def test_f(self): self.fail('the reason')\n"})
     checks.append(("a failure is an exit 1 with its log", code == 1 and "❌ test_x.F" in text and "the reason" in text))
+    fails = {"test_x.py": "class F(unittest.TestCase):\n    def test_f(self): self.fail('the reason')\n"}
+    checks.append(("a failing run names a missing claude-config, and a passing or complete copy does not",
+                   "no claude-config next to it" in text and "next to it" not in suite(fails, sibling=True)[1]
+                   and "next to it" not in suite({"test_x.py": ok})[1]))
     code, text, _ = suite({"test_x.py": ok + "class S(unittest.TestCase):\n    def test_s(self): time.sleep(30)\n"}, timeout=1.5)
     checks.append(("a timeout is a failure", code == 1 and "timed out" in text and "ran 0 of 1" in text))
     # a class that ends early with exit 0: the exit code alone says it passed, the count does not
