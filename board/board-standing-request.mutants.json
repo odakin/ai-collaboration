@@ -94,8 +94,8 @@
    "name": "依頼元でない窓 (session 名の頭) にも例外を当てる",
    "pairs": [
     [
-     "    native=accepting_native(a) or a.session\n    if not self_review(native,req): return None\n",
-     "    native=accepting_native(a) or a.session\n    if False: return None\n"
+     "    native=accepting_native(a) or a.session\n    if not self_review(native,req): return None\n    sid=str((reduce_workflow(",
+     "    native=accepting_native(a) or a.session\n    if False: return None\n    sid=str((reduce_workflow("
     ]
    ],
    "expect_fail": [
