@@ -1028,6 +1028,12 @@ These fields belong to the receipt: `submit` refuses them (`--checked`, `--verdi
 rest it left in `--summary` or in the results file (measured: submit accepted them and kept none, so the review ran
 the checks again).
 
+<a id="changed-completion-conditions"></a>**When the requester changed the completion conditions**: the board shows the
+conditions of the request event, and an edit of the spec does not change them. The requester posts a note that names the
+old condition and the new one. The reviewer reads the notes after the request (`show --request <id>`) before comparing,
+and names in `--checked` the note whose wording was used (measured: requesters changed conditions in a spec or a note,
+and nothing said which wording an acceptance is compared with).
+
 The engine adds, and writes into the event's `details` as `review-*` lines together with the above:
 
 - `review-prior`: the posts in other threads that name this request, its spec or a deliverable of its submissions (by
