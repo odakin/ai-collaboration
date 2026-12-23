@@ -1,5 +1,5 @@
 {
-  "_comment": "board_asks.py の Stop の網の直し (前の Stop からの文だけを読む・同じ段を 2 度差し戻さない・報告と別の窓への案内と答え方の案内を問いと読まない・差し戻しの続きの扱い・印の使い方の検査・方針の問いの関門・推定の解き方 = 問い返しを答えに数えない・確かめの語・確かめた答えの記録・推定を捨てる道・推定が残る間の知らせ・確かめの行の選び方・別の答えで推定を捨てる記録・置き換えた推定の語・問いと推す答えの向きの門・言い直しの記録の前の推す答え・外への発信の在りかを下書きとして受ける・対話係の依頼の worker の方針の確認・第三者に聞く一覧・報告の形の「番号で答えていた」・前の記録の当たり行を暗号化した file の分は伏せる) の selftest が、 直した箇所を 1 つずつ外した版でそれぞれ落ちるか。 2026-11-27 に足した分 = 結び先の行き止まりの直し (読むだけの操作を止めない・確かめの種類に合わせた読み・まとめられない範囲は一問ずつ・問いの中身の名指し) も、 1 つずつ外した版でそれぞれ落ちるか。 2026-11-28 に足した分 = key の無い問いの言い直し (相手の見つからない言い直しの断り・印で言い直す問いを名指す口・別の窓の問いを名指せない) も、 1 つずつ外した版でそれぞれ落ちるか。 2026-12-21 に足した分 = 括弧の中に説明のある印 (〔問 H12、番号は台帳のものです〕) を読む直し",
+  "_comment": "board_asks.py の Stop の網の直し (前の Stop からの文だけを読む・同じ段を 2 度差し戻さない・報告と別の窓への案内と答え方の案内を問いと読まない・差し戻しの続きの扱い・印の使い方の検査・方針の問いの関門・推定の解き方 = 問い返しを答えに数えない・確かめの語・確かめた答えの記録・推定を捨てる道・推定が残る間の知らせ・確かめの行の選び方・別の答えで推定を捨てる記録・置き換えた推定の語・問いと推す答えの向きの門・言い直しの記録の前の推す答え・外への発信の在りかを下書きとして受ける・対話係の依頼の worker の方針の確認・第三者に聞く一覧・報告の形の「番号で答えていた」・前の記録の当たり行を暗号化した file の分は伏せる) の selftest が、 直した箇所を 1 つずつ外した版でそれぞれ落ちるか。 2026-11-27 に足した分 = 結び先の行き止まりの直し (読むだけの操作を止めない・確かめの種類に合わせた読み・まとめられない範囲は一問ずつ・問いの中身の名指し) も、 1 つずつ外した版でそれぞれ落ちるか。 2026-11-28 に足した分 = key の無い問いの言い直し (相手の見つからない言い直しの断り・印で言い直す問いを名指す口・別の窓の問いを名指せない) も、 1 つずつ外した版でそれぞれ落ちるか。 2026-12-21 に足した分 = 括弧の中に説明のある印 (〔問 H12、番号は台帳のものです〕) を読む直し。 2026-12-23 に足した分 = 頭に知らせの付いた答えを読む直し (本人の打った語だけ・知らない印の知らせ・番号つきの一覧と短い肯定・普通の文の確かめ・同じ確かめを繰り返さない・hook が見なかった発言を止めの時に読む) も、 1 つずつ外した版でそれぞれ落ちるか",
   "target": "board_asks.py",
   "run": "env BOARD_ASKS_SELFTEST_VERBOSE=1 python3 {} --selftest",
   "fail_marker": "FAIL ",
@@ -1214,6 +1214,302 @@
       ],
       "expect_fail": [
         "直前の返事が印の無い別の文面を問うていれば、 前の問いに結ばない"
+      ]
+    },
+    {
+      "name": "頭の知らせを外さない (直す前)",
+      "pairs": [
+        [
+          "    if t.lstrip().startswith(NOTICE_OPEN):\n        t = t.rpartition(NOTICE_CLOSE)[2].strip()\n",
+          "    pass\n"
+        ]
+      ],
+      "expect_fail": [
+        "頭に知らせの付いた答えを結び"
+      ],
+      "expect_pass": [
+        "本人の打った語だけを読む: 知らせだけ"
+      ]
+    },
+    {
+      "name": "最初の閉じの印の後ろから読む (引用の中の「はい」 を読む)",
+      "pairs": [
+        [
+          "        t = t.rpartition(NOTICE_CLOSE)[2].strip()\n",
+          "        t = t.partition(NOTICE_CLOSE)[2].strip()\n"
+        ]
+      ],
+      "expect_fail": [
+        "本人の打った語だけを読む: 知らせの中に生の閉じの印"
+      ],
+      "expect_pass": [
+        "本人の打った語だけを読む: 知らせ + 発言"
+      ]
+    },
+    {
+      "name": "知らせを外した残りに、 本人でない文の検査を当てない",
+      "pairs": [
+        [
+          "    return '' if not t.strip() or t.lstrip().startswith(NOT_HUMAN) else t\n",
+          "    return '' if not t.strip() else t\n"
+        ]
+      ],
+      "expect_fail": [
+        "本人の打った語だけを読む: 知らせ + 別の窓の message"
+      ],
+      "expect_pass": [
+        "本人の打った語だけを読む: 知らせ + 発言"
+      ]
+    },
+    {
+      "name": "引き継ぎの文を本人でない文に入れない",
+      "pairs": [
+        [
+          "             'Background (from the session that started this one)')\n",
+          "             )\n"
+        ]
+      ],
+      "expect_fail": [
+        "本人の打った語だけを読む: 知らせ + 引き継ぎの文"
+      ],
+      "expect_pass": [
+        "本人の打った語だけを読む: 知らせ + 出来事"
+      ]
+    },
+    {
+      "name": "先頭の貼り付けを外さない",
+      "pairs": [
+        [
+          "    while (m := PASTE_HEAD.match(t)):\n        t = t[m.end():]\n",
+          ""
+        ]
+      ],
+      "expect_fail": [
+        "本人の打った語だけを読む: 貼り付け + 発言"
+      ],
+      "expect_pass": [
+        "本人の打った語だけを読む: 知らせ + 発言"
+      ]
+    },
+    {
+      "name": "窓の名の注を外さない",
+      "pairs": [
+        [
+          "    t = MENTIONS_NOTE.sub('', prompt or '')\n",
+          "    t = prompt or ''\n"
+        ]
+      ],
+      "expect_fail": [
+        "本人の打った語だけを読む: 知らせ + 発言 + 窓の名の注"
+      ],
+      "expect_pass": [
+        "本人の打った語だけを読む: 貼り付け + 発言"
+      ]
+    },
+    {
+      "name": "知らない印の発言を黙って捨てる",
+      "pairs": [
+        [
+          "    if not tag:\n        return None\n",
+          "    return None\n"
+        ]
+      ],
+      "expect_fail": [
+        "知らない印の付いた発言は"
+      ],
+      "expect_pass": [
+        "開いた問いの無い窓では"
+      ]
+    },
+    {
+      "name": "番号の一覧があれば、 候補が 1 つでも推定 (直す前)",
+      "pairs": [
+        [
+          "other_asks_now=listed and asks_outside_blocks(w0))\n",
+          "other_asks_now=listed)\n"
+        ]
+      ],
+      "expect_fail": [
+        "候補が 1 つなら、 前の返事に段取りの番号があっても"
+      ],
+      "expect_pass": [
+        "答えたときは、 今までどおり結ばずに確かめる: number"
+      ]
+    },
+    {
+      "name": "一覧が何かを聞いていても結ぶ",
+      "pairs": [
+        [
+          "other_asks_now=listed and asks_outside_blocks(w0))\n",
+          "other_asks_now=False)\n"
+        ]
+      ],
+      "expect_fail": [
+        "結ばずに確かめる: asks-in-list",
+        "結ばずに確かめる: asks-over-list",
+        "結ばずに確かめる: asks-under-list",
+        "結ばずに確かめる: which-under-list",
+        "結ばずに確かめる: asks-in-own-reply"
+      ],
+      "expect_pass": [
+        "候補が 1 つなら、 前の返事に段取りの番号があっても"
+      ]
+    },
+    {
+      "name": "問いを、 番号の一覧の段の中だけで探す (検収で見つかった抜け)",
+      "pairs": [
+        [
+          "        if BLOCK_RE.search(para):\n            continue\n        u = unquoted(para)\n",
+          "        if BLOCK_RE.search(para) or not any(NUMBERED_LINE.match(ln) for ln in para.splitlines()):\n            continue\n        u = unquoted(para)\n"
+        ]
+      ],
+      "expect_fail": [
+        "結ばずに確かめる: asks-under-list",
+        "結ばずに確かめる: which-under-list",
+        "結ばずに確かめる: asks-in-own-reply"
+      ],
+      "expect_pass": [
+        "今までどおり結ばずに確かめる: asks-in-list"
+      ]
+    },
+    {
+      "name": "番号の一覧の横の「全部」 も結ぶ",
+      "pairs": [
+        [
+          "((safe and whole in (0, 1)) or (alone and affirm and not other_asks_now))",
+          "((alone and whole in (0, 1)) or (alone and affirm and not other_asks_now))"
+        ]
+      ],
+      "expect_fail": [
+        "今までどおり結ばずに確かめる: all"
+      ],
+      "expect_pass": [
+        "今までどおり結ばずに確かめる: number"
+      ]
+    },
+    {
+      "name": "普通の文の確かめの行を読みの行に数えない",
+      "pairs": [
+        [
+          "    return not BLOCK_RE.search(ln) and bool(READ_LINE.search(ln) or CONFIRM_LINE.search(unicodedata.normalize('NFKC', ln)))\n",
+          "    return not BLOCK_RE.search(ln) and bool(READ_LINE.search(ln))\n"
+        ]
+      ],
+      "expect_fail": [
+        "普通の文の確かめ (印は末尾) への「はい」"
+      ],
+      "expect_pass": [
+        "普通の文の「答えではなく」 の確かめ"
+      ]
+    },
+    {
+      "name": "解けない発言を数えない",
+      "pairs": [
+        [
+          "            n = _unsettled(session, g, add=1)\n",
+          "            n = 0\n"
+        ]
+      ],
+      "expect_fail": [
+        "2 回目で解けなければ"
+      ],
+      "expect_pass": [
+        "問いの段を 1 つだけ出し直せば"
+      ]
+    },
+    {
+      "name": "見せた確かめの数を見ない",
+      "pairs": [
+        [
+          "    if shown >= RETRY_MAX:\n",
+          "    if False:\n"
+        ]
+      ],
+      "expect_fail": [
+        "同じ確かめを 2 回見せた後の止め"
+      ],
+      "expect_pass": [
+        "1 回目の確かめの後の止め"
+      ]
+    },
+    {
+      "name": "hook が見なかった発言を読まない",
+      "pairs": [
+        [
+          "    read_late = _read_missed(root, session, g, data.get('transcript_path') or '', path)\n",
+          "    read_late = None\n"
+        ]
+      ],
+      "expect_fail": [
+        "hook が見なかった本人の「はい」 を、 止めの時に会話記録から読む: user",
+        "止めの時に会話記録から読む: queued"
+      ],
+      "expect_pass": [
+        "本人の打っていない行は、 止めの時にも"
+      ]
+    },
+    {
+      "name": "会話記録の行の「人が打った」 の印を見ない",
+      "pairs": [
+        [
+          "            if role != 'user' or origin.get('kind') != 'human' or when <= since:\n",
+          "            if role != 'user' or when <= since:\n"
+        ],
+        [
+          "        if '\"human\"' not in line:\n",
+          "        if False:\n"
+        ]
+      ],
+      "expect_fail": [
+        "本人の打っていない行は、 止めの時にも本人の答えと読まない"
+      ],
+      "expect_pass": [
+        "頭に知らせの付いた答えを結び"
+      ]
+    },
+    {
+      "name": "遅れて読むとき、 後の返事まで窓に入れる",
+      "pairs": [
+        [
+          "or (before and (rec.get('timestamp') or '') >= before):",
+          "or False:"
+        ]
+      ],
+      "expect_fail": [
+        "hook が見なかった本人の「はい」 を、 止めの時に会話記録から読む: user"
+      ],
+      "expect_pass": [
+        "頭に知らせの付いた答えを結び"
+      ]
+    },
+    {
+      "name": "同じ言葉の 2 回目も、 読んだ 1 回で済んだことにする",
+      "pairs": [
+        [
+          "                read.remove(_key('prompt', words))\n",
+          "                pass\n"
+        ]
+      ],
+      "expect_fail": [
+        "同じ「はい」 が 2 回あり"
+      ],
+      "expect_pass": [
+        "hook が読んだ発言は、 止めの時に読み直さない"
+      ]
+    },
+    {
+      "name": "hook が読んだ発言を記録しない",
+      "pairs": [
+        [
+          "    _note_read(session, prompt, began)\n",
+          "    pass\n"
+        ]
+      ],
+      "expect_fail": [
+        "hook が読んだ発言は、 止めの時に読み直さない"
+      ],
+      "expect_pass": [
+        "頭に知らせの付いた答えを結び"
       ]
     }
   ]

@@ -49,11 +49,13 @@ What it is:
   another session, closing a session; reading this engine's source or the ledger is not one); only the owner's next
   words settle it (the CLI refuses a settling answer while
   a guess is pending; the binding hook records the owner's words): a message that only confirms, after the agent's
-  reading line ("…と読みました") named one candidate, binds it (`confirmed`, the quote = the guessed words, the
+  confirming line ("…進めてよいですか (H12)", "…と読みました") named one candidate, binds it (`confirmed`, the quote = the guessed words, the
   confirmation kept as `confirm`); "答えではない", or a confirmation of a reading that the words were not an answer,
   drops the guess (`dismissed`, the asks stay open); an answer by label or order is recorded after a `dismissed` for
   the guess, and a new guess keeps the earlier words (`earlier`). The ways are named in the messages from
-  SETTLE_AFFIRM / SETTLE_DISMISS, and the selftest tries each one.
+  SETTLE_AFFIRM / SETTLE_DISMISS, and the selftest tries each one. The words read are the owner's own: the app's notices
+  joined before a message are taken off (owner_words), and words the prompt hook never read are read from the
+  transcript when an action is stopped (missed_words).
 - A grouped confirmation starts from the single complete displayed list. The agent may mark eligible internal
   choices and preparatory policies with --groupable. group-reading prints the exact line the owner sees.
   One reply can confirm all the items in that line. Their revisions and the pending answer are checked under
@@ -1497,17 +1499,28 @@ NOT_ANSWER_OWNER = re.compile(r'答え(?:では|じゃ)(?:な|あり)|質問(?:�
 NOT_ANSWER_READ = re.compile(r'答え(?:では|じゃ)(?:な|あり)')
 # The agent's reading ("…と読みました"); "<question> のメールを読みました" is a report, not a reading
 READ_LINE = re.compile(r'と読(?:みました|んだ|んでいます)')
+# The plain confirming line ("〈何の件か〉 を、 進めてよいですか (H12)"): it asks back, the label comes at the end
+CONFIRM_LINE = re.compile(r'(?:よい|良い|いい)(?:です|でしょう)か[\s。．.？?]*[(（〔]')
 # What may follow a candidate's label in a message that only names which one ("H12 のこと", "H12 の方です")
 LABEL_ONLY_REST = re.compile(r'[\s、。,!！]*(?:(?:の(?:こと|方|ほう)|への答え|へ|に|で|です|だ|だよ|ね|よ)[\s、。,!！]*)*')
 # The ways a pending guess settles, named in the guess messages and tried one by one by the selftest (so the messages
 # never name a way the code does not take: measured, the stop's message said an answer "in content" settles it).
 SETTLE_AFFIRM = ('はい', '合ってる', 'よいです')
 SETTLE_DISMISS = ('答えではない',)
-CONFIRM_HOW = ('候補を 1 つだけ問いの中身で名指し、 印は後ろに添えて確かめる: 答えと読んだら「〈問いの中身〉 (H12) への答えと読みました。よいですか」、'
-               ' 答えでない (問い返し・聞き直しの頼み) と読んだら「〈問いの中身〉 (H12) への答えではない (〈何の頼みか〉) と読みました。よいですか」。')
+# The words are the owner's, not the tool's: measured, the line "〈問い〉 (H12) への答えと読みました。よいですか" at the head of
+# several replies was answered "what are you saying?", and a stop explained as "your rule" was answered "there is no such rule".
+CONFIRM_HOW = ('候補を 1 つだけ問いの中身で名指し、 印は後ろに添えて、 普通の文で確かめる: 答えと読んだら「〈何の件か〉 を、 〈本人の答えのとおり〉'
+               ' 進めてよいですか (H12)」、 答えでない (問い返し・聞き直しの頼み) と読んだら「いまの言葉は、 〈何の件か〉 への答えではなく'
+               ' 〈何の頼みか〉 と読みました。 よいですか (H12)」。 話はその 1 つだけにし、 道具の言い方 (結ぶ・推定・問いへの答えと読んだ)'
+               ' を本人に見せない。 止めているのは道具なので、 本人の決めた決まりのように言わない。')
 SETTLE_HOW = (' 本人の短い肯定 (' + ''.join(f'「{w}」' for w in SETTLE_AFFIRM) + ' など) で、 確かめの 1 行が名指した 1 つに結ぶ'
               ' (答えではないと読んだ 1 行なら推定を捨てる)。 本人が' + ''.join(f'「{w}」' for w in SETTLE_DISMISS)
               + ' と言っても推定を捨てる (問いは開いたまま)。 本人に印を打つよう頼まない。')
+# The same confirmation is not shown a third time: a question shown again in its own block takes a short answer directly.
+RETRY_MAX = 2
+RETRY_HOW = ('同じ確かめをもう出さない。 問いを 1 つだけ、 道具が出した問いの段 (〔問 H12〕 の付いた段) のまま、 送信なら宛先・件名・本文・'
+             '添付も添えて出し直す (その段への短い答えはそのまま結ばれる)。 本人が答えたのにまだ止まるなら道具の読み落とし ='
+             ' 本人に聞き直さず、 依頼元か雑用の指揮役に、 本人の語と時刻を添えて 1 行で知らせる。')
 DEFER_RE = re.compile(r'後で|あとで|保留|待って|考える|考えさせて|まだ決め|検討する|今度')
 ORDINAL_RE = re.compile(r'^\s*([0-9]{1,2}|[①-⑳])')
 POSITION_RE = re.compile(r'^\s*(上の|下の|前者|後者|最初の|最後の|[一二三四五1-9]つ目|[1-9]番目)')
@@ -1651,8 +1664,11 @@ def _ordinals(text, n):
     return [x for i, x in enumerate(nums) if x not in nums[:i]]
 
 
-def bind(text, shown_now, shown_prev, open_labels, other_numbered_now=False, known=None, asks=None):
+def bind(text, shown_now, shown_prev, open_labels, other_numbered_now=False, known=None, asks=None, other_asks_now=None):
     """Bind the owner's words to asks.
+    other_numbered_now = the replies hold numbered lines besides the ask blocks: an answer by number or "all" may mean
+    those. other_asks_now = beside such lines the replies also ask something outside the ask blocks (asks_outside_blocks):
+    only then can a bare affirmation ("送って") mean something else than the one ask shown (default = other_numbered_now);
     shown_now / shown_prev = labels displayed in the latest reply / the one before (display order);
     known = labels this session showed at any time (a label the owner writes binds only when it is one of these);
     asks = the ledger's state (label -> ask): with it, words that name a question by its content bind it (content_named).
@@ -1695,10 +1711,13 @@ def bind(text, shown_now, shown_prev, open_labels, other_numbered_now=False, kno
         return {'binding': 'none', 'labels': [], 'candidates': [], 'defer': False}
     if not now and not prev:
         return {'binding': 'none', 'labels': [], 'candidates': [], 'defer': False}
+    if other_asks_now is None:
+        other_asks_now = other_numbered_now
     safe = bool(now) and not other_numbered_now and not prev and not positional
+    alone = bool(now) and not prev and not positional   # one place an affirmation can point to, whatever lists are around
     if safe and nums and max(nums) <= len(now):
         return {'binding': 'order', 'labels': [now[k - 1] for k in nums], 'candidates': [], 'defer': defer}
-    if safe and not nums and len(now) == 1 and (affirm or whole in (0, 1)):
+    if not nums and len(now) == 1 and ((safe and whole in (0, 1)) or (alone and affirm and not other_asks_now)):
         return {'binding': 'order', 'labels': list(now), 'candidates': [], 'defer': defer}
     return {'binding': 'guess', 'labels': [], 'candidates': now + prev, 'defer': False}
 
@@ -1722,10 +1741,64 @@ def numbered_outside_blocks(text):
     return False
 
 
+def asks_outside_blocks(text):
+    """True when the replies ask the owner something outside the ask blocks, in any paragraph (code, quoted lines and phrases
+    in quotes excluded). Beside a numbered list such a question may be what a bare affirmation answers: it may stand over
+    the list, in it, after it ("この順で進めてよいですか？"), or in a reply of its own. A list of steps with no question
+    anywhere is not a second target (measured: the steps in a reply eight minutes before the ask was shown again made the
+    owner's "送って" a guess, with that ask as the only candidate)."""
+    for para in paragraphs(prose_only(text)):
+        if BLOCK_RE.search(para):
+            continue
+        u = unquoted(para)
+        if ASKS_ANYWHERE_RE.search(u) or any(QUERY_LINE.search(ln) for ln in u.splitlines()) or owner_ask_in(para) or one_word_ask(para):
+            return True
+    return False
+
+
 # ---------- transcripts (hooks) ----------
 
 NOT_HUMAN = ('<', 'Stop hook feedback', 'Another Claude session sent a message', '[Request interrupted', 'Caveat:',
-             'This session is being continued', 'Base directory for this skill')
+             'This session is being continued', 'Base directory for this skill',
+             '[SYSTEM NOTIFICATION',
+             # the hand-off text of a window another session started: it often quotes the owner's words
+             'Background (from the session that started this one)')
+# What the app wraps around the owner's words. The desktop app puts its notices (a child window's report, the list of
+# linked windows) before the owner's next message, and the prompt a hook gets is all the parts joined into one string.
+# Measured: every answer that came with such a notice was dropped as "not the owner's" because the string starts with
+# '<', so a pending guess never settled and the owner was asked the same thing again and again. The app neutralizes
+# these tags in the text a notice quotes, and its own closing tag comes last: the owner's words are what follows the
+# last closing tag, and an answer word quoted in a notice sits before it.
+NOTICE_OPEN, NOTICE_CLOSE = '<system-reminder>', '</system-reminder>'
+# the note the app appends when the owner names another window in the message
+MENTIONS_NOTE = re.compile(r'\s*<system-reminder>\n<session-mentions>\[[^<]*\]</session-mentions>\n[^<]*</system-reminder>\s*\Z')
+# text the owner pasted at the head of the message: the words after it are the owner's (both tags carry the same id)
+PASTE_HEAD = re.compile(r'\A\s*<pasted_content id="([0-9A-Za-z]+)">.*?</pasted_content id="\1">\s*', re.S)
+# heads that are never the owner's answer (events, other sessions, commands); any other tag is reported, not dropped
+KNOWN_TAGS = ('system-reminder', 'side-sessions-event', 'task-notification', 'cross-session-message', 'agent-message',
+              'ci-monitor-event', 'command-', 'local-command', 'bash-', 'pasted_content')
+
+
+def _unwrap(prompt):
+    t = MENTIONS_NOTE.sub('', prompt or '')
+    if t.lstrip().startswith(NOTICE_OPEN):
+        t = t.rpartition(NOTICE_CLOSE)[2].strip()
+    while (m := PASTE_HEAD.match(t)):
+        t = t[m.end():]
+    return t
+
+
+def owner_words(prompt):
+    """The words the owner typed in a prompt, without the app's notices and a paste at its head; '' when nobody typed any
+    (a notice alone, an event, another session's message, a hand-off text, a command)."""
+    t = _unwrap(prompt)
+    return '' if not t.strip() or t.lstrip().startswith(NOT_HUMAN) else t
+
+
+def unknown_head(prompt):
+    """The tag at the head of a prompt that is dropped and that this engine does not know, or ''."""
+    m = re.match(r'<([A-Za-z][\w-]*)', _unwrap(prompt).lstrip())
+    return m.group(1) if m and not m.group(1).startswith(KNOWN_TAGS) else ''
 
 
 def _texts(rec):
@@ -1751,8 +1824,9 @@ def _texts(rec):
     return None, []
 
 
-def windows(transcript, tail_bytes=4 << 20, *, include_controls=False):
-    """(latest window, previous window) of assistant text, split at the owner's messages (read from the file's tail)."""
+def windows(transcript, tail_bytes=4 << 20, *, include_controls=False, before=''):
+    """(latest window, previous window) of assistant text, split at the owner's messages (read from the file's tail).
+    before = an ISO time: records from that time on are left out (the windows as they were when a message came)."""
     rows = []
     try:
         with open(transcript, 'rb') as f:
@@ -1765,7 +1839,7 @@ def windows(transcript, tail_bytes=4 << 20, *, include_controls=False):
     for line in data:
         with contextlib.suppress(ValueError):
             rec = json.loads(line)
-            if not isinstance(rec, dict) or rec.get('isSidechain'):
+            if not isinstance(rec, dict) or rec.get('isSidechain') or (before and (rec.get('timestamp') or '') >= before):
                 continue
             role, texts = _texts(rec)
             if include_controls and role == 'assistant':
@@ -1790,6 +1864,39 @@ def windows(transcript, tail_bytes=4 << 20, *, include_controls=False):
     w0 = '\n\n'.join(tx for r, tx in rows[last + 1:] if r == 'assistant')
     w1 = '\n\n'.join(tx for r, tx in rows[prev + 1:last] if r == 'assistant') if last >= 0 else ''
     return w0, w1
+
+
+def missed_words(session, transcript, since, tail_bytes=4 << 20):
+    """[(time, words)] of what the owner typed after `since` (ISO) that hook_prompt never read, oldest first. Only records
+    the app marked as typed by a person (origin.kind = human) count: a notice, another session's message and hook
+    feedback never do."""
+    out = []
+    read = [k for k, t in _read_log(session) if t > since]   # one entry is one message: the same word said twice is two
+    try:
+        with open(transcript, 'rb') as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - tail_bytes))
+            data = f.read().decode('utf-8', 'replace').splitlines()
+    except (OSError, TypeError):
+        return out
+    for line in data:
+        if '"human"' not in line:
+            continue
+        with contextlib.suppress(ValueError):
+            rec = json.loads(line)
+            if not isinstance(rec, dict) or rec.get('isSidechain') or rec.get('isMeta'):
+                continue
+            when = rec.get('timestamp') or ''
+            origin = rec.get('origin') or (rec.get('attachment') or {}).get('origin') or {}
+            role, texts = _texts(rec)
+            if role != 'user' or origin.get('kind') != 'human' or when <= since:
+                continue
+            words = owner_words('\n'.join(texts)).strip()
+            if words and _key('prompt', words) in read:
+                read.remove(_key('prompt', words))
+            elif words:
+                out.append((when, words))
+    return out
 
 
 def labels_in(text):
@@ -2019,6 +2126,65 @@ def _advance_group_turn(session, prompt, reply):
         prompt_key, reading_key = json.loads(marker.read_text())
         if prompt_key != _key('prompt', prompt) or (reply.strip() and reading_key != _key('reading', reply.strip())):
             marker.unlink()
+
+
+def _read_file(session):
+    return _state_dir() / f'{_safe(session)}.read'
+
+
+def _read_log(session):
+    """[(key, time)] of the last prompts hook_prompt read in this session."""
+    try:
+        return [(str(k), str(t)) for k, t in json.loads(_read_file(session).read_text())['read']]
+    except (OSError, ValueError, TypeError, KeyError):
+        return []
+
+
+def _note_read(session, words, when):
+    """Keep what hook_prompt read and when it began, so that a message it never saw can be told from one it could not
+    bind. The time is the one before the words were bound: the message that made a guess is not newer than the guess."""
+    with contextlib.suppress(OSError):
+        _read_file(session).write_text(json.dumps({'read': _read_log(session)[-199:] + [(_key('prompt', words), when)]}))
+
+
+def _unsettled(session, guess, add=0):
+    """How many of the owner's messages have left this guess unsettled."""
+    f = _state_dir() / f'{_safe(session)}.unsettled'
+    n = 0
+    with contextlib.suppress(OSError, ValueError, AttributeError, TypeError):
+        rec = json.loads(f.read_text())
+        n = int(rec.get('n') or 0) if rec.get('guess') == guess.get('created_at') else 0
+    if add:
+        n += add
+        with contextlib.suppress(OSError):
+            f.write_text(json.dumps({'guess': guess.get('created_at'), 'n': n}))
+    return n
+
+
+def confirms_shown(transcript, guess, tail_bytes=4 << 20):
+    """How many replies since this guess showed the owner a line that confirms one of its candidates."""
+    seen, cands, since = set(), guess.get('candidates') or [], guess.get('created_at') or ''
+    try:
+        with open(transcript, 'rb') as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - tail_bytes))
+            data = f.read().decode('utf-8', 'replace').splitlines()
+    except (OSError, TypeError):
+        return 0
+    for line in data:
+        with contextlib.suppress(ValueError):
+            rec = json.loads(line)
+            if not isinstance(rec, dict) or rec.get('isSidechain') or (rec.get('timestamp') or '') <= since:
+                continue
+            role, texts = _texts(rec)
+            for tx in texts if role == 'assistant' else ():   # a reply is written again as it grows: the same text is one
+                if any(_is_confirm_line(ln) and bare_labels(ln, cands) for ln in prose_only(tx).splitlines()):
+                    seen.add(((rec.get('message') or {}).get('id') or rec.get('timestamp'), tx.strip()))
+    return len(seen)
+
+
+def _is_confirm_line(ln):
+    return not BLOCK_RE.search(ln) and bool(READ_LINE.search(ln) or CONFIRM_LINE.search(unicodedata.normalize('NFKC', ln)))
 
 
 def _bound_file(session):
@@ -2414,14 +2580,14 @@ def _group_prompt(prompt, w0, w1, res, guess, st, session):
 def _confirm_line(w0, cands):
     """The agent's confirming line in its latest reply and the candidates it names. Ask blocks shown again
     (〔問 H12〕) are questions, not readings, and are skipped. The confirming line is a line that says what it read
-    ("…と読みました"); when several such lines name candidates, all the candidates they name are returned (two readings
-    settle nothing). A line that only mentions a candidate ("H5 は後で聞きます", "H5 のメールを読みました") is not the
+    ("…と読みました") or asks back with the label at its end ("…進めてよいですか (H12)"); when several such lines name
+    candidates, all the candidates they name are returned (two readings settle nothing). A line that only mentions a candidate ("H5 は後で聞きます", "H5 のメールを読みました") is not the
     reading. With no reading line that names one, the first line that names one stands in; with none, the first
     reading line (it names no label)."""
     lines = [ln for ln in prose_only(w0).splitlines() if ln.strip() and not BLOCK_RE.search(ln)]
     named = [(ln, bare_labels(ln, cands)) for ln in lines]
     named = [(ln, nm) for ln, nm in named if nm]
-    reads = [(ln, nm) for ln, nm in named if READ_LINE.search(ln)]
+    reads = [(ln, nm) for ln, nm in named if _is_confirm_line(ln)]
     if reads:
         return reads[0][0], list(dict.fromkeys(lb for _, nm in reads for lb in nm))
     if named:
@@ -2471,16 +2637,41 @@ def _settle(g, res, prompt, w0, open_labels):
     return {'binding': 'none', 'labels': [], 'candidates': [], 'defer': False}, why, False
 
 
-def hook_prompt(root, data, path=None):
-    """UserPromptSubmit: bind the owner's words, record the answer, return what to tell the agent (or None)."""
+def hook_prompt(root, data, path=None, before=''):
+    """UserPromptSubmit: bind the owner's words, record the answer, return what to tell the agent (or None).
+    before = the time the words came, for words read late (hook_pretool)."""
     session = data.get('session_id') or _me(None)
-    prompt = data.get('prompt') or ''
-    if not prompt.strip() or prompt.lstrip().startswith(NOT_HUMAN):
+    raw = data.get('prompt') or ''
+    prompt = owner_words(raw)
+    if not prompt:
+        return _unread_note(root, session, raw, path)
+    began = now_iso()
+    out = _bind_prompt(root, session, prompt, data.get('transcript_path') or '', path, before)
+    _note_read(session, prompt, began)
+    return out
+
+
+def _unread_note(root, session, raw, path):
+    """A prompt under a tag this engine does not know is not read as an answer, and the agent is told so at once while a
+    question is open here (measured: answers dropped without a word were noticed only when a later action was stopped)."""
+    tag = unknown_head(raw)
+    if not tag:
         return None
+    recs = load(Path(path) if path else ledger_path(root))
+    st = state(recs)
+    open_here = [lb for lb in shown_by(recs, session) if st.get(lb, {}).get('status') == 'open']
+    if not open_here:
+        return None
+    heads = '; '.join(f"{st[lb]['text'][:40]} ({lb})" for lb in open_here[-3:])
+    return (f'⚠️ board-asks: 頭に <{tag}> の付いた発言を、 本人の答えとして読んでいない (この道具の知らない印。 開いた問い: {heads})。'
+            ' 本人が答えた発言なら道具の読み落としなので、 本人に聞き直さず、 印の名を添えて依頼元か雑用の指揮役に 1 行で知らせる')
+
+
+def _bind_prompt(root, session, prompt, transcript, path, before):
     p = Path(path) if path else ledger_path(root)
     prefix(p)   # keep the configured letter next to the ledger for hand-run asks
     recs = load(p)
-    w0, w1 = windows(data.get('transcript_path') or '', include_controls=True)
+    w0, w1 = windows(transcript, include_controls=True, before=before)
     _advance_group_turn(session, prompt, w0)
     st = state(recs)
     open_labels = [lb for lb, a in st.items() if a['status'] == 'open']
@@ -2489,7 +2680,8 @@ def hook_prompt(root, data, path=None):
     known = shown_by(recs, session)
     now, prev = labels_in(w0), labels_in(w1)
     g = pending_guess(recs, session, st)
-    res = bind(prompt, now, prev, open_labels, numbered_outside_blocks(w0), known=known, asks=st)
+    listed = numbered_outside_blocks(w0)
+    res = bind(prompt, now, prev, open_labels, listed, known=known, asks=st, other_asks_now=listed and asks_outside_blocks(w0))
     quote, confirm, earlier, drop = prompt, '', [], False
     grouped, reading, group_why = _group_prompt(prompt, w0, w1, res, g, st, session)
     if group_why:
@@ -2509,9 +2701,10 @@ def hook_prompt(root, data, path=None):
             earlier = res.get('earlier') or []   # a new guess keeps the words of the one it replaces
         elif res['binding'] == 'none' and why:
             c = ', '.join(lb for lb in (g.get('candidates') or []) if lb in open_labels)
+            n = _unsettled(session, g, add=1)
+            how = ('返事の 1 行目で、 ' + CONFIRM_HOW + SETTLE_HOW if n < RETRY_MAX else f'本人の発言 {n} 回で解けていない。 ' + RETRY_HOW)
             return (f'🔒 board-asks: 本人の答え「{(g.get("quote") or "")[:60]}」 の推定はまだ解けていない (候補 {c})。 {why}'
-                    ' 送る・決定を記録する・別の session に頼む・session を起こす・畳む操作は止まったまま。 返事の 1 行目で、 '
-                    + CONFIRM_HOW + SETTLE_HOW)
+                    ' 送る・決定を記録する・別の session に頼む・session を起こす・畳む操作は止まったまま。 ' + how)
     if res['binding'] == 'none' or (res['binding'] == 'guess' and not res['candidates']):
         return None
     dropped = ''
@@ -2560,7 +2753,7 @@ def hook_prompt(root, data, path=None):
             words += (' 次の行はどの問いにも結んでいない (どの問いへの答えかは、 その問いの中身で名指して確かめる): '
                       + ' / '.join(f'「{ln[:60]}」' for ln in rest[:3]) + '。')
     return (f'board-asks: {dropped}本人の答えを {heads} に結んだ ({how})。{words} 返事の 1 行目に結んだ問いの中身を書き、'
-            ' 印は後ろに添える (例: 「〈問いの中身〉 (H12) への答えと読みました」)。'
+            ' 印は後ろに添える (例: 「〈何の件か〉 を、 〈答えのとおり〉 進めます (H12)」)。'
             ' 本人の裁定なら、 その問いの key の記録 (TODO の decided など) に本人の答えの語のまま書く')
 
 
@@ -2584,11 +2777,44 @@ def hook_pretool(root, data, path=None):
     eff = (approval_effect(tool, inp) if g.get('group') else None) or effect(tool, inp)
     if not eff:
         return None
+    read_late = _read_missed(root, session, g, data.get('transcript_path') or '', path)
+    if read_late:
+        return read_late
     c = ', '.join(g.get('candidates') or [])
     # the way that can settle this guess (a grouped scope no line can confirm settles one question at a time)
     advice = GROUP_HELP if _group_formable(g, state(recs)) else CONFIRM_HOW + SETTLE_HOW
-    return (f'🔒 board-asks: 本人の答え「{(g.get("quote") or "")[:60]}」 の結び先が決まっていない (候補 {c}) ので、 {eff} は止めた。'
-            ' 先に返事の 1 行目で、 ' + advice)
+    head = (f'🔒 board-asks: 本人の答え「{(g.get("quote") or "")[:60]}」 の結び先が決まっていない (候補 {c}) ので、 {eff} は止めた。')
+    shown = confirms_shown(data.get('transcript_path') or '', g)
+    if shown >= RETRY_MAX:
+        return (head + f' 確かめはもう {shown} 回見せた。 本人がまだ答えていないなら、 この操作は後に回して答えを待つ'
+                ' (返事のたびに同じ確かめを書かない)。 答えたのに止まっているなら、 ' + RETRY_HOW)
+    return head + ' 先に返事の 1 行目で、 ' + advice
+
+
+def _later(iso, seconds):
+    """An ISO time some seconds later, to the second ('' when it cannot be read)."""
+    try:
+        t = dt.datetime.fromisoformat(str(iso).replace('Z', '+00:00')) + dt.timedelta(seconds=seconds)
+    except ValueError:
+        return ''
+    return t.strftime('%Y-%m-%dT%H:%M:%S')
+
+
+def _read_missed(root, session, g, transcript, path):
+    """Read the owner's words that came after this guess and that hook_prompt never read (the hook failed, or the app
+    changed how it wraps a message), with the replies as they stood when each came. The agent is told what was read and
+    repeats the stopped action: it sees the binding before anything runs."""
+    notes = []
+    for when, words in missed_words(session, transcript, g.get('created_at') or ''):
+        if when[:19] <= _later(g.get('created_at'), 5) and _key('prompt', words) == _key('prompt', g.get('quote') or ''):
+            continue   # the guessed answer itself, stamped a moment after the guess
+        out = hook_prompt(root, {'session_id': session, 'prompt': words, 'transcript_path': transcript}, path=path, before=when)
+        if out:
+            notes.append(f'「{words[:60]}」 → {out}')
+    if not notes:
+        return None
+    return ('🔒 board-asks: 本人の発言のうち、 道具が読み落としていた分をいま読んだ: ' + ' / '.join(notes)
+            + ' この操作は 1 回だけ止めた。 上の読みで答えが結ばれていれば、 同じ操作をもう一度打つ')
 
 
 def _first_line(text):
@@ -2704,7 +2930,7 @@ def hook_stop(root, data, path=None):
         if k not in seen:
             new.append(k)
             msgs.append(f'返事の 1 行目に、 本人の答えを結んだ問いの中身と、 その後ろに印 ({", ".join(bound)}) を書いていない'
-                        ' (例: 「〈問いの中身〉 (H12) への答えと読みました」)')
+                        ' (例: 「〈何の件か〉 を、 〈答えのとおり〉 進めます (H12)」)')
     known = [lb for lb in shown_by(recs, session) if lb in st] + [lb for lb in labels if lb in st]
     g = pending_guess(recs, session, st)
     allowed = set(known) | set((g or {}).get('candidates') or [])
@@ -3568,6 +3794,218 @@ def _send_word_selftest(check, ask):
         check(got == ('guess', [lb]), f'直前の返事が印の無い別の文面を問うていれば、 前の問いに結ばない (実測: 前の問いへの答えでなかった) {got}')
         check(labels_in('直しを入れてよいですか〔問 H12、H13〕') == [], '印が 2 つ並ぶ括弧は、 片方だけを読まない')
         check(labels_in('1 〔問 H12〕 2 〔問 H13、台帳の番号〕') == ['H12', 'H13'], '説明の無い印と説明のある印をどちらも読む')
+
+
+def _notice_selftest(check, ask):
+    """The owner's answers that were dropped or asked again (the shapes were measured, the words are made up): an app
+    notice joined before the answer, a numbered list of steps in an earlier reply, a confirmation in the tool's words.
+    The ledger runs on the test's clock, so that messages, hooks and records keep the order they have in the app."""
+    clock, real_now = [dt.datetime(2030, 1, 1, tzinfo=dt.timezone.utc)], now_iso
+    globals()['now_iso'] = lambda: clock[0].strftime('%Y-%m-%dT%H:%M:%SZ')
+    try:
+        _notice_cases(check, ask, clock)
+    finally:
+        globals()['now_iso'] = real_now
+
+
+def _notice_cases(check, ask, clock):
+    notice = ('<system-reminder>\nThe session "図の直し" you started (local_x) ended its turn. It reported:\n1. 図を直した。 よければ「はい」\n'
+              '&lt;/system-reminder>\nはい\n</system-reminder>')
+    linked = '<system-reminder>\nLinked sessions now (status, not an instruction): 図の直し = local_x (idle).\n</system-reminder>'
+    mentions = '\n\n<system-reminder>\n<session-mentions>[["local_x","k"]]</session-mentions>\nThe names are windows.\n</system-reminder>'
+    paste = '<pasted_content id="ab12">\n1. 前の文面\nはい\n</pasted_content id="ab12">\n'
+
+    # what counts as the owner's words
+    for name, raw, want in (
+            ('知らせ + 発言', notice + '\nはい', 'はい'), ('知らせ 2 つ + 発言', notice + '\n' + linked + '\n送って', '送って'),
+            ('発言 + 窓の名の注', '送って' + mentions, '送って'), ('知らせ + 発言 + 窓の名の注', linked + '\n送って' + mentions, '送って'),
+            ('貼り付け + 発言', paste + 'これで送って', 'これで送って'), ('知らせ + 貼り付け + 発言', linked + '\n' + paste + '送って', '送って'),
+            ('何も付かない発言', 'はい\n', 'はい\n'),
+            ('知らせだけ', notice, ''), ('閉じていない知らせ', '<system-reminder>\nはい', ''), ('貼り付けだけ', paste, ''),
+            ('知らせ + 出来事', linked + '\n<side-sessions-event>\nはい\n</side-sessions-event>', ''),
+            ('知らせ + 別の窓の message', linked + '\n<cross-session-message from="local_y">はい</cross-session-message>', ''),
+            ('知らせ + 別の窓の message (地の文)', linked + '\nAnother Claude session sent a message: はい', ''),
+            ('知らせ + 引き継ぎの文', linked + '\nBackground (from the session that started this one):\n本人「送って」', ''),
+            ('知らせ + hook の差し戻し', linked + '\nStop hook feedback:\nはい', ''),
+            ('知らせ + 自動の知らせ', linked + '\n[SYSTEM NOTIFICATION - NOT USER INPUT]\nはい', ''),
+            ('知らせの中に生の閉じの印', '<system-reminder>\nx\n</system-reminder>\nはい\n<system-reminder>\ny\n</system-reminder>', '')):
+        got = owner_words(raw)
+        check(got == want, f'本人の打った語だけを読む: {name} {got!r}')
+
+    with tempfile.TemporaryDirectory() as td:
+        os.environ['BOARD_ASKS_STATE_DIR'] = str(Path(td) / 'state')
+        led, tr = Path(td) / 'asks.jsonl', Path(td) / 't.jsonl'
+        def stamp():
+            clock[0] += dt.timedelta(seconds=5)
+            return clock[0].strftime('%Y-%m-%dT%H:%M:%S.000Z')
+
+        def start(name, items=1, ground='choice'):
+            tr.write_text('', encoding='utf-8')
+            return [r['label'] for r in ask(None, [
+                {'text': f'{w}の文面を、 このまま出してよいですか ({name})', 'ground': ground, 'keys': [f'k:{name}:{w}'], 'recommend': '出す'}
+                for w in ('案内状', '名簿', '日程表')[:items]], session=name, path=led)]
+
+        def say(text):
+            _append(tr, [{'type': 'assistant', 'timestamp': stamp(),
+                          'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': text}]}}])
+
+        def row(text, origin='human', kind='user', parts=None, when=''):
+            """A record of a message as the app writes it; hook_prompt is not run."""
+            blocks = [{'type': 'text', 'text': x} for x in (parts or [text])]
+            when = when or stamp()
+            if kind == 'queued':
+                rec = {'type': 'attachment', 'attachment': {'type': 'queued_command', 'commandMode': 'prompt', 'prompt': blocks,
+                                                             'origin': {'kind': origin}}}
+            else:
+                rec = {'type': 'user', 'message': {'role': 'user', 'content': blocks}}
+                if origin:
+                    rec['origin'] = {'kind': origin}
+            _append(tr, [dict(rec, timestamp=when)])
+            return when
+
+        def hear(name, text, notes=()):
+            """The owner's message with the app's notices before it: the hook gets one joined string."""
+            when = stamp()
+            clock[0] += dt.timedelta(seconds=1)
+            out = hook_prompt(None, {'session_id': name, 'transcript_path': str(tr), 'prompt': '\n'.join([*notes, text])}, path=led)
+            row(text, parts=[*notes, text], when=when)
+            return out or ''
+
+        def deny(name, tool='SendMessage'):
+            return hook_pretool(None, {'session_id': name, 'tool_name': tool, 'tool_input': {}, 'transcript_path': str(tr)}, path=led) or ''
+
+        def last(name):
+            return ([r for r in load(led) if r.get('type') == 'answer' and r.get('session') == name] or [{}])[-1]
+
+        # (A) one ask, a numbered list of steps in an earlier reply of the same window, short replies after the ask
+        shown = '案内状の下書きです。\n\n案内状の文面を、 このまま出してよいですか 〔問 {q}〕'
+        steps = '先にこの順で進めます。\n\n1. 差分を作り直す\n2. 検収が照らす\n3. 揃ったら知らせる'
+        [q] = start('steps')
+        row('ちょっと待って')
+        for t in (steps, shown.replace('{q}', q), '図の窓から知らせが届きました。', '続きを待っています。'):
+            say(t)
+        out = hear('steps', '送って')
+        check(last('steps').get('binding') == 'order' and last('steps').get('labels') == [q] and not deny('steps'),
+              f'候補が 1 つなら、 前の返事に段取りの番号があっても「送って」 を結ぶ {out[:80]}')
+        ask_ = shown
+        for name, replies, word in (
+                ('asks-in-list', ('次の 2 つです。\n\n1. 名簿は今日でよいですか\n2. 日程は来週でよいですか', ask_), '送って'),
+                ('asks-over-list', ('どちらの形で出しますか？\n\n1. 縦書き\n2. 横書き', ask_), 'はい'),
+                ('asks-under-list', (steps + '\n\nこの順で進めてよいですか？', ask_), 'はい'),
+                ('asks-under-list-later', (ask_, steps + '\n\nこの順で進めてよいですか？'), 'はい'),
+                ('which-under-list', (ask_, '形は 2 つあります。\n\n1. 縦書き\n2. 横書き\n\nどちらにしますか？'), 'はい'),
+                ('asks-in-own-reply', (ask_, steps, '図の色を青に変えてよいですか？'), 'はい'),
+                ('number', (steps, ask_), '1 はい'), ('all', (steps, ask_), '全部')):
+            [q] = start(name, ground='outbound')
+            for reply in replies:
+                say(reply.replace('{q}', q))
+            hear(name, word)
+            check(last(name).get('binding') == 'guess' and bool(deny(name)),
+                  f'番号の一覧が何かを聞いているとき・番号や「全部」 で答えたときは、 今までどおり結ばずに確かめる: {name}')
+
+        # (B) the answer after a notice
+        [q] = start('notice')
+        say(shown.replace('{q}', q))
+        hear('notice', '送って', [notice, linked])
+        check(last('notice').get('labels') == [q] and last('notice').get('quote') == '送って',
+              f'頭に知らせの付いた答えを結び、 本人の語だけを記録する {last("notice").get("quote")!r}')
+        qs = start('two', 2)
+        say(f'案内状の文面を、 このまま出してよいですか 〔問 {qs[0]}〕\n\n名簿の文面を、 このまま出してよいですか 〔問 {qs[1]}〕')
+        hear('two', 'それで')
+        check(bool(deny('two')), '2 つの問いへの「それで」 は確かめるまで止まる')
+        for raw in (notice, linked + '\n<side-sessions-event>\nはい\n</side-sessions-event>',
+                    linked + '\nBackground (from the session that started this one):\nはい',
+                    '<cross-session-message from="local_y">はい</cross-session-message>'):
+            say(f'案内状を、 このまま出してよいですか ({qs[0]})')
+            check(hook_prompt(None, {'session_id': 'two', 'transcript_path': str(tr), 'prompt': raw}, path=led) is None
+                  and pending_guess(load(led), 'two') is not None, f'本人の打っていない文は、 確かめへの「はい」 と読まない: {raw[:40]!r}')
+        hear('two', 'はい', [notice])
+        r = last('two')
+        check(r.get('binding') == 'confirmed' and r.get('labels') == [qs[0]] and r.get('quote') == 'それで' and r.get('confirm') == 'はい'
+              and not deny('two'), '確かめの後の、 頭に知らせの付いた「はい」 で結ばれ、 止めが解ける')
+
+        # an unknown wrapper is reported at once, not dropped without a word
+        [q] = start('unknown')
+        say(shown.replace('{q}', q))
+        out = hear('unknown', 'はい', ['<app-note>\nx\n</app-note>'])
+        check('app-note' in out and '聞き直さず' in out and not last('unknown'), f'知らない印の付いた発言は、 読まずにその場で知らせる {out[:60]}')
+        check(hook_prompt(None, {'session_id': 'nobody', 'transcript_path': str(tr), 'prompt': '<app-note>x</app-note>はい'}, path=led) is None,
+              '開いた問いの無い窓では、 知らない印も黙っている')
+
+        # (C) the confirmation in plain words; not the same line again and again
+        qs = start('plain', 2)
+        say(f'案内状の文面を、 このまま出してよいですか 〔問 {qs[0]}〕\n\n名簿の文面を、 このまま出してよいですか 〔問 {qs[1]}〕')
+        out = hear('plain', 'それで')
+        check('進めてよいですか (H12)' in out and '本人の決めた決まりのように言わない' in out and 'への答えと読みました' not in out,
+              '確かめの案内は普通の文の形を示し、 道具の言い方を求めない')
+        say(f'名簿 ({qs[1]}) は後でお聞きします。\n案内状を、 おすすめどおり出してよいですか ({qs[0]})')
+        hear('plain', 'はい')
+        check(last('plain').get('binding') == 'confirmed' and last('plain').get('labels') == [qs[0]],
+              '普通の文の確かめ (印は末尾) への「はい」 を、 その問いに結ぶ')
+        qs = start('plain-not', 2)
+        say(f'案内状の文面を、 このまま出してよいですか 〔問 {qs[0]}〕\n\n名簿の文面を、 このまま出してよいですか 〔問 {qs[1]}〕')
+        hear('plain-not', 'それで')
+        say(f'いまの言葉は、 案内状への答えではなく 前の図の頼みと読みました。 よいですか ({qs[0]})')
+        hear('plain-not', 'はい', [linked])
+        check(last('plain-not').get('binding') == 'dismissed' and not deny('plain-not'), '普通の文の「答えではなく」 の確かめで、 推定を捨てる')
+
+        qs = start('again', 2)
+        say(f'案内状の文面を、 このまま出してよいですか 〔問 {qs[0]}〕\n\n名簿の文面を、 このまま出してよいですか 〔問 {qs[1]}〕')
+        hear('again', 'それで')
+        say(f'案内状を、 おすすめどおり出してよいですか ({qs[0]})')
+        check('もう' not in deny('again'), '1 回目の確かめの後の止めは、 今までの案内')
+        first = hear('again', '何の話？')
+        say(f'案内状を、 おすすめどおり出してよいですか ({qs[0]})')
+        stop = deny('again')
+        second = hear('again', 'さっき言ったよ')
+        check('同じ確かめをもう出さない' not in first and '同じ確かめをもう出さない' in second and '発言 2 回' in second,
+              f'2 回目で解けなければ、 同じ確かめをやめて問いの段を出し直す案内に変わる {second[:80]}')
+        check('もう 2 回見せた' in stop and '後に回して答えを待つ' in stop, f'同じ確かめを 2 回見せた後の止めは、 繰り返させない {stop[:80]}')
+        say(f'案内状の下書きです。\n\n案内状の文面を、 このまま出してよいですか 〔問 {qs[0]}〕')
+        hear('again', 'はい')
+        check(last('again').get('labels') == [qs[0]] and not deny('again'), '問いの段を 1 つだけ出し直せば、 「はい」 がそのまま結ばれて止めが解ける')
+
+        # words the hook never saw are read when an action is stopped, and only the owner's
+        for kind in ('user', 'queued'):
+            name = f'missed-{kind}'
+            qs = start(name, 2)
+            say(f'案内状の文面を、 このまま出してよいですか 〔問 {qs[0]}〕\n\n名簿の文面を、 このまま出してよいですか 〔問 {qs[1]}〕')
+            hear(name, 'それで')
+            say(f'案内状を、 おすすめどおり出してよいですか ({qs[0]})')
+            for origin in ('peer', 'task-notification', ''):
+                row('はい', origin=origin, kind=kind)
+            row('', kind=kind, parts=[notice])
+            check('読み落とし' not in deny(name)[:60] and pending_guess(load(led), name) is not None,
+                  f'本人の打っていない行は、 止めの時にも本人の答えと読まない: {kind}')
+            say(f'案内状を、 おすすめどおり出してよいですか ({qs[0]})')
+            row('はい', kind=kind, parts=[linked, 'はい'])
+            say('受けました。 送ります。')
+            out = deny(name)
+            check('読み落としていた分をいま読んだ' in out and last(name).get('labels') == [qs[0]] and last(name).get('confirm') == 'はい',
+                  f'hook が見なかった本人の「はい」 を、 止めの時に会話記録から読む: {kind} {out[:80]}')
+            check(not deny(name), f'同じ操作をもう一度打てば通る: {kind}')
+
+        # the same word twice: one the hook read (nothing to bind it to then), one it never saw
+        qs = start('twice', 2)
+        say(f'案内状の文面を、 このまま出してよいですか 〔問 {qs[0]}〕\n\n名簿の文面を、 このまま出してよいですか 〔問 {qs[1]}〕')
+        hear('twice', 'それで')
+        say('今の状況です。')
+        hear('twice', 'はい')
+        say(f'案内状を、 おすすめどおり出してよいですか ({qs[0]})')
+        check('読み落としていた分' not in deny('twice'), 'hook が読んだ発言は、 止めの時に読み直さない')
+        row('はい')
+        out = deny('twice')
+        check('読み落としていた分をいま読んだ' in out and last('twice').get('labels') == [qs[0]] and not deny('twice'),
+              f'同じ「はい」 が 2 回あり、 hook が 1 回しか見ていなければ、 残りの 1 回を読む {out[:60]}')
+        # words that settle nothing are read once, and the stop's own advice comes back
+        qs = start('once', 2)
+        say(f'案内状の文面を、 このまま出してよいですか 〔問 {qs[0]}〕\n\n名簿の文面を、 このまま出してよいですか 〔問 {qs[1]}〕')
+        hear('once', 'それで')
+        row('何の話？')
+        clock[0] += dt.timedelta(seconds=1)
+        one, two = deny('once'), deny('once')
+        check('読み落としていた分をいま読んだ' in one and '読み落としていた分' not in two and '結び先が決まっていない' in two,
+              '結べない発言を読み直すのは 1 回だけで、 止めの案内に戻る')
 
 
 def _reword_selftest(check, ask):
@@ -4496,6 +4934,7 @@ def selftest():
         _deadlock_selftest(check)
         _reword_selftest(check, ask)
         _send_word_selftest(check, ask)
+        _notice_selftest(check, ask)
     finally:
         for k, v in saved.items():
             if v is None:

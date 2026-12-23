@@ -263,6 +263,26 @@ code did not take).
   only line that could settle it was one the tool refused to make, and the owner's yes to the one-question reading
   line was read against it; only "答えではない" cleared the stop (実測). Such a scope is now an ordinary guess, and
   while a grouped guess is pending, a yes with no grouped line in the reply goes to the one-question reading line.
+- **The owner's words are what follows the app's last closing tag.** The hook sees one joined string, has no field for
+  who typed it, and the message is not in the transcript yet (実測: a two-part message was given to the harness and the
+  hook's input written out), so neither the origin nor the parts can be checked at that point. The app neutralizes its
+  own tags inside what a notice quotes (read in the app's code), so the last closing tag is the app's; reading after the
+  first one would take a quoted "はい" for the owner's. Taking the notices off uncovers text that was hidden behind them
+  (the hand-off text of a started window, which often quotes the owner), so the test for "not the owner's" runs again on
+  what remains. Rejected: a list of the openings the notices have today, because a new notice would bring the silent drop
+  back; an unknown tag is reported instead.
+- **A number is ambiguous only to an answer by number.** Any numbered list since the owner's last message made every
+  answer a guess, so a list of steps blocked "送って" to the only question shown (実測). A bare affirmation has another
+  possible target only when something else is asked. Looking for that question in the list and the line over it was not
+  enough: it also stands under the list, or in a reply of its own (found in review), so any question outside the ask
+  block keeps the confirmation.
+- **Two readers, two moments.** `hook_prompt` reads the string before the record exists; the tool check runs later, when
+  the record carries the app's own mark of a person's message. Words the first reader missed for any reason are read by
+  the second one at the moment they matter, by the same rules, and shown to the agent before the action runs.
+- **A confirmation is a sentence to the owner.** The line was written for the hook (it carried the tool's verb), and the
+  agent pasted it at the head of each reply that a child's notice started: one guess was shown twelve times (実測). The
+  label at the end is enough for the hook, so the words can be the owner's; and the count of showings changes the advice
+  from "confirm" to "wait", then to "show the question itself again".
 - **Reading the engine is not an answer.** The tool check took any command naming the engine's file as a hand-typed
   answer, so the agent could not grep the source to learn how the stop settles (実測); only running it with a
   subcommand that settles (or writing the ledger) is stopped now.

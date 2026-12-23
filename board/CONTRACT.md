@@ -1462,8 +1462,20 @@ python3 board_asks.py digest --root <board> --session S
   the requester's review, not asked of the owner one by one. A research dialogue window's request (`request
   --dialogue`, `worker-kind: dialogue` in its details) is the exception: its worker talks with the owner directly, so
   it may put the policy check (measured: the dialogue window had no way to ask the owner its policy).
+- <a id="owner-words"></a>**What counts as the owner's words**: the app joins its notices (a child window's report, the
+  list of linked windows) before the owner's next message, and the hook gets one string without a mark of who typed what.
+  The words read are those after the last closing tag of the leading notices (the app neutralizes that tag inside the
+  text a notice quotes), or after a paste at the head of the message; the note the app appends for a named window is
+  left out. What remains is checked again: an event, another session's message, hook feedback, a command and the
+  hand-off text of a started window are not the owner's, and a notice alone is nothing. A prompt under a tag the engine
+  does not know is not read, and the agent is told so at once while a question is open in that session (measured: every
+  answer that came with a notice was dropped without a word, the stop stayed on, and the owner was asked the same thing
+  again and again).
 - **Binding an answer**: the owner may answer by a label this session showed (upper case: `v3` is a version), or by
-  position when the latest reply shows only the ask block and the reply before shows no open ask. A quantity ("2件",
+  position when the latest reply shows only the ask block and the reply before shows no open ask. With one ask shown, a
+  short affirmation binds it even when the replies also hold a numbered list, unless the replies also ask something
+  anywhere outside the ask block; an answer by number or "全部" next to such a list is a guess (measured: the steps in a reply eight
+  minutes before the ask was shown again made "送って" a guess whose only candidate was that ask). A quantity ("2件",
   "1つだけ") is not a position, and an affirmation binds only as a short answer on its own. A line that asks back or
   asks to hear something again (it ends with "？" or "?", with 聞かせて・説明して・教えて・言い直して, or with ですか・
   ますか・でしょうか・かな・っけ; a trailing 笑 or bracket allowed) is not read by number, position or affirmation, and a
@@ -1479,21 +1491,24 @@ python3 board_asks.py digest --root <board> --session S
   ない) or a line that names another question by fewer words binds nothing by content, and the hook names the lines
   with an answer word that bound nothing (measured: answers that named one question by its matter bound nothing, and
   the stop stayed on; a looser first form, calibrated on past messages, also bound a long message on another matter,
-  a reply made of work words and a question asking to see drafts). Anything else (another numbered list or numbered
-  table row in the reply, open asks in two replies, a position outside the block, two digits followed by more than an
-  affirmation) is a `guess`: the answer is recorded with its candidates, and the session's effective actions
+  a reply made of work words and a question asking to see drafts). Anything else (an answer by number or to "all"
+  beside another numbered list or table row, open asks in two replies, a position outside the block, two
+  digits followed by more than an affirmation) is a `guess`: the answer is recorded with its candidates, and the session's effective actions
   (sending, recording a decision, messaging, starting or closing another session, writing the ledger or its markers)
   stop until the owner's next words settle it. An answer that only defers ("H2 は後で") is recorded and leaves the ask
   open. Reading, searching and drafting are not stopped, nor is reading the engine's source or the ledger (grep,
   sed -n, cat, git) or running the engine without a subcommand (`--selftest`); running it with `answer`, `withdraw`
   or a hook, and writing the ledger, are (measured: a grep of the engine's source was stopped as an answer typed by
   hand). The first line of the reply names the question it bound by its content, with the label after it
-  ("<question> (H12) への答えと読みました").
-- **Settling a guess**: the reply's first line names one candidate by its content, the label after it, and says how
-  it read the words: "<question> (H12) への答えと読みました。よいですか", or, for words that were not an answer
-  (asking back, asking to hear again), "<question> (H12) への答えではない (<what was asked>) と読みました。よいですか".
-  The hook takes as the reading the line that says "…と読みました" and names a candidate (ask blocks shown again and
-  lines that only mention a candidate, "H5 は後で聞きます" or "H5 のメールを読みました", are not it; two reading lines
+  ("<the matter> を、 <as answered> 進めます (H12)").
+- **Settling a guess**: the reply's first line asks about one candidate in plain words, by its content, the label at
+  the end: "<the matter> を、 <as the owner answered> 進めてよいですか (H12)", or, for words that were not an answer
+  (asking back, asking to hear again), "いまの言葉は、 <the matter> への答えではなく <what was asked> と読みました。 よいですか
+  (H12)". It holds that one matter only, without the tool's own words, and does not call the stop the owner's rule: the
+  tool stops (measured: the line "<question> (H12) への答えと読みました。よいですか" at the head of several replies was
+  answered "what are you saying?", and a stop explained as the owner's rule was answered "there is no such rule").
+  The hook takes as the reading the line that says "…と読みました", or that asks back with the label at its end, and
+  names a candidate (ask blocks shown again and lines that only mention a candidate, "H5 は後で聞きます" or "H5 のメールを読みました", are not it; two reading lines
   naming different candidates settle nothing; with no reading line, the first line that names a candidate stands in).
   The owner's message that only confirms (はい・合ってる・よいです・その通り・それです・問題ないです and the like,
   several in a row or on separate lines, fillers such as なるほど allowed; not 大丈夫, which also declines; these
@@ -1512,7 +1527,15 @@ python3 board_asks.py digest --root <board> --session S
   ties to one candidate keeps the guess and its words. While a guess is pending, each of the owner's messages that
   settles nothing tells the agent what is left and how it settles (measured: the agent learned of the stop only when
   an action was refused, and the owner's confirmations "よいです！" "合ってる" stayed bound to nothing for several
-  turns). Only the binding hook records a settling or dropping answer; one typed by the agent is refused, and no CLI
+  turns). <a id="confirm-retry"></a>The same confirmation is not repeated: when two of the owner's messages have left a
+  guess unsettled, the hook says to show the one question again in its own block (a short answer to that block binds
+  directly, and an outbound ask shows its recipients, subject, text and attachments with it), and when that fails too, to
+  report the tool instead of asking the owner; after two replies that showed a confirming line, the stop says to wait for
+  the answer. When an action is stopped, the hook also reads the owner's words since the guess that it never saw (the
+  hook failed, or the app changed its wrapping): only records the app marked as typed by a person
+  (`origin.kind = human`), read by the same rules against the replies as they stood then. The action is stopped once
+  with what was read, and repeating it passes when the words settled the guess. Only the binding hook records a
+  settling or dropping answer; one typed by the agent is refused, and no CLI
   settles a guess from words the agent copies. A guess whose candidates were all answered or withdrawn elsewhere stops
   nothing. The messages name only the ways the code takes: they are built from the same words the selftest tries one
   by one.
