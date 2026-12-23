@@ -107,7 +107,7 @@ private callerは共通helperをshim経由で読み、論文固有のcheck/foil�
 
 **evidence base は 1 プロジェクト** (2026-09-12、卒論 → 国際誌フルペーパーの解析、WP 15 本)。doc 末尾に「2〜3 本が accepted になったら基準の本数を減らす方向で見直す」と書いた。形式が重いと結果ノートが儀式化するのが最も起こりやすい失敗なので、そこを再訪 trigger にする。
 
-## <a id="advocate-request-text-home"></a>弁護役への依頼文を、 人が読む 1 頁の側に置く (2026-12-23)
+## <a id="advocate-request-text-home"></a>弁護役への依頼文を、 人が読む 1 頁の側に置く
 
 **判断**: 弁護役 ([`value-defense.md`](conventions/value-defense.md)) の使い方を人に渡す 1 頁 [`docs/value-defense-quickstart.md`](docs/value-defense-quickstart.md) を置き、 依頼文の全文はそこだけに置く。 手順の正本の `#request-text` は anchor を残してそこを指す。
 
