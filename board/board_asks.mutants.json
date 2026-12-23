@@ -1511,6 +1511,306 @@
       "expect_pass": [
         "頭に知らせの付いた答えを結び"
       ]
+    },
+    {
+      "name": "別の窓の役への問いを見分けない",
+      "pairs": [
+        [
+          "            if to_desk(para, names):\n",
+          "            if False:\n"
+        ]
+      ],
+      "expect_fail": [
+        "役への問いの段は差し戻さない"
+      ],
+      "expect_pass": [
+        "本人の名の在る段は、 役の語が在っても差し戻す"
+      ]
+    },
+    {
+      "name": "本人の名の在る行も、 役への問いと読む",
+      "pairs": [
+        [
+          "    if '本人' in first or any(n in first for n in names) or ASKS_ANYWHERE_RE",
+          "    if ASKS_ANYWHERE_RE"
+        ]
+      ],
+      "expect_fail": [
+        "甲野さんにも聞きたい点を含む"
+      ],
+      "expect_pass": [
+        "別の窓の役への問いと読む: **指揮所に決めてほしいこと**"
+      ]
+    },
+    {
+      "name": "様式の番号を問いの番号と読む (直す前)",
+      "pairs": [
+        [
+          "            if dash and (lo >= hi or lo > n) and not answers:\n",
+          "            if False:\n"
+        ]
+      ],
+      "expect_fail": [
+        "様式の番号・日付: 5-2の裏面も"
+      ],
+      "expect_pass": [
+        "様式の番号・日付: 1〜3 は送って"
+      ]
+    },
+    {
+      "name": "番号の範囲の最初だけを読む (直す前)",
+      "pairs": [
+        [
+          "            if lo < hi <= n and answers:\n",
+          "            if False:\n"
+        ]
+      ],
+      "expect_fail": [
+        "様式の番号・日付: 1〜3 は送って"
+      ],
+      "expect_pass": [
+        "様式の番号・日付: 3 も送って"
+      ]
+    },
+    {
+      "name": "本人も使う名を断る (直す前)",
+      "pairs": [
+        [
+          "        m = next((x for x in rx.finditer(a) if x.group(0) not in ABOUT_EVERYDAY), None)\n",
+          "        m = rx.search(a)\n"
+        ]
+      ],
+      "expect_fail": [
+        "本人も使う名 (arXiv など) は断らない"
+      ],
+      "expect_pass": [
+        "別の窓の役への問いと読む: **指揮所に決めてほしいこと**"
+      ]
+    },
+    {
+      "name": "「か」 も「？」 も無い聞き方を見ない (直す前)",
+      "pairs": [
+        [
+          "ASKS_ANYWHERE_RE.search(u) or OPEN_ASK_RE.search(u) or any(",
+          "ASKS_ANYWHERE_RE.search(u) or any("
+        ]
+      ],
+      "expect_fail": [
+        "結ばずに確かめる: open-under-list"
+      ],
+      "expect_pass": [
+        "結ばずに確かめる: which-under-list"
+      ]
+    },
+    {
+      "name": "引用の中の句点で 2 文と数える (直す前)",
+      "pairs": [
+        [
+          "re.split(r'[。！？!?]', unquoted(a))",
+          "re.split(r'[。！？!?]', a)"
+        ]
+      ],
+      "expect_fail": [
+        "引用の中の句点は"
+      ],
+      "expect_pass": [
+        "引用の外の句点で"
+      ]
+    },
+    {
+      "name": "見出しを直後の段とだけ繋ぐ (直す前)",
+      "pairs": [
+        [
+          "            out.append('\\n'.join(raw[i:i + 3]) if over else p + '\\n' + intro)\n            i += 3 if over else 2\n",
+          "            out.append(p + '\\n' + intro)\n            i += 2\n"
+        ]
+      ],
+      "expect_fail": [
+        "問いの段の間の前置き: 前置き"
+      ],
+      "expect_pass": [
+        "問いの段の間の前置き: 段なし"
+      ]
+    },
+    {
+      "name": "前置きの中の問いを見ない",
+      "pairs": [
+        [
+          "                    and not ASKS_ANYWHERE_RE.search(unquoted(intro)) and not owner_ask_in(intro) and not one_word_ask(intro))\n",
+          "                    )\n"
+        ]
+      ],
+      "expect_fail": [
+        "問いの段の間の前置き: 前置きが聞く"
+      ],
+      "expect_pass": [
+        "問いの段の間の前置き: 段なし"
+      ]
+    },
+    {
+      "name": "「やってます」 を答えの語と読む (直す前)",
+      "pairs": [
+        [
+          "r'やって(?!い?(?:ます|まし|る|た(?!だ)))|やる|やろう|",
+          "r'やって|やる|やろう|"
+        ]
+      ],
+      "expect_fail": [
+        "1 つに結ばない: 案内状の宛名は先方がやってます"
+      ],
+      "expect_pass": [
+        "1 つに結ばない: 案内状の宛名はやって "
+      ]
+    },
+    {
+      "name": "まとめの答えを、 名の出た 1 つだけに結ぶ (直す前)",
+      "pairs": [
+        [
+          "            hit = []   # \"両方はい (先方も同意)\"",
+          "            pass   # \"両方はい (先方も同意)\""
+        ]
+      ],
+      "expect_fail": [
+        "1 つに結ばない: 両方はい"
+      ],
+      "expect_pass": [
+        "1 つに結ばない: 椅子の追加は業者に頼む"
+      ]
+    },
+    {
+      "name": "数字の間の「-」 で始まる答えを、 確かめずに流す",
+      "pairs": [
+        [
+          "                nums.append(n + 1)   # \"12-24",
+          "                pass   # \"12-24"
+        ]
+      ],
+      "expect_fail": [
+        "様式の番号・日付: 12-24 に送って"
+      ],
+      "expect_pass": [
+        "様式の番号・日付: 5-2の裏面も"
+      ]
+    },
+    {
+      "name": "答えの語の無い範囲を、 並びへの答えと読む",
+      "pairs": [
+        [
+          "            if lo < hi <= n and answers:\n",
+          "            if lo < hi <= n:\n"
+        ]
+      ],
+      "expect_fail": [
+        "様式の番号・日付: 1-2の裏面も"
+      ],
+      "expect_pass": [
+        "様式の番号・日付: 1〜3 は送って"
+      ]
+    },
+    {
+      "name": "答えの語の無い範囲の、 最初の 1 つだけを結ぶ",
+      "pairs": [
+        [
+          "            if dash or lo < hi <= n:\n",
+          "            if dash and not lo < hi <= n:\n"
+        ]
+      ],
+      "expect_fail": [
+        "様式の番号・日付: 1〜2の表も"
+      ],
+      "expect_pass": [
+        "様式の番号・日付: 12-24 に送って"
+      ]
+    },
+    {
+      "name": "止められた窓が立て直す口を、 断る文に書かない (直す前)",
+      "pairs": [
+        [
+          "止められた窓で聞く)' if free else ''))",
+          "止められた窓で聞く)' if False else ''))"
+        ]
+      ],
+      "expect_fail": [
+        "守りに止められた窓が立て直す口を"
+      ],
+      "expect_pass": [
+        "問う file が残らなければ立てない"
+      ]
+    },
+    {
+      "name": "当たっている file だけでも、 立て直す口を出す",
+      "pairs": [
+        [
+          "止められた窓で聞く)' if free else ''))",
+          "止められた窓で聞く)' if True else ''))"
+        ]
+      ],
+      "expect_fail": [
+        "もう当たっている file だけなら"
+      ],
+      "expect_pass": [
+        "守りに止められた窓が立て直す口を"
+      ]
+    },
+    {
+      "name": "丁寧な問いが在っても、 役への問いと読む (差し戻しの前)",
+      "pairs": [
+        [
+          " or ASKS_ANYWHERE_RE.search(u) or OPEN_ASK_RE.search(u):\n        return False\n    if not (DESK",
+          ":\n        return False\n    if not (DESK"
+        ]
+      ],
+      "expect_fail": [
+        "役への見出しの下でも、 丁寧な問いが在れば数える"
+      ],
+      "expect_pass": [
+        "別の窓の役への問いと読む"
+      ]
+    },
+    {
+      "name": "役への問いの行の、 残りの問いを見ない",
+      "pairs": [
+        [
+          "    return not owner_ask_in(rest) and not one_word_ask(rest)\n",
+          "    return True\n"
+        ]
+      ],
+      "expect_fail": [
+        "残りの 1 つは、 青か赤かを決めてください"
+      ],
+      "expect_pass": [
+        "別の窓の役への問いと読む"
+      ]
+    },
+    {
+      "name": "「〜以外は送って」 を、 名指した番号への答えと読む (差し戻しの前)",
+      "pairs": [
+        [
+          "        if EXCEPT_RE.search(line):\n",
+          "        if False:\n"
+        ]
+      ],
+      "expect_fail": [
+        "様式の番号・日付: 1〜3 以外は送って"
+      ],
+      "expect_pass": [
+        "様式の番号・日付: H1 以外は送って"
+      ]
+    },
+    {
+      "name": "「H1 以外は送って」 を、 H1 への答えと読む (直す前)",
+      "pairs": [
+        [
+          "    if taken_out:",
+          "    if False:"
+        ]
+      ],
+      "expect_fail": [
+        "様式の番号・日付: H1 以外は送って"
+      ],
+      "expect_pass": [
+        "様式の番号・日付: 1〜3 以外は送って"
+      ]
     }
   ]
 }

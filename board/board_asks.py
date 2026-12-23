@@ -184,6 +184,10 @@ ABOUT_WORKSIDE = (
     (re.compile(r'(?<![A-Za-z0-9])[a-z]+[A-Z][A-Za-z0-9]*'), '英語の識別子'),
     (re.compile(r'(?<![A-Za-z0-9])[A-Z]\d{1,5}(?![0-9])'), '問いの印'),
 )
+# names in everyday use that have the shape of an identifier (measured: an ask about a paper on arXiv was refused for
+# naming arXiv, the owner's own word for it)
+ABOUT_EVERYDAY = frozenset(('arXiv', 'bioRxiv', 'iPhone', 'iPad', 'iMac', 'iOS', 'iPadOS', 'macOS', 'iCloud', 'eSIM', 'eBay',
+                            'e-mail', 'e-tax', 'wi-fi', 'eV', 'keV', 'pH'))
 BINDINGS = ('label', 'order', 'content', 'confirmed', 'guess', 'dismissed')
 SETTLED = ('label', 'order', 'content', 'confirmed')
 LABEL_RE = re.compile(r'(?<![A-Za-z0-9])([A-Z])(\d{1,5})(?![0-9])')
@@ -693,12 +697,12 @@ def about_problem(about, text=''):
                 ' 次に「変えると何が変わるか」 (--effect)、 最後に問い (--text) を読む')
     if len(a) > MAX_ABOUT:
         return f'何の話か (--about) は 1 文 ({MAX_ABOUT} 字まで、 今 {len(a)} 字)'
-    if len([s for s in re.split(r'[。！？!?]', a) if s.strip()]) > 1:
+    if len([s for s in re.split(r'[。！？!?]', unquoted(a)) if s.strip()]) > 1:   # a full stop inside a quote ends no sentence here
         return '何の話か (--about) は 1 文 (句点で 2 文以上に分かれている)'
     if text and _norm(a) == _norm(text):
         return '何の話か (--about) が問いの文と同じ = どこから来た話かを書く (問いは --text)'
     for rx, what in ABOUT_WORKSIDE:
-        m = rx.search(a)
+        m = next((x for x in rx.finditer(a) if x.group(0) not in ABOUT_EVERYDAY), None)
         if m:
             return (f'何の話か (--about) に作業側の語 ({what}「{m.group(0)}」) がある = 本人の語で、 相手・時期・件の名で書く'
                     ' (file の名・path・英語の識別子・commit の頭・問いの印は書かない)')
@@ -1024,7 +1028,9 @@ def approval_item(root, it, st=None, session=None, validator=None):
                         landed and 'もう当たっている file: ' + '・'.join(landed),
                         unread and '⚠️ text として読めない候補 (問いに入れていない): ' + '・'.join(unread)) if s]
     if not files:
-        return it, '本人に当ててよいかを問う file が残らない。 ' + ' / '.join(side)
+        return it, ('本人に当ててよいかを問う file が残らない。 ' + ' / '.join(side)
+                    + (' / この窓の書く時の守りがその file を止めたのなら、 止めた窓でだけ、 止めた理由を --denied \'<理由>\' に写して'
+                       '立て直せる (別の窓では使えない = 止められた窓で聞く)' if free else ''))
     # a value typed in the text must be one of the candidates (measured: a question named two files and gave the
     # evidence of one)
     typed = TYPED_VALUE.findall(unicodedata.normalize('NFKC', text))
@@ -1563,7 +1569,8 @@ CONTENT_STOP = frozenset((
 CONTENT_MIN_WORDS = 2
 CONTENT_MAX_LINE = 80
 ASKS_ANYWHERE_RE = re.compile(r'[?？]|ですか|ますか|でしょうか|っけ|かな(?:[\s。、!！]|$)|(?:ん|の)じゃ(?:ない|ね)')
-ANSWER_WORD_RE = re.compile(r'やって|やる|やろう|入れ(?:る|て|よう)|当て(?:る|て)|送(?:って|る|ろう|信して)|進め(?:る|て)|'
+# "やってます" / "送っていました" report what someone does (measured: a remark that made a question needless was bound as its answer)
+ANSWER_WORD_RE = re.compile(r'やって(?!い?(?:ます|まし|る|た(?!だ)))|やる|やろう|入れ(?:る|て|よう)|当て(?:る|て)|送(?:って(?!い?(?:ます|まし|る|た(?!だ)))|る|ろう|信して)|進め(?:る|て(?!い?(?:ます|まし|る|た(?!だ))))|'
                             r'お願い|頼(?:む|みます)|よろしく|よし|いい(?:よ|です)|よい|良い|(?<![a-z])ok(?![a-z])|はい|了解|採(?:る|用)|'
                             r'それで|推しで|おすすめ(?:で|どおり)|やめ|不要|要らな|いらな|却下|しない|しなくて|見送|'
                             r'後で|あとで|保留|待って', re.I)
@@ -1639,6 +1646,12 @@ def _whole_count(text):
     return None
 
 
+# "1〜3 以外は送って", "1 のうち…", "H1 じゃなくて H2": the words after the name take it out or take a part of it
+EXCEPT_TAIL = r'\s*(?:番目?|つ目|件目)?\s*(?:の)?\s*(?:以外|うち(?!に)|中で|中から|[をは]除|(?:じゃ|では?)な[くい]|抜き|を抜)'
+EXCEPT_RE = re.compile(rf'[0-9①-⑳]{EXCEPT_TAIL}')
+RANGE_RE = re.compile(r'^\s*([0-9]{1,2})\s*([〜~‐–—−-])\s*([0-9]{1,2})(?![0-9])')
+
+
 def _ordinals(text, n):
     """Positions named at the start of lines (NFKC text): "1 はい / 3 いいえ" = 1 and 3. A two-digit token is a single
     position when it is within the shown count, split into its digits ("１２OK" = 1 and 2) only when both digits are
@@ -1649,6 +1662,23 @@ def _ordinals(text, n):
         m = ORDINAL_RE.match(line)
         if not m or NOT_ORDINAL_AFTER.match(line.strip()) or QTY_RE.match(line):
             continue
+        if EXCEPT_RE.search(line):
+            nums.append(n + 1)   # an answer to the others, or to a part (found in review: it was bound to the ones named)
+            continue
+        r = RANGE_RE.match(line)
+        if r:
+            lo, hi = int(r.group(1)), int(r.group(3))
+            answers = bool(ANSWER_WORD_RE.search(line)) or not line[r.end():].strip(' 。、.!！')
+            dash = r.group(2) not in '〜~'
+            if lo < hi <= n and answers:
+                nums.extend(range(lo, hi + 1))   # "1〜3 は送って": all three (measured: only the first was bound)
+                continue
+            if dash and (lo >= hi or lo > n) and not answers:
+                continue   # "5-2の裏面も": a form's number or a date in another request (measured: read as an answer to the
+                # one ask, and every sending stopped until the owner's next short yes)
+            if dash or lo < hi <= n:
+                nums.append(n + 1)   # "12-24 に送って", "1-2 の裏面も": not clear which positions, if any: confirm it
+                continue
         tok = m.group(1)
         if tok in CIRCLED:
             nums.append(CIRCLED.index(tok) + 1)
@@ -1664,6 +1694,9 @@ def _ordinals(text, n):
     return [x for i, x in enumerate(nums) if x not in nums[:i]]
 
 
+ALL_HEAD_RE = re.compile(r'(?:両方|どちらも|どっちも|全部|ぜんぶ|すべて|全て|どれも|いずれも|[1-9][0-9]?\s*(?:つ|件|点)\s*とも)')
+
+
 def bind(text, shown_now, shown_prev, open_labels, other_numbered_now=False, known=None, asks=None, other_asks_now=None):
     """Bind the owner's words to asks.
     other_numbered_now = the replies hold numbered lines besides the ask blocks: an answer by number or "all" may mean
@@ -1676,7 +1709,7 @@ def bind(text, shown_now, shown_prev, open_labels, other_numbered_now=False, kno
     t = unicodedata.normalize('NFKC', text or '')
     open_set = set(open_labels)
     knownset = set(known or []) | set(shown_now) | set(shown_prev)
-    named, asked = [], []
+    named, asked, taken_out = [], [], False
     for line in t.splitlines():
         # a label in a line that asks back ("H12 ってどういう意味？") does not bind: it may be a question about that
         # ask or a rhetorical answer, so it becomes a guess with that ask as the candidate (owner's ruling)
@@ -1685,7 +1718,11 @@ def bind(text, shown_now, shown_prev, open_labels, other_numbered_now=False, kno
             lb = m.group(1) + str(int(m.group(2)))
             if lb in open_set and lb in knownset and lb not in into:
                 into.append(lb)
+            taken_out |= into is named and lb in named and bool(re.match(EXCEPT_TAIL, line[m.end():]))
     first = t.strip().splitlines()[0] if t.strip() else ''
+    if taken_out:   # "H1 以外は送って": which ones is for the owner to confirm
+        others = [lb for lb in list(shown_now) + list(shown_prev) if lb in open_set]
+        return {'binding': 'guess', 'labels': [], 'candidates': list(dict.fromkeys(others + named)), 'defer': False}
     if len(named) > 1 and _label_confirmation(t):
         return {'binding': 'guess', 'labels': [], 'candidates': named, 'defer': False}
     if named:
@@ -1693,6 +1730,8 @@ def bind(text, shown_now, shown_prev, open_labels, other_numbered_now=False, kno
     if asks is not None and not asked:
         hit = content_named(text, [lb for lb in list(known or []) + list(shown_now) + list(shown_prev) if lb in open_set],
                             asks)
+        if hit and ALL_HEAD_RE.match(t.strip()) and len(hit) < len([lb for lb in shown_now if lb in open_set]):
+            hit = []   # "両方はい (先方も同意)": the remark names one question, the answer is to all (measured: one was closed)
         if hit:
             return {'binding': 'content', 'labels': hit, 'candidates': [], 'defer': bool(DEFER_RE.search(first))}
     t = '\n'.join(ln for ln in t.strip().splitlines() if not QUERY_LINE.search(ln))   # asking back is not answering
@@ -1741,8 +1780,12 @@ def numbered_outside_blocks(text):
     return False
 
 
+# a question with neither か nor a question mark ("1 と 2 のどちらを先にするのがよいでしょう。", found in review)
+OPEN_ASK_RE = re.compile(r'(?:どちら|どっち|どれ|どの|どう|いつ|何|だれ|誰)[^。\n]{0,60}(?:でしょう|だろう)(?![かっ])')
+
+
 def asks_outside_blocks(text):
-    """True when the replies ask the owner something outside the ask blocks, in any paragraph (code, quoted lines and phrases
+    """True when the replies ask the owner something outside the ask blocks (also without か or a question mark: OPEN_ASK_RE), in any paragraph (code, quoted lines and phrases
     in quotes excluded). Beside a numbered list such a question may be what a bare affirmation answers: it may stand over
     the list, in it, after it ("この順で進めてよいですか？"), or in a reply of its own. A list of steps with no question
     anywhere is not a second target (measured: the steps in a reply eight minutes before the ask was shown again made the
@@ -1751,7 +1794,8 @@ def asks_outside_blocks(text):
         if BLOCK_RE.search(para):
             continue
         u = unquoted(para)
-        if ASKS_ANYWHERE_RE.search(u) or any(QUERY_LINE.search(ln) for ln in u.splitlines()) or owner_ask_in(para) or one_word_ask(para):
+        if (ASKS_ANYWHERE_RE.search(u) or OPEN_ASK_RE.search(u) or any(QUERY_LINE.search(ln) for ln in u.splitlines())
+                or owner_ask_in(para) or one_word_ask(para)):
             return True
     return False
 
@@ -2223,6 +2267,33 @@ def _sentence_at(text, i):
     return text[start:(min(ends) + 1 if ends else len(text))]
 
 
+# A paragraph put to another session: its heading or first line names a session's role as the one asked ("指揮所に決めてほしい
+# こと", "決めてほしいこと (指揮所へ)"). Measured: workers and reviewers wrote such lines to the window that asked for the
+# work, and each was sent back as a question to the owner without a label. A line that also names the owner still counts.
+DESK = r'(?:指揮所|指揮役|検収所|検収係|書記所|書記係|依頼元)(?:さん)?'
+# the phrase that hands the decision over ("指揮所に決めてほしいこと", "検収で決めてほしい 5 点", "指揮所が決めること"): a noun, a
+# count or the end follows; "指揮所に決めてもらう前に" is no such phrase
+DESK_ASK_RE = re.compile(rf'(?:検収で|{DESK}\s*に\s*(?:は|も)?)\s*(?:決めて|判断して|答えて|選んで)\s*(?:ほしい|もらう|もらいたい)'
+                         rf'(?=\s*(?:こと|点|問い|件|の(?:は|が)|と(?:挙|し)|必要|[0-9０-９*(（:：]|$))|{DESK}\s*が\s*決める(?=こと|点)', re.M)
+# the addressee of a whole heading: "決めてほしいこと (指揮所へ)" / "指揮所へ:"
+DESK_LINE_RE = re.compile(rf'[(（]\s*[^()（）\n]{{0,12}}{DESK}\s*(?:へ|宛て?|に聞いてい[^()（）\n]{{0,6}})\s*[)）]'
+                          rf'|^[\s*#>・-]*[^\n:：]{{0,8}}{DESK}\s*(?:へ|への申し送り|への問い|宛て?)\s*(?:[*(（:：]|$)', re.M)
+
+
+def to_desk(para, names=()):
+    """The paragraph hands its question to another session's role. Counted as the owner's all the same: a first line that
+    names the owner, a paragraph that asks politely or with a question mark anywhere (found in review: "この件は指揮所が決める
+    形にしてよいですか？" asks the owner), and a first line that asks something besides."""
+    u = unquoted(para or '')
+    first = next((ln for ln in u.splitlines() if ln.strip()), '')
+    if '本人' in first or any(n in first for n in names) or ASKS_ANYWHERE_RE.search(u) or OPEN_ASK_RE.search(u):
+        return False
+    if not (DESK_ASK_RE.search(first) or DESK_LINE_RE.search(first)):
+        return False
+    rest = ''.join('' if DESK_LINE_RE.search(p) else DESK_ASK_RE.sub('', p) for p in re.split(r'(?<=。)', first))
+    return not owner_ask_in(rest) and not one_word_ask(rest)
+
+
 def owner_ask_in(para):
     """The asking phrase by which this paragraph asks the owner here, or None. Not counted: phrases in quotes, reported
     words, an owner sent to answer in another window, and an instruction on how to answer with no question in it."""
@@ -2270,14 +2341,19 @@ def third_party_list(para, names=()):
 
 def paragraphs(text):
     """Paragraphs split at blank lines; a one-line heading is joined to the paragraph after it (the heading may carry the
-    asking phrase and the list under it the questions, or the list may carry the labels)."""
+    asking phrase and the list under it the questions, or the list may carry the labels), and over one paragraph of
+    introduction that asks nothing to the ask block after it (measured: "決めてほしいこと", an introduction and the tool's
+    block were sent back as a question without a label)."""
     raw = [p for p in re.split(r'\n\s*\n', text or '') if p.strip()]
     out, i = [], 0
     while i < len(raw):
         p = raw[i]
         if '\n' not in p.strip() and HEADING_PARA.match(p.strip()) and i + 1 < len(raw):
-            out.append(p + '\n' + raw[i + 1])
-            i += 2
+            intro = raw[i + 1]
+            over = (i + 2 < len(raw) and BLOCK_RE.search(raw[i + 2]) and not BLOCK_RE.search(intro)
+                    and not ASKS_ANYWHERE_RE.search(unquoted(intro)) and not owner_ask_in(intro) and not one_word_ask(intro))
+            out.append('\n'.join(raw[i:i + 3]) if over else p + '\n' + intro)
+            i += 3 if over else 2
             continue
         out.append(p)
         i += 1
@@ -2945,6 +3021,8 @@ def hook_stop(root, data, path=None):
             under_third = False
         if ((owner_ask_in(para) or one_word_ask(para)) and not BLOCK_RE.search(para) and not bare_labels(para, sorted(allowed))
                 and not under_third):
+            if to_desk(para, names):
+                continue
             k = _key('loose', para)
             if k not in seen and k not in new:
                 new.append(k)
@@ -3642,6 +3720,11 @@ def _approval_selftest(check):
         put(cand['guard'], 'old\n')
         r3 = one('残りを候補のとおり当ててよいですか', keys=['request:' + rid + '#4'])
         check(r3['status'] == 'refused' and '残らない' in r3['message'], f'問う file が残らなければ立てない {r3}')
+        check("--denied '<理由>'" in r3['message'], f'守りに止められた窓が立て直す口を、 断る文に書く {r3}')
+        same = put(Path(td).resolve() / 'same' / 'a-guard.py', 'old\n')
+        r3b = one('a-guard.py の候補を当ててよいですか', candidates=[f'work:hooks/a-guard.py={same}'], keys=['session:boss#same'])
+        check(r3b['status'] == 'refused' and '残らない' in r3b['message'] and '--denied' not in r3b['message'],
+              f'もう当たっている file だけなら、 立て直す口を出さない {r3b}')
         put(cand['guard'], 'new guard\n')
         ev(3, 'revise', reply_to='20000101T000001Z-claude-e00001')
         r4 = one('残りを候補のとおり当ててよいですか', keys=['request:' + rid + '#5'])
@@ -3895,6 +3978,7 @@ def _notice_cases(check, ask, clock):
                 ('asks-under-list-later', (ask_, steps + '\n\nこの順で進めてよいですか？'), 'はい'),
                 ('which-under-list', (ask_, '形は 2 つあります。\n\n1. 縦書き\n2. 横書き\n\nどちらにしますか？'), 'はい'),
                 ('asks-in-own-reply', (ask_, steps, '図の色を青に変えてよいですか？'), 'はい'),
+                ('open-under-list', (ask_, steps + '\n\n1 と 2 のどちらを先にするのがよいでしょう。'), 'はい'),
                 ('number', (steps, ask_), '1 はい'), ('all', (steps, ask_), '全部')):
             [q] = start(name, ground='outbound')
             for reply in replies:
@@ -4006,6 +4090,76 @@ def _notice_cases(check, ask, clock):
         one, two = deny('once'), deny('once')
         check('読み落としていた分をいま読んだ' in one and '読み落としていた分' not in two and '結び先が決まっていない' in two,
               '結べない発言を読み直すのは 1 回だけで、 止めの案内に戻る')
+
+
+def _desk_selftest(check):
+    """Questions put to another session's desk, positions written with a hyphen or a range, and everyday names (the shapes
+    were measured, the words are made up)."""
+    names = ['甲野']
+    for line in ('**指揮所に決めてほしいこと**', '**決めてほしいこと (指揮所へ)**: 道具を直すか', '決めてほしいこと（検収所に聞いています）: 図の注',
+                 '依頼元に決めてほしいことが 2 つ残ります。', '**雑用の指揮所が決めること**', '**指揮所へ**: 表の置き場を決めてください',
+                 '**検収で決めてほしい点**', '依頼元に決めてほしいと挙げた 2 件は、 手当て済みです。', '**検収で決めてほしい 5 点**'):
+        check(to_desk(line + '\n\n- 表の色を青にするか、 赤にするか', names), f'別の窓の役への問いと読む: {line}')
+        check(not to_desk(line + '\n\n1. 表の色を青に変えてよいですか？', names), f'役への見出しの下でも、 丁寧な問いが在れば数える: {line}')
+    for line in ('甲野さんに決めてほしいこと', '指揮所から甲野さんに決めてほしいこと', '本人に決めてほしいこと (指揮所から)',
+                 '指揮所が決めることと、 甲野さんに決めてほしいこと', '指揮所の作業で、 決めてほしいことが 1 つあります。', '検収が済みました。 どちらにするか決めてください。',
+                 '「指揮所に決めてほしいこと」 という見出しの下の案で進めてよいですか', 'この件は指揮所が決める形にしてよいですか？',
+                 '指揮所に決めてほしいこと (甲野さんにも聞きたい点を含む)',
+                 '検収所が判断する範囲を広げてよいですか。', '書記所に聞いてから当てますか？', '指揮所へ: この文面で送ってよいですか？',
+                 '次から検収係が決める、 でよいですか？', '検収で決めてほしい点を 2 つに絞りました。 どちらにしますか？',
+                 '指揮役に判断してもらう前に、 青か赤かを決めてください。', '**決めてほしいこと** (指揮所に渡す前に): 青か赤か',
+                 '指揮所に決めてほしいことは送りました。 残りの 1 つは、 青か赤かを決めてください。'):
+        check(not to_desk(line, names), f'本人への問いは、 役の語が在っても今までどおり数える: {line}')
+    with tempfile.TemporaryDirectory() as td:
+        os.environ['BOARD_ASKS_STATE_DIR'] = str(Path(td) / 'state')
+        tr, saved = Path(td) / 't.jsonl', os.environ.get('BOARD_ASKS_OWNER_NAMES')
+        os.environ['BOARD_ASKS_OWNER_NAMES'] = '甲野'
+
+        def stop(sid, reply):
+            tr.write_text('\n'.join(json.dumps(x, ensure_ascii=False) for x in (
+                {'type': 'user', 'message': {'role': 'user', 'content': 'x'}},
+                {'type': 'assistant', 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': reply}]}})) + '\n',
+                encoding='utf-8')
+            return hook_stop(None, {'session_id': sid, 'transcript_path': str(tr)}, path=Path(td) / 'asks.jsonl') or ''
+        try:
+            check(stop('d1', '**指揮所に決めてほしいこと**: 表の置き場をどこにするか') == '', '役への問いの段は差し戻さない')
+            check('の印' in stop('d2', '指揮所の件で、 甲野さんに決めてほしいことが 1 つあります。 どちらにしますか'),
+                  '本人の名の在る段は、 役の語が在っても差し戻す')
+        finally:
+            if saved is None:
+                os.environ.pop('BOARD_ASKS_OWNER_NAMES', None)
+            else:
+                os.environ['BOARD_ASKS_OWNER_NAMES'] = saved
+    ten = [f'H{k}' for k in range(1, 11)]
+    for text, n, want in (('5-2の裏面も', 1, ('none', [])), ('５－２の裏面も', 3, ('none', [])), ('12-24 に送って', 3, ('guess', [])),
+                          ('12-24 に送って', 1, ('guess', [])), ('3-1 は送って', 3, ('guess', [])), ('12-24 の表も', 1, ('none', [])),
+                          ('1-2の裏面も', 3, ('guess', [])), ('1-2', 3, ('order', ten[:2])), ('1〜2の表も', 3, ('guess', [])),
+                          ('1〜3 で', 3, ('guess', [])), ('1〜3 以外は送って', 3, ('guess', [])), ('1〜3 のうち 2 だけ送って', 3, ('guess', [])),
+                          ('1 以外は送って', 3, ('guess', [])), ('1と3以外は送って', 3, ('guess', [])), ('1 じゃなくて 2 を送って', 3, ('guess', [])),
+                          ('①を除いて送って', 3, ('guess', [])), ('H1 以外は送って', 3, ('guess', [])), ('H1 じゃなくて H2 を送って', 3, ('guess', [])),
+                          ('1 だけ送って', 3, ('order', ['H1'])), ('H2 は今週のうちに送って', 3, ('label', ['H2'])),
+                          ('1 は今日のうちに送って', 3, ('order', ['H1'])),
+                          ('1〜3 は送って', 3, ('order', ten[:3])), ('1-2 は送って', 3, ('order', ten[:2])), ('1~5は送ってよし', 1, ('order', ten[:1])),
+                          ('1-6 は送って', 3, ('guess', [])), ('3 も送って', 3, ('order', ['H3'])), ('３はメールで', 1, ('guess', [])),
+                          ('1-6 の様式も', 1, ('guess', []))):
+        r = bind(text, ten[:n], [], ten[:n], False, known=ten[:n])
+        check((r['binding'], r['labels']) == want, f'番号の範囲と、 様式の番号・日付: {text} (問い {n} つ) {r}')
+    check(about_problem('昨日の「一覧を先に。 表は後で。」 という話の続き') == '', '何の話か: 引用の中の句点は、 文の区切りに数えない')
+    check('1 文' in about_problem('昨日の表の件。 「後で」 の話もある'), '何の話か: 引用の外の句点で分かれた 2 文は、 今までどおり断る')
+    block = '名簿の並びを変えますか 〔問 H1〕\n　おすすめ: 変える'
+    for name, reply, asks_ in (('前置き', '## 決めてほしいこと\n\nこの問いは一覧に載せてあります。\n\n' + block, False),
+                               ('段なし', '## 決めてほしいこと\n\nこの問いは一覧に載せてあります。\n\n表は後で作ります。', True),
+                               ('前置きが聞く', '## 決めてほしいこと\n\n図の色を青に変えてよいですか？\n\n' + block, True)):
+        check(any(owner_ask_in(p) and not BLOCK_RE.search(p) for p in paragraphs(reply)) == asks_, f'見出しと問いの段の間の前置き: {name}')
+    st = {'H1': {'label': 'H1', 'status': 'open', 'about': '発表会の案内状の件', 'text': '案内状の宛名を直しますか', 'recommend': '直す'},
+          'H2': {'label': 'H2', 'status': 'open', 'about': '会場の業者の件', 'text': '椅子の追加を頼みますか', 'recommend': '頼む'}}
+    for text, want in (('案内状の宛名は先方がやってます。', ('none', [])), ('案内状の宛名はもう送っていました', ('none', [])),
+                       ('案内状の宛名はやって', ('content', ['H1'])), ('案内状の宛名は送ってください', ('content', ['H1'])),
+                       ('両方はい（椅子の追加は業者も同意）', ('none', [])), ('椅子の追加は業者に頼む、 よろしく', ('content', ['H2']))):
+        r = bind(text, ['H1', 'H2'], [], ['H1', 'H2'], False, known=['H1', 'H2'], asks=st)
+        check((r['binding'], r['labels']) == want, f'中身の名指しは、 報告とまとめの答えを 1 つに結ばない: {text} {r}')
+    check(about_problem('arXiv に載せた論文の訂正の件') == '' and about_problem('iPhone の通知の件') == '', '本人も使う名 (arXiv など) は断らない')
+    check('sessionId' in about_problem('arXiv の一覧の sessionId の件'), '通す名と並んでも、 作業側の識別子は断る')
 
 
 def _reword_selftest(check, ask):
@@ -4935,6 +5089,7 @@ def selftest():
         _reword_selftest(check, ask)
         _send_word_selftest(check, ask)
         _notice_selftest(check, ask)
+        _desk_selftest(check)
     finally:
         for k, v in saved.items():
             if v is None:

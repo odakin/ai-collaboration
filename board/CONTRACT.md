@@ -1548,7 +1548,13 @@ python3 board_asks.py digest --root <board> --session S
   short affirmation binds it even when the replies also hold a numbered list, unless the replies also ask something
   anywhere outside the ask block; an answer by number or "全部" next to such a list is a guess (measured: the steps in a reply eight
   minutes before the ask was shown again made "送って" a guess whose only candidate was that ask). A quantity ("2件",
-  "1つだけ") is not a position, and an affirmation binds only as a short answer on its own. A line that asks back or
+  "1つだけ") is not a position, nor are two numbers with a hyphen that cannot be a range of the questions shown, when no
+  answer word follows (a form's number or a date, "5-2の裏面も", measured: read as an answer, it stopped every sending
+  until the owner's next short yes). A range within the questions shown is all of them when an answer word follows or it
+  stands alone ("1〜3 は送って"); any other range with a hyphen, or within the questions, is a guess to confirm, and so
+  is a number, a range or a label that the next words take out or take a part of ("1〜3 以外は送って", "1 じゃなくて 2",
+  found in review: the answer was bound to the ones named). An
+  affirmation binds only as a short answer on its own. A line that asks back or
   asks to hear something again (it ends with "？" or "?", with 聞かせて・説明して・教えて・言い直して, or with ですか・
   ますか・でしょうか・かな・っけ; a trailing 笑 or bracket allowed) is not read by number, position or affirmation, and a
   line that mixes an answer and such a question binds nothing; a label written in such a line does not bind either: the
@@ -1560,7 +1566,9 @@ python3 board_asks.py digest --root <board> --session S
   open question this session showed (runs of kanji or katakana, latin words matched as whole words) binds it. Words
   of the work itself (方針・正本・確認・記録 …), words inside file names and paths, and words on two lines added
   together do not count; a message that asks anything anywhere (a question mark inside a line, ですか・っけ・〜んじゃ
-  ない) or a line that names another question by fewer words binds nothing by content, and the hook names the lines
+  ない) or a line that names another question by fewer words binds nothing by content, nor does
+  a report of what someone is doing ("先方がやってます") or an answer to all with a remark that names one ("両方はい
+  (先方も同意)": one was closed, measured), and the hook names the lines
   with an answer word that bound nothing (measured: answers that named one question by its matter bound nothing, and
   the stop stayed on; a looser first form, calibrated on past messages, also bound a long message on another matter,
   a reply made of work words and a question asking to see drafts). Anything else (an answer by number or to "all"
@@ -1641,8 +1649,12 @@ python3 board_asks.py digest --root <board> --session S
   other than the owner (a heading "<person>さんに聞くこと" over the questions the owner will put to a collaborator,
   with the list items under it; measured) when the addressee is a role word (共同研究者・共著者・依頼元 …) or a person
   with an honorific who is none of the owner's names (`board.json` `owner_names`, or env `BOARD_ASKS_OWNER_NAMES`;
-  without them a person is still counted, since the owner is called by a family name with さん too); a one-line
-  heading is read with the paragraph under it.
+  without them a person is still counted, since the owner is called by a family name with さん too); a paragraph whose
+  first line hands the question to another session's desk ("指揮所に決めてほしいこと", "決めてほしいこと (検収所へ)",
+  measured: workers' lines to the window that asked for the work), when that line does not name the owner and asks
+  nothing besides, and the paragraph holds no polite question and no question mark ("この件は指揮所が決める形にしてよいで
+  すか？" is the owner's, found in review); a one-line
+  heading is read with the paragraph under it, and over an introduction that asks nothing with the ask block after it.
 - **Labels used as numbers are sent back once**: a reply that tells the owner to answer by a label, a number or an
   ordinal (「H14 送って」 と返して / 番号で教えて / 「1 つ目」 か「2 つ目」 で), names two or more labels in a sentence
   without the content of their questions ("H3・H12・H13 は…"), or puts a label at the head of a line is sent back with
