@@ -200,18 +200,22 @@ def board_turns(root):
 
 
 WATCH_PROC = re.compile(r'^\S*[Pp]ython[0-9.]*\s+(?:-\S+\s+)*\S*board\.py\s+watch\s')
+# A watcher of another layer says which request it watches in its own command line (CONTRACT.md#declared-watcher).
+DECLARED_PROC = re.compile(r'^\S*[Pp]ython[0-9.]*\s+(?:-\S+\s+)*\S+\.py\s(?:.*\s)?--watches-request\s+\S')
 
 
 def running_watches():
     """The command lines of the board watches running on this machine: a python process whose script is board.py and
     whose first argument is `watch` (measured: a shell whose command text quoted a watch line was counted as one; the
-    macOS framework python shows as `…/Python.app/Contents/MacOS/Python`)."""
+    macOS framework python shows as `…/Python.app/Contents/MacOS/Python`). A python script of another layer that carries
+    `--watches-request <id>` counts too: it declares that a post on that request ends it."""
     p = subprocess.run(['ps', '-axww', '-o', 'command='], capture_output=True, text=True, timeout=10)
-    return [l for l in p.stdout.splitlines() if WATCH_PROC.search(l)]
+    return [l for l in p.stdout.splitlines() if WATCH_PROC.search(l) or DECLARED_PROC.search(l)]
 
 
 def watching(rid, running):
-    return any(re.search(r'--request\s+' + re.escape(rid) + r'(?:\s|$)', l) for l in running)
+    option = lambda l: '--watches-request' if DECLARED_PROC.search(l) else '--request'
+    return any(re.search(r'(?:^|\s)' + option(l) + r'\s+' + re.escape(rid) + r'(?:\s|$)', l) for l in running)
 
 
 def counterpart_live(root, agent, session, rid, events):
@@ -443,6 +447,8 @@ def _selftest():
             'answer + foreground watch → miss': ([u('go'), call('Bash'), res(asked), queued, fg], [('watch', rid)], {}),
             'a live Claude counterpart named in the output → ok': ([u('go'), call('Bash'), res(asked.replace('codex queue', 'x') + reach), call('SendMessage', {'to': 'x'})], [], {}),
             'a watch already running here → ok': ([u('go'), call('Bash'), res(asked), queued], [], {'WATCHES': lambda: [f'python3 /e/board.py watch --request {rid}']}),
+            'a watcher of another layer declares the request → ok': ([u('go'), call('Bash'), res(asked), queued], [], {'WATCHES': lambda: [f'python3 -B /l/desk.py --loop --watches-request {rid} -- r']}),
+            'a watcher that names the request only for its lease → miss': ([u('go'), call('Bash'), res(asked), queued], [('watch', rid)], {'WATCHES': lambda: [f'python3 -B /l/desk.py --loop --lease {rid} --watches-request other -- r']}),
             'the board names a live Claude counterpart → ok': ([u('go'), call('Bash'), res(asked), queued], [], {'LIVE': lambda *a: True}),
             'the request is closed → ok': ([u('go'), call('Bash'), res(asked), queued], [], {'LIVE': lambda *a: None}),
             'a watch woke and was read, not re-armed → miss': ([u('<task-notification>done</task-notification>'), call('Read'), res(woke), text('読んだ')], [('watch', rid)], {}),
@@ -453,6 +459,9 @@ def _selftest():
             WATCH_PROC.search(f'/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python /e/board.py watch --request {rid}')
         assert not WATCH_PROC.search(f"/bin/zsh -c python3 - <<'EOF' … board.py watch --request {rid}")   # a shell quoting the line
         assert watching(rid, [f'python3 /e/board.py watch --request {rid} --since E']) and not watching(rid, [f'python3 b.py watch --request {rid}x'])
+        assert DECLARED_PROC.search(f'/x/Python -B /l/desk.py --loop --watches-request {rid}') and \
+            not DECLARED_PROC.search(f'python3 -B /l/desk.py --loop --lease {rid}') and \
+            not DECLARED_PROC.search(f'/bin/zsh -c python3 /l/desk.py --watches-request {rid}')   # a shell quoting the line
         for name, (entries, want, stand) in wcases.items():
             saved = {k: globals()[k] for k in stand}; globals().update(stand)
             try:

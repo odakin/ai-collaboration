@@ -195,7 +195,11 @@ check `board-post-reach-check.py` (owner wiring) checks both halves: kind `watch
 request whose other participant is not a live Claude session here, and no watch for it started later in the turn or
 runs on this machine; kind `turn` = the board (this machine's last fetch) says the next move on an open request is this
 session's (`board.turn_rows`: the native address on the turn, the session acting under the role on the turn, or the
-requester for a submission or question on a reviewer role nobody has acted under yet), told once per post. Measured:
+requester for a submission or question on a reviewer role nobody has acted under yet), told once per post.
+<a id="declared-watcher"></a>A watcher written in another layer (one loop for a desk's whole inbox, say) counts as the
+watch of a request when its python process carries `--watches-request <id>` in its command line. Give it that option only
+when a post on the request by anyone else ends the watcher: one that knows the request only for its lease wakes on the
+clock, and a session that counts on it misses the post. Measured:
 a requester answered a Codex worker's first question with `update`, ended its turn without watching again, and the
 worker's second question waited about 85 minutes until the owner asked. In a test board, a claim's `--session-name`
 that starts with the id of a real Codex thread on this machine makes the posting output print a `codex queue` line
