@@ -30,7 +30,7 @@ You are a referee reading this manuscript for the first time. You do not know th
 
 **Stage 2 (referee review)**: write the target declaration (§0) at your first reading of the manuscript, then review it under §3–§8 and write `./REVIEW-RESULTS.md`. In the tasks marked "compare" confront your Stage 1 results with the manuscript's claims.
 
-Write every file section by section (there is an output cap per response); do not try to write everything at once. Append each finished check to its file at once and keep derivations in a file under `./notes/`: a long run can be interrupted, and the harness compacts your context more than once. After either, re-read your files instead of relying on what you remember, and look up every page number, equation number, count and converted value you quote.
+Write every file section by section (there is an output cap per response); do not try to write everything at once. The harness may also limit the length of one command: draft long report sections as files and concatenate them. Append each finished check to its file at once and keep derivations in a file under `./notes/`: a long run can be interrupted, and the harness compacts your context more than once. After either, re-read your files instead of relying on what you remember, and look up every page number, equation number, count and converted value you quote.
 
 ## 2. Stage 1 tasks (solved without opening the manuscript)
 
@@ -52,7 +52,7 @@ The model: `<copy the action / Lagrangian verbatim, with conventions (metric sig
 4. **Task D: status of `<the regime or result the proposal turns on>`** (§4).
 5. **Task E: recommended framing** (§4).
 6. **Logic and scope** (§6), **literature and data** (§7), **presentation** (§8).
-7. **Findings table**: severity (🔴 changes a conclusion / 🟠 weakens a claim / 🟡 needs fixing) / location / problem / your computation / proposed fix.
+7. **Findings table**: severity (🔴 changes a conclusion / 🟠 weakens a claim / 🟡 needs fixing) / location / problem / your computation / proposed fix. A finding that depends on a reading of a statement whose source you cannot see carries that condition in the same row.
 8. **Comparison with Stage 1**: a table of each Stage 1 conclusion against the corresponding manuscript claim, with a judgment of which is right and why.
 
 ## 4. Central claims (pre-registered rubric)
@@ -67,25 +67,30 @@ For each result the abstract and introduction announce: (a) restate the claim in
 
 `<every labelled equation, every table row, every figure, the numerical statements in the prose of the sections under emphasis>`
 
-For each approximation the text makes, evaluate its small parameter at both ends of every figure axis, at every table row and at every bound quoted, appendices included. For each figure, compare the text inside the figure file (legend, axis labels) with the caption and with the notation of the text. Where the text says that a formula is that of a cited work, compare it with the e-print source of that work.
+For each approximation the text makes, evaluate its small parameter at both ends of every figure axis, at every table row and at every bound quoted, appendices included. For each figure, compare the text inside the figure file (legend, axis labels) with the caption and with the notation of the text. Where the text says that a formula is that of a cited work, compare it with the e-print source of that work. Quoted values that sit uniformly just below your recomputation at the last digit indicate truncation; report that, not a discrepancy.
 
 ## 6. Logic and scope
 
-- Do claims exceed the scope of their derivation (general coupling vs this model; which initial states a linear treatment assumes)?
+- Do claims exceed the scope of their derivation (general coupling vs this model; which initial states a linear treatment assumes)? When the text states when a formula stops applying, evaluate that criterion over every parameter range the text uses elsewhere, and report where it is already violated.
+- A bound derived at one parameter value is not a bound over an interval: when the quantity depends steeply (for example exponentially) on the parameter, evaluate the bound at both ends of the stated interval before accepting an order-of-magnitude statement for the interval.
+- Words that stand for thresholds (remains, relevant, negligible, large): ask relative to what and above which value; if the answer depends on an initial condition or on the duration of an earlier epoch, the boundary of the region depends on it too.
 - Strong statements (never / only / cannot / whatever / throughout / at any order): can a counterexample be built (look first among the manuscript's own later equations and appendices), is it too generic, is it a tautology? For "at any order", list the orders and the approximation actually computed.
 - Very large or very small ratios, thresholds and crossings: can the number be written as a product of elementary classical probabilities, how far out in an assumed distribution does the crossing lie, and how large is an effect the manuscript sets aside at that very point?
 - Circularity or arbitrariness in benchmarks, roundings, baseline choices.
 - Are the neglected effects `<list>` treated honestly?
-- Do the rows chosen for the tables match the regimes the text defines?
+- Do the rows chosen for the tables match the regimes the text defines? Review a summary table as a separate object: for each region it states, find the computation in the body that produces its ends; a region whose ends no derivation in the body produces is a finding even when every number in the body is right.
 
 ## 7. Literature and data
 
 - Are the cited works summarized fairly (quote the passage you checked)?
 - Are the public data products used correctly (pivot scales, definitions, reproducibility of tables and figures)?
+- A value imported from a source you cannot read is still reviewable for where it is applied: check that the parameter value it was quoted for lies inside the region it is used to define, and that the epoch at which it holds is the epoch of the numbers it is compared with.
+- When the text attributes a bound to a source you cannot see but states what is bounded and by how much, search the public literature for that pair; record what you read (abstract or full text) and call the identification probable, not certain.
 - Obvious missing references: `<pick one: "search yourself, without putting the title, the authors or a sentence of the manuscript into a search" | "list them from memory and mark each one unverified">`.
 
 ## 8. Presentation
 
+- Write the readability pass before you check the manuscript against its references or run checks on its numbers: name each place where you lost the thread by page and first words, and say for each table whether it can be read alone. Many of these places later turn out to be where an assumption is missing.
 - Title and abstract vs content; overclaims; numbers in the abstract vs the body.
 - An italic sentence or paragraph right after a section heading (a summary of the section in italics) is a presentation defect: report each one as such, not only whether it matches the content. A section opens with at most a short roman sentence saying what the section does.
 - "In summary" paragraphs vs content.

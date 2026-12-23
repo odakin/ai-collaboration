@@ -18,14 +18,20 @@ Go through your findings by the numbers in `<round-1 results file>`, every one, 
 | your finding | verdict | where in the revised copy | reason |
 |---|---|---|---|
 
-verdict = one of: **fixed** / **partly fixed** / **not fixed** / **fixed, but the change introduced a new problem**. Re-derive every new formula, number and citation the revision added with your own script under `./checks/<round dir>/` (do not reuse a script whose result you are checking without re-running it on the revised copy).
+verdict = one of: **fixed** / **partly fixed** / **not fixed** / **fixed, but the change introduced a new problem** / **no longer applies**. Re-derive every new formula, number and citation the revision added with your own script under `./checks/<round dir>/` (do not reuse a script whose result you are checking without re-running it on the revised copy).
+
+"Fixed" requires recomputing the replacement, not noticing that the passage changed. Recompute every changed sentence from the governing equations; intermediate factors stored in an earlier round are part of what is rechecked. Re-run the round-1 checks that the revision now leans on, on a denser grid than before; a statement the authors may have taken from your report is tested as hard as their own. For each replacement value, list the choices it depends on (cut, conversion factor, epoch, pivot), recompute under each, and compare the spread with the stated bound. If an expression adopted from your report now carries a new name, check it against the definitions used elsewhere in the text. When an appeal to an unavailable source has been replaced by a law that follows from the text's own equations, recompute it, move it out of "unverified", and name what still comes from outside. In the reason column, say whether an item was moved forward in this revision or left untouched.
 
 ## 2. Changes not tied to your findings
 
 Read every hunk of the diff that none of your findings explains. Report new problems in a separate section, with severity as in round 1.
 Scope: <"Inconsistencies outside the changed places may also be reported." / "Report only problems in or caused by the changed places.">
 
+Before judging, compare the text layers of the two versions sentence by sentence and keep the output; an unchanged earlier verdict then carries over with that output as its basis. Map every difference in the rendered output to a source change and every added source line to the output, and say what this comparison cannot see (changes that leave the text layer alone). Re-run the document-wide checks you ran in round 1 (layout, cross-references, numbers in the abstract) on the revised copy, not only the checks tied to your findings: a local repair can move a defect elsewhere. When a summary was restructured, compare it by content: for each part of the parameter range, write what the old summary said and what the new one says. Mark each new finding as introduced by the revision or missed in round 1.
+
 ## 3. Output and return
+
+Zero is an acceptable count: if the revision introduced no error, say so with the list of what you checked. Keep severities tied to the rubric's wording for each severity; do not pad the list or promote findings as the rounds converge.
 
 Write `<round dir>/RECHECK-RESULTS.md` (new file; sections 1 and 2, then what remains unverified). Write the scripts you wrote this round and what the round lacked to `<round dir>/HANDOFF.md` (a new file, same items as the round-1 `HANDOFF.md`); do not edit the round-1 `HANDOFF.md` (the requester has already collected it, and a second collection keeps the collected copy instead of overwriting it). Then run the return command:
 
