@@ -124,7 +124,7 @@ summary: 物理主張の検証サイクル (= 生成 → 機械検査 → 独立
 
 **ルール:** 手法・対策の効果を主張したいなら、**評価基準 (指標・成功条件・判定不能条件) を実行前に事前登録**する。走らせた後に基準を選ぶと、どんな結果でも「効いた」ことにできる。基準を満たすデータが集まらない場合は「判定不能」と記録する — 記録の integrity (再現・保存一致) と手法の efficacy は別物で、前者の PASS を後者の証拠にしない (この峻別の評価 form = 日高氏講演の実演 2)。**成果物の存在も正しさの証拠にしない** — PDF ができたこと・審査を通ったことは物理・引用・新規性・再現性の証拠でない ([`convention-design-principles.md#acceptance-is-not-specification`](../../claude-config/docs/convention-design-principles.md#acceptance-is-not-specification))。改善が効くのは **AI 本体でなく手順と検査** — session を越えて persist するのはシステム改変のみ ([`convention-design-principles.md#agent-learning-illusion`](../../claude-config/docs/convention-design-principles.md#agent-learning-illusion))。
 
-**なぜ**: 対策の多くは event が稀で統計が立たない (= 判定不能で終わる公算をあらかじめ書くのが誠実)。実例: 散文エラー対策の効果判定を「次の手術 event ≥2 回で捕捉半減、6 ヶ月で event <2 なら判定不能と記録」と事前登録した。
+**なぜ**: 対策の多くは event が稀で統計が立たない (= 判定不能で終わる公算をあらかじめ書くのが誠実)。実例: 散文エラー対策の効果判定を「次の手術 event ≥2 回で捕捉半減、6 ヶ月で event <2 なら判定不能と記録」と事前登録した。記録を数えて率を出す解析で、決めた線を数より先に固定し、段ごとに開けていく手順 = claude-config [`paper-audit.md#blind-count-stages`](../../claude-config/conventions/paper-audit.md#blind-count-stages)。
 
 <a id="efficacy-proxy-receiver-side"></a>**検証 campaign の efficacy proxy は受領側が記入する (2026-09)**: 対照実験 (同じ論文を手法なしで読む) は高価なので、最も安い proxy = 「**起票者が事前に知らなかった finding の数**」を ledger の field (例: `novel_to_requester: true|false`) で数える。**書いた側 (worker) には記入させない** — 書いた本人が「新しい」と申告すると integrity 指標 (check PASS / foil FAIL) が efficacy に化ける (= write-time 自己記入の循環)。受領時に起票側が refuted / 新結果 item ごとに判定して埋め、集計は機械 (git 由来の所要時間・items/commit と同じ表に並べる)。限界も事前に書く: 起票者の「知らなかった」は主観 + 事後判定なので、傾向指標であって効果の証拠ではない。同じ理由で **所要時間は自己申告させず git timestamp から機械算出**する (初回 campaign で「≈ 6 時間」の自己申告 vs git 64 分の食い違いを実測)。
 
