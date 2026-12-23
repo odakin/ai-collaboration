@@ -208,7 +208,7 @@ class Retirement(unittest.TestCase):
         if history:
             board.run(fixture.root,'add','events');board.run(fixture.root,'commit','-qm','Historical desks')
             board.run(fixture.root,'push','-q','origin','main')
-        env={k:v for k,v in os.environ.items() if not k.startswith('AGENT_BOARD_')}
+        env={k:v for k,v in os.environ.items() if not k.startswith('AGENT_BOARD_') or k=='AGENT_BOARD_CACHE_DIR'}   # never the user's ~/.cache
         env.update(AGENT_BOARD_REVIEWER_SEPARATE='1',AGENT_BOARD_REQUEST_DESK='0',GIT_ALLOW_PROTOCOL='file',
                    PYTHONDONTWRITEBYTECODE='1',**(extra_env or {}))
         command=[sys.executable,'-B',str(board.ENGINE/'board.py'),'request','--root',str(fixture.root),

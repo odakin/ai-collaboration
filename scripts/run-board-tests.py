@@ -16,7 +16,9 @@ usage:
   --logs DIR    keep one log per class there (default: a temporary directory, kept only when something failed)
 
 Exit 0 = every class passed and the counts agree; 1 = a failure, a timeout or a count that differs; 2 = nothing to run.
-The environment is passed on, so `AGENT_BOARD_TRANSPORT=clone run-board-tests.py` runs the older transport.
+The environment is passed on, so `AGENT_BOARD_TRANSPORT=clone run-board-tests.py` runs the older transport. Only the
+board cache is not: each class gets an empty one of its own (measured: tests that set none left the cache of every
+fixture board in the user's ~/.cache/agent-board, a few per run).
 """
 from __future__ import annotations
 
@@ -63,14 +65,17 @@ def count_tests(board: Path) -> dict[str, int]:
 
 def run_class(board: Path, name: str, logs: Path, timeout: float) -> tuple[str, int, int, float, str]:
     """(name, exit code, tests that ran, seconds, the log's last lines)"""
-    start = time.time()
+    start, cache = time.time(), tempfile.mkdtemp(prefix="board-cache-")
     try:
         p = subprocess.run([sys.executable, "-B", "-m", "unittest", name], cwd=board, stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, text=True, errors="replace", timeout=timeout)
+                           stderr=subprocess.STDOUT, text=True, errors="replace", timeout=timeout,
+                           env=dict(os.environ, AGENT_BOARD_CACHE_DIR=cache))
         out, code = p.stdout, p.returncode
     except subprocess.TimeoutExpired as ex:
         got = ex.stdout or b""
         out, code = (got if isinstance(got, str) else got.decode(errors="replace")) + f"\ntimed out after {timeout:g} s", 124
+    finally:
+        shutil.rmtree(cache, ignore_errors=True)
     (logs / f"{name}.log").write_text(out, encoding="utf-8")
     ran = re.findall(r"^Ran (\d+) tests? in ", out, re.M)
     return name, code, int(ran[-1]) if ran else 0, time.time() - start, "\n".join(out.rstrip().splitlines()[-12:])
@@ -122,6 +127,15 @@ def selftest() -> int:
     checks.append(("fewer tests than the loader finds is a failure even with exit 0", code == 1 and "exit 0, ran 0 of 2" in text))
     code, text, logs = suite({"test_x.py": ok + child}, names=["x.B"])
     checks.append(("a name selects classes", code == 0 and logs == ["test_x.B"]))
+    tmp = Path(tempfile.mkdtemp(prefix="board-tests-seen-"))
+    own = ("import os, pathlib\nclass C(unittest.TestCase):\n    def test_c(self):\n"
+           "        d = pathlib.Path(os.environ['AGENT_BOARD_CACHE_DIR']); self.assertEqual(os.listdir(d), [])\n"
+           "        (d / 'x').write_text(''); pathlib.Path(%r).write_text(str(d))\n")
+    code, text, _ = suite({f"test_{n}.py": own % str(tmp / n) for n in "xy"})
+    dirs = {f.read_text() for f in tmp.iterdir()}
+    checks.append(("each class has an empty board cache of its own, removed afterwards",
+                   code == 0 and len(dirs) == 2 and not any(Path(d).exists() for d in dirs)))
+    shutil.rmtree(tmp, ignore_errors=True)
     checks.append(("no match and no tests are not a pass", suite({"test_x.py": ok}, names=["nope"])[0] == 2 and suite({})[0] == 2))
     try:
         suite({"test_x.py": "import no_such_module_here\n"}); broken = False
