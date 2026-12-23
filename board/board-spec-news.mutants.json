@@ -1,0 +1,144 @@
+{
+ "_comment": "board.py の、 依頼書に入ったほかの窓の commit を引き受け・見張り・受け取りで出す直し (CONTRACT.md#spec-news) の試験が、 直しを 1 つずつ外した版でそれぞれ落ちるか",
+ "target": "board.py",
+ "run": "python3 test_board_spec_news.py -v",
+ "fail_marker": "FAIL: ",
+ "pass_marker": "test_",
+ "mutants": [
+  {
+   "name": "自分の commit も知らせる",
+   "pairs": [
+    [
+     "        self.req,self.ws,self.own=req,ws,own\n",
+     "        self.req,self.ws,self.own=req,ws,()\n"
+    ]
+   ],
+   "expect_fail": [
+    "test_own_commit_and_unrelated_commit_are_silent"
+   ],
+   "expect_pass": [
+    "test_another_windows_commit_reaches_the_workers_watch_once"
+   ]
+  },
+  {
+   "name": "動いていなくても履歴を読む",
+   "pairs": [
+    [
+     "        if heads==self.heads: return []\n",
+     ""
+    ]
+   ],
+   "expect_fail": [
+    "test_history_is_read_only_when_a_head_moved"
+   ],
+   "expect_pass": [
+    "test_another_windows_commit_reaches_the_workers_watch_once"
+   ]
+  },
+  {
+   "name": "同じ commit を何度も知らせる",
+   "pairs": [
+    [
+     "        new=[c for c in self._changes() if c[1] not in self.seen]; self.seen|={c[1] for c in new}\n",
+     "        self.heads=None; new=[c for c in self._changes()]\n"
+    ]
+   ],
+   "expect_fail": [
+    "test_another_windows_commit_reaches_the_workers_watch_once"
+   ],
+   "expect_pass": [
+    "test_history_is_read_only_when_a_head_moved"
+   ]
+  },
+  {
+   "name": "依頼元の見張りでも読む",
+   "pairs": [
+    [
+     "            or not same_session(w.get('assigned_to'),{'agent':a.agent,'session_id':a.session})): return None\n",
+     "            ): return None\n"
+    ]
+   ],
+   "expect_fail": [
+    "test_who_gets_a_spec_watch"
+   ],
+   "expect_pass": [
+    "test_another_windows_commit_reaches_the_workers_watch_once"
+   ]
+  },
+  {
+   "name": "常駐の依頼でも読む",
+   "pairs": [
+    [
+     "    if (not req or req.get('source_policy')!='ordinary' or STANDING_LINE in (req.get('details') or '').splitlines()\n            or w.get('status') not in",
+     "    if (not req or req.get('source_policy')!='ordinary'\n            or w.get('status') not in"
+    ]
+   ],
+   "expect_fail": [
+    "test_who_gets_a_spec_watch"
+   ],
+   "expect_pass": [
+    "test_another_windows_commit_reaches_the_workers_watch_once"
+   ]
+  },
+  {
+   "name": "提出の前の変更まで受け取りで出す",
+   "pairs": [
+    [
+     "            if view.dt.datetime.fromisoformat(c[2].replace('Z','+00:00'))>at]\n",
+     "            ]\n"
+    ]
+   ],
+   "expect_fail": [
+    "test_accept_side_lists_only_what_came_after_the_submission"
+   ],
+   "expect_pass": [
+    "test_another_windows_commit_reaches_the_workers_watch_once"
+   ]
+  },
+  {
+   "name": "見張りが依頼書を見ない",
+   "pairs": [
+    [
+     "                specs=spec_watch_for(a,thread,ws)\n",
+     ""
+    ]
+   ],
+   "expect_fail": [
+    "test_watch_claim_and_accept"
+   ],
+   "expect_pass": [
+    "test_another_windows_commit_reaches_the_workers_watch_once"
+   ]
+  },
+  {
+   "name": "受け取りが依頼書を見ない",
+   "pairs": [
+    [
+     "                if after:\n                    print(f'📄",
+     "                if False:\n                    print(f'📄"
+    ]
+   ],
+   "expect_fail": [
+    "test_watch_claim_and_accept"
+   ],
+   "expect_pass": [
+    "test_another_windows_commit_reaches_the_workers_watch_once"
+   ]
+  },
+  {
+   "name": "引き受けが依頼書を見ない",
+   "pairs": [
+    [
+     "    if changes:\n        lines.append(f\"📄",
+     "    if False:\n        lines.append(f\"📄"
+    ]
+   ],
+   "expect_fail": [
+    "test_claim_shows_what_changed_before_it"
+   ],
+   "expect_pass": [
+    "test_another_windows_commit_reaches_the_workers_watch_once"
+   ]
+  }
+ ]
+}

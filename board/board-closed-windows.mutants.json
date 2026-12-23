@@ -1,0 +1,175 @@
+{
+ "_comment": "board_release_ended.py の、 閉じた窓の引き受けと file の宣言を返す判定 (CONTRACT.md#closed-window-release) の試験が、 条件を 1 つずつ外した版でそれぞれ落ちるか",
+ "target": "board_release_ended.py",
+ "run": "python3 test_board_closed_windows.py -v",
+ "fail_marker": "FAIL: ",
+ "pass_marker": "test_",
+ "mutants": [
+  {
+   "name": "process が止まっているだけの開いた窓も閉じたと読む",
+   "pairs": [
+    [
+     "    if app == 'open':\n        return False,",
+     "    if app == 'open':\n        return True,"
+    ]
+   ],
+   "expect_fail": [
+    "test_open_window_whose_process_stopped_is_not_closed",
+    "test_id_listed_twice_is_open_while_one_entry_is"
+   ],
+   "expect_pass": [
+    "test_archived_window_is_closed"
+   ]
+  },
+  {
+   "name": "生きている窓も見る",
+   "pairs": [
+    [
+     "    if state != 'ended':\n        return False,",
+     "    if False:\n        return False,"
+    ]
+   ],
+   "expect_fail": [
+    "test_live_or_unknown_window_is_not_closed"
+   ],
+   "expect_pass": [
+    "test_archived_window_is_closed"
+   ]
+  },
+  {
+   "name": "アプリに無い窓の起動の種類を見ない",
+   "pairs": [
+    [
+     "    if how and how != 'claude-desktop':",
+     "    if True:"
+    ]
+   ],
+   "expect_fail": [
+    "test_window_the_app_does_not_list"
+   ],
+   "expect_pass": [
+    "test_archived_window_is_closed"
+   ]
+  },
+  {
+   "name": "読み切れない記録を「無い」 と読む",
+   "pairs": [
+    [
+     "    return 'none' if read == len(paths) else 'unreadable'",
+     "    return 'none'"
+    ]
+   ],
+   "expect_fail": [
+    "test_unreadable_record_keeps_the_claim"
+   ],
+   "expect_pass": [
+    "test_archived_window_is_closed"
+   ]
+  },
+  {
+   "name": "窓の名の無い event も当てる",
+   "pairs": [
+    [
+     "    if len(native or '') < 8:\n        return False,",
+     "    if len(native or '') < 8:\n        return True,"
+    ]
+   ],
+   "expect_fail": [
+    "test_event_without_a_window_name_keeps_the_claim"
+   ],
+   "expect_pass": [
+    "test_archived_window_is_closed"
+   ]
+  },
+  {
+   "name": "別の機械の引き受けも候補にする",
+   "pairs": [
+    [
+     "        if a.get('agent') == 'claude' and a.get('instance') == me:\n",
+     "        if a.get('agent') == 'claude':\n"
+    ]
+   ],
+   "expect_fail": [
+    "test_other_machines_claim_is_left"
+   ],
+   "expect_pass": [
+    "test_open_window_keeps_its_claim"
+   ]
+  },
+  {
+   "name": "受け取り待ちの提出も候補にする",
+   "pairs": [
+    [
+     "STATES = ('working', 'revision', 'blocked')",
+     "STATES = ('working', 'revision', 'blocked', 'submitted')"
+    ]
+   ],
+   "expect_fail": [
+    "test_submission_waiting_for_receipt_is_left"
+   ],
+   "expect_pass": [
+    "test_open_window_keeps_its_claim"
+   ]
+  },
+  {
+   "name": "書く時の検査が、 別の機械からの返しを通す",
+   "pairs": [
+    [
+     "    if owner != (event.get('actor') or {}).get('instance'):",
+     "    if False:"
+    ]
+   ],
+   "expect_fail": [
+    "test_engine_refuses_a_release_for_an_open_window_or_from_another_machine"
+   ],
+   "expect_pass": [
+    "test_closed_windows_claim_goes_back"
+   ]
+  },
+  {
+   "name": "書く時の検査が、 閉じたかを見ない",
+   "pairs": [
+    [
+     "    if not ok:\n        return f\"返せない: 窓",
+     "    if False:\n        return f\"返せない: 窓"
+    ]
+   ],
+   "expect_fail": [
+    "test_engine_refuses_a_release_for_an_open_window_or_from_another_machine"
+   ],
+   "expect_pass": [
+    "test_closed_windows_claim_goes_back"
+   ]
+  },
+  {
+   "name": "その窓の新しい書き込みを待たない",
+   "pairs": [
+    [
+     "    return quiet or None",
+     "    return None"
+    ]
+   ],
+   "expect_fail": [
+    "test_recent_post_of_the_window_waits"
+   ],
+   "expect_pass": [
+    "test_closed_windows_claim_goes_back"
+   ]
+  },
+  {
+   "name": "宣言を返さない",
+   "pairs": [
+    [
+     "    return [last[k] for k in sorted(last)\n",
+     "    return [last[k] for k in ()\n"
+    ]
+   ],
+   "expect_fail": [
+    "test_closed_windows_declaration_goes_back_and_an_open_ones_stays"
+   ],
+   "expect_pass": [
+    "test_closed_windows_claim_goes_back"
+   ]
+  }
+ ]
+}

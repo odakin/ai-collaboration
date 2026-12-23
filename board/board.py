@@ -23,6 +23,7 @@ import board_decisions as decisions
 import window_name
 import board_receipts as receipts
 import board_same_file as same_file
+import board_release_ended as closed_windows
 import board_transport as bt
 
 ENGINE=Path(__file__).resolve().parent
@@ -60,6 +61,7 @@ DELIVER_WAIT_ENV='AGENT_BOARD_DELIVER_WAIT_S'            # the deliverer's waits
 DELIVER_LOCK_WAIT_S=600                                  # a foreground post waits this long for a running deliverer before posting out of order
 WAIT_REQUEST_MIN=15                                      # inbox/show --wait-request: how long a worker waits for its request to land (the hand-off's step 1)
 QUEUED_SUFFIX='.queued'                                  # outbox: `<event id>.queued` = saved for background delivery and not posted yet ({"seq": …} = save order)
+FOLLOWS_SUFFIX='.follows'                                # outbox: `<event id>.follows` = saved with a request that did not land; `retry` of that request posts it next
 FAILED_SUFFIX='.failed'                                  # outbox: `<event id>.failed` = the deliverer gave up on it ({"why": …, "at": …})
 DELIVER_LOCK='.deliver.lock'                             # outbox: one deliverer per board at a time (flock)
 DELIVER_LOG='deliver.log'                                # outbox: one line per delivered or failed event, and the deliverers' own output
@@ -77,6 +79,7 @@ PICKUP_RELEASE_BASES=('self','ended','owner')             # its own window (pick
 OWNER_QUOTE_MIN=6                                         # pickup --takeover: the owner's words, at least this many characters (a short "yes" matches too much)
 RELEASE_ENDED_SESSION='board-janitor'                     # the session id `release-ended` posts under (one per machine: its instance says which)
 RELEASE_ENDED_LOG='release-ended.jsonl'                   # under the board checkout's .local/: what each `release-ended` run found and did
+TOUCH_HOURS=12                                             # a path declaration older than this does not hold (--hours)
 SESSION_ENDED_QUIET_S=1800                                # a session counts as ended only after this long without a transcript write
 
 
@@ -104,9 +107,27 @@ def watch_wake(thread, seen, me, quiet, pending):
     new=[e for e in thread if e['event_id'] not in seen
          and not same_session(_actor(e),me)]
     if not new: return None
-    if all(e.get('kind') in quiet for e in new):
+    # An approval of a protected file is a note, and the worker applies on it: it wakes a watch that keeps notes quiet
+    # (measured: a submission that asked for one was watched with --quiet-kind note, and the approval stayed unread).
+    if all(e.get('kind') in quiet and (e.get('details') or '').splitlines()[:1]!=[EDIT_APPROVAL_HEAD] for e in new):
         pending.extend(new); return None
     out=pending+new; pending.clear(); return out
+
+
+def watch_command(a, *extra):
+    q=''.join(f' --quiet-kind {k}' for k in sorted(set(a.quiet_kind)))
+    return (f"python3 {ENGINE/'board.py'} watch --root {a.root} --agent {a.agent} --session {a.session}"
+            +(f" --request {a.request}" if a.request else '')+q+''.join(f' {x}' for x in extra))
+
+
+def watch_timeout_lines(a, ids, pending):
+    """What a request watch prints when --max-minutes runs out: the quiet posts it kept (a new watch starting after them
+    would never show them), and the whole command that goes on from the last post read."""
+    lines=['watch: 新しい書き込みなし (時間切れ)'] if not pending else [
+        f'watch: 時間切れ。 起きる種類の書き込みは無い。 静かに数えた {len(pending)} 件:',
+        *(f"  {e.get('kind')} {e['event_id']} {address_label(_actor(e))}: {' '.join(str(e.get('summary') or '').split())[:300]}" for e in pending)]
+    if ids: lines.append('→ 続きを見張る (background): '+watch_command(a,f'--since {ids[-1]}'))
+    return lines
 
 
 def watch_closed_line(thread, since, ids):
@@ -373,7 +394,8 @@ def watch_session(a):
                     moved=added is None or concerns_session(added,parts,me,load(sha))
                     if not moved: last_sha=sha
                 if not moved:
-                    if time.time()+NOTIFY_POLL_S>deadline: print('watch: 新しい依頼も番も来ていない (時間切れ)'); sys.exit(3)
+                    if time.time()+NOTIFY_POLL_S>deadline:
+                        print('watch: 新しい依頼も番も来ていない (時間切れ)\n→ 続きを見張る (background): '+watch_command(a)); sys.exit(3)
                     time.sleep(NOTIFY_POLL_S); continue
             note_before=repo.notified() if repo is not None else ''
             with snapshot(a.root,fresh=base is None) as root:
@@ -403,7 +425,8 @@ def watch_session(a):
             if new:
                 print('\n'.join(session_watch_report(threads,new,root=a.root,agent=a.agent,session=a.session))); return
         base=turns
-        if time.time()+a.interval>deadline: print('watch: 新しい依頼も番も来ていない (時間切れ)'); sys.exit(3)
+        if time.time()+a.interval>deadline:
+            print('watch: 新しい依頼も番も来ていない (時間切れ)\n→ 続きを見張る (background): '+watch_command(a)); sys.exit(3)
         if repo is None: time.sleep(a.interval); continue
         next_remote=time.time()+a.interval
 
@@ -631,17 +654,27 @@ def queue_event(root, event):
     m.chmod(0o600)
 
 
-LOST_POST='posting failed after three attempts'   # exhausted_post_error's opening: three pushes lost to other writers
+POST_ATTEMPTS=5                                   # pushes of one post before it counts as lost to other writers
+POST_WAIT_ENV='AGENT_BOARD_POST_WAIT_S'           # "<low>,<high>": seconds waited before the next push, times the pushes lost so far (tests: 0,0)
+LOST_POST=f'posting failed after {POST_ATTEMPTS} attempts'   # exhausted_post_error's opening
+
+
+def wait_after_lost_push(lost):
+    """Wait a random moment after the `lost`-th rejected push. Windows posting at the same time otherwise push again at
+    the same moment and lose again (measured: three pushes within seconds of each other all met `cannot lock ref`)."""
+    import random
+    lo,_,hi=(os.environ.get(POST_WAIT_ENV) or '0.5,2').partition(',')
+    time.sleep(random.uniform(float(lo),float(hi or lo))*lost)
 
 
 def lost_post(ex):
-    """Whether a post failed only because other writers' pushes came first, three times (nothing was refused)."""
+    """Whether a post failed only because other writers' pushes came first, every time (nothing was refused)."""
     return isinstance(ex,ValueError) and str(ex).startswith(LOST_POST)
 
 
 def lost_post_queues(a, cfg, *, edit=False, touch=False):
-    """Whether a foreground post that lost its three pushes goes to this machine's delivery queue instead of ending in an
-    error (CONTRACT.md#lost-post-queue). Measured: in an hour with many writers a third of the posts lost all three, a
+    """Whether a foreground post that lost its pushes, or failed on the network, goes to this machine's delivery queue
+    instead of ending in an error (CONTRACT.md#lost-post-queue). Measured (with three pushes): in an hour with many writers a third of the posts lost all three, a
     request posted in the foreground then dropped its reviewer handover (`retry` posts the request alone), and the
     deliverer that waits and tries again was already there. Not for: a reviewer's approval, which the rule guard counts
     only when its own command prints `posted` (CONTRACT.md#edit-approval); a touch, whose verdict is read right after
@@ -664,10 +697,30 @@ def queue_lost(root, events):
     if os.environ.get(DELIVER_SPAWN_ENV,'').strip()!='0': spawn_deliverer(root)
 
 
-def lost_post_lines(a, ev, handover_line=''):
+def save_followup(root, request_id, ev):
+    """Keep the event a request's own command would have posted next (its reviewer handover) beside the saved request,
+    for `retry` of that request to post after it."""
+    out=outbox_dir(root); p=out/(ev['event_id']+'.json')
+    with p.open('x',encoding='utf-8') as f: json.dump(ev,f,ensure_ascii=False,indent=2)
+    p.chmod(0o600)
+    m=out/(ev['event_id']+FOLLOWS_SUFFIX); m.write_text(request_id+'\n',encoding='utf-8'); m.chmod(0o600)
+
+
+def saved_followups(root, request_id):
+    """[(event, marker)] kept by save_followup for `request_id`, oldest first."""
+    rows=[]
+    for m in sorted(outbox_dir(root).glob('*'+FOLLOWS_SUFFIX)):
+        try:
+            if m.read_text(encoding='utf-8').strip()!=request_id: continue
+            rows.append((json.loads(m.with_suffix('.json').read_text(encoding='utf-8')),m))
+        except (OSError,ValueError): continue
+    return rows
+
+
+def lost_post_lines(a, ev, handover_line='', why=''):
     """What the poster reads after a lost post went to the queue: it is not on the board yet, do not post it again, and
     how to wait for it."""
-    lines=['delivery=queued (3 回続けてほかの投稿に先を越された = まだ掲示板に載っていない。 この機械の背景の配送係が、 間を置いて出し直す。'
+    lines=[f'delivery=queued ({why or f"{POST_ATTEMPTS} 回続けてほかの投稿に先を越された"} = 載ったと確かめられていない。 この機械の背景の配送係が、 間を置いて出し直す。'
            ' 同じ投稿を打ち直さない = 二重に載る)',f"queued {ev['event_id']}"]
     if handover_line: lines.append(handover_line)
     lines.append('→ 載ったかを確かめる (載るまで待つ。 諦めたら retry の 1 行を出す。 Claude = Bash の run_in_background):'
@@ -755,7 +808,7 @@ def _deliver_log(out, word, ev, why=''):
 
 
 def _network_failure(ex):
-    """A post that may land if tried again: a network or git failure, or three pushes lost to other writers."""
+    """A post that may land if tried again: a network or git failure, or its pushes lost to other writers."""
     s=str(ex)
     return transient_sync_error(ex) or lost_post(ex) or 'Could not resolve' in s
 
@@ -967,6 +1020,39 @@ def last_post_by(events, agent, native):
     return max(ts) if ts else None
 
 
+def window_transcripts(native):
+    """This machine's transcript files of the Claude session whose id begins with `native`."""
+    return [f for root in _session_model().projects_dirs()
+            for f in glob.glob(os.path.join(glob.escape(root),'*',glob.escape(native)+'*.jsonl'))]
+
+
+def window_closed(agent, native):
+    """(whether that window is closed on this machine, why): narrower than session_state's 'ended', since a claim taken
+    from an open window whose process only stopped is work taken away (board_release_ended.closed)."""
+    try: return closed_windows.closed(native,state=session_state(agent,native),transcripts=window_transcripts)
+    except Exception as ex: return False,f'確かめられない ({type(ex).__name__})'   # noqa: BLE001  unknown keeps the claim
+
+
+def closed_release_problem(events, same, event, now=None):
+    """Why a release of a claim, or an untouch, written for a closed window (`release-basis: ended`) may not go up, or
+    None (CONTRACT.md#closed-window-release). Checked on every attempt, by the posting machine."""
+    now=now or view.now_utc(); held=None
+    if event['kind']=='release':
+        c=reduce_workflow(same,now).get('claim')
+        if c and c['event_id']==event.get('reply_to'): held=c
+    else:
+        sid=event['actor'].get('session_id')
+        held=next((n for n in closed_windows.held_touches(same,(event['actor'] or {}).get('instance'),now,TOUCH_HOURS,
+                                                          parse_ts=view.parse_ts,none=NONE_TOUCH)
+                   if n['actor'].get('session_id')==sid),None)
+    native=holder_native((held or {}).get('actor'))
+    closed=window_closed('claude',native) if held else (False,'')
+    last=last_post_by([e for e in events if (e.get('actor') or {}).get('task')!=closed_windows.TASK],'claude',native) if held else None
+    quiet=(f'返せない: 窓 {native[:8]} の名前の書き込みが {last} にある ({SESSION_ENDED_QUIET_S//60} 分たってから)'
+           if last and (now-view.parse_ts(last)).total_seconds()<SESSION_ENDED_QUIET_S else '')
+    return closed_windows.release_problem(event,held,native=native,closed_now=closed,quiet=quiet)
+
+
 def owner_quote_found(event, quote):
     """Whether the owner said `quote` in one prompt of the transcript the release names (`owner-session`, a window on
     this machine) or else of the window posting it. False when this machine cannot read that transcript."""
@@ -1089,6 +1175,9 @@ def _validate_post(dest, event, cfg, ack_receipt=None):
         # again on every attempt by the machine posting it.
         why=pickup_release_problem(events,same,event)
         if why: raise PickupTaken(why)
+    if detail_value(event,'release-basis')==closed_windows.BASIS and (event['kind']=='release' or event.get('touches')):
+        why=closed_release_problem(events,same,event)
+        if why: raise ValueError(why)
     if event['kind']=='submit':
         current=reduce_workflow(same,view.now_utc())
         if current['claim'] is None or view.parse_ts(current['claim']['lease_until']) <= view.now_utc():
@@ -1123,12 +1212,13 @@ def lost_reason(ex):
 
 def _post_fetch(root, event, rel, *, before_push=None, landed=None, ack_receipt=None):
     """Default transport: fetch, validate against the fetched tree, add the event as one commit through the object
-    store, push; a rejected push (another writer won) fetches again and revalidates, three attempts."""
+    store, push; a rejected push (another writer won) waits a moment, fetches again and revalidates, POST_ATTEMPTS times."""
     repo=bt.Repo(root)
     rejections=[]
     encrypted='git-crypt' in run(repo.top,'check-attr','filter','--',repo.prefix+str(rel)).stdout.decode()
     text=(json.dumps(event,ensure_ascii=False,indent=2)+'\n').encode()
-    for attempt in range(3):
+    for attempt in range(POST_ATTEMPTS):
+        if rejections: wait_after_lost_push(len(rejections))
         with snapshot(root, fresh=attempt>0 or 'decision' in event, optimistic=attempt==0 and 'decision' not in event) as dest:
             if not (dest/bc.CONFIG).is_file():
                 # Fail closed: an unpushed local board.json must not decide who reads a post (measured: a migration window).
@@ -1171,7 +1261,7 @@ def _post_clone(root, event, rel, *, before_push=None, landed=None, ack_receipt=
         encrypted='git-crypt' in run(dest,'check-attr','filter','--',str(rel)).stdout.decode()
         if cfg['encryption']=='git-crypt' and not encrypted: raise ValueError('board event encryption is not configured')
         branch=cfg['branch']
-        for attempt in range(3):
+        for attempt in range(POST_ATTEMPTS):
             cfg = bc.load(dest)
             events,same,existing=_validate_post(dest,event,cfg,ack_receipt)
             if existing:
@@ -1187,6 +1277,7 @@ def _post_clone(root, event, rel, *, before_push=None, landed=None, ack_receipt=
             if pushed.returncode==0:
                 if landed is not None: landed[:]=same+[event]
                 return event['event_id']
+            if attempt+1<POST_ATTEMPTS: wait_after_lost_push(attempt+1)
             run(dest,'fetch','--quiet','origin',branch)
             # Reset only this disposable checkout, then revalidate the transition
             # against the winner. A concurrent claim cannot sneak through rebase.
@@ -1555,6 +1646,17 @@ REVIEW_INTENT=re.compile(r'(?i)盲検|査読|レビュー|blind|cold-?eyes|refer
 REVIEW_TARGET_CHECK=ENGINE.parent/'scripts'/'check-review-target.py'
 
 
+def review_words(text):
+    """[(word met, the path it sits in or '')] of REVIEW_INTENT in a request's text, for the refusal: a word met only
+    inside a path or an anchor (`#review-desk`) told the requester nothing about its own sentence (measured: requests
+    that ask for no review were refused four times, and the requester searched the prose for the word)."""
+    out=[]
+    for tok in re.split(r'[\s、。，「」『』()（）〔〕]+',text or ''):
+        m=REVIEW_INTENT.search(tok)
+        if m: out.append((m.group(0),tok if re.search(r'[/#]|\.[A-Za-z]{2,5}$|^`?role-',tok) else ''))
+    return list(dict.fromkeys(out))
+
+
 def check_review_target(a):
     """A blind review is only as blind as its target (conventions/cold-eyes-isolation.md#contamination-channels (d)).
 
@@ -1578,8 +1680,11 @@ def check_review_target(a):
         a.reference=list(dict.fromkeys([*a.reference,*targets]))
         return
     if a.agent=='human' or getattr(a,'not_blind',False): return
-    if REVIEW_INTENT.search(' '.join(x for x in (a.summary,a.acceptance) if x)):
-        raise ValueError('要約が査読に読める: 盲検なら --review-target <comment を剥がした写し>、 受け手に repo と記録を'
+    met=' '.join(x for x in (a.summary,a.acceptance) if x)
+    if REVIEW_INTENT.search(met):
+        words=review_words(met)
+        where='、 '.join(f'「{w}」'+(f' (path の中 = {p[:80]})' if p else '') for w,p in words[:4])
+        raise ValueError(f'要約が査読に読める (当たった語 = {where or REVIEW_INTENT.search(met).group(0)}): 盲検なら --review-target <comment を剥がした写し>、 受け手に repo と記録を'
                          '読ませる非盲検の検収なら --not-blind (cold-eyes-isolation.md#contamination-channels (d))')
 
 
@@ -1993,13 +2098,78 @@ def spec_changes(req, ws, *, skip=(), until=None, own_text='', own=()):
     return out
 
 
+SPEC_POLL_S=60   # watch: how often the worker's side looks whether the repositories of its spec files moved
+
+
+def spec_change_lines(changes, most=5):
+    return [f"  {p} {h} ({d[:16]})「{s}」" for p,h,d,s in changes[:most]]+([f"  ほか {len(changes)-most} 件"] if len(changes)>most else [])
+
+
+class SpecWatch:
+    """For a worker's request watch: the commits another session makes to the request's spec files (spec_files) after the
+    watch began. A commit is in no thread, so neither a watch nor `show` told the workers of one shared spec that it had
+    changed (measured: a requester's note reached some of the threads, and submissions made to the old text came back).
+    One `git rev-parse` per repository every SPEC_POLL_S; the history is read only when a HEAD moved."""
+
+    def __init__(self, req, ws, own):
+        self.req,self.ws,self.own=req,ws,own
+        self.repos=sorted({top for p in spec_files(req,ws) if (top:=self._top(p))})
+        self.heads=self._heads(); self.seen={c[1] for c in self._changes()}; self.next=time.time()+SPEC_POLL_S
+
+    @staticmethod
+    def _top(p):
+        try: rc,o=_git_out(p.parent,'rev-parse','--show-toplevel')
+        except (OSError,subprocess.SubprocessError): return ''
+        return '' if rc else o.decode('utf-8','replace').strip()
+
+    def _heads(self):
+        out=[]
+        for r in self.repos:
+            try: rc,o=_git_out(Path(r),'rev-parse','HEAD')
+            except (OSError,subprocess.SubprocessError): rc,o=1,b''
+            out.append(b'' if rc else o.strip())
+        return out
+
+    def _changes(self): return spec_changes(self.req,self.ws,own=self.own) if self.repos else []
+
+    def news(self):
+        if not self.repos or time.time()<self.next: return []
+        self.next=time.time()+SPEC_POLL_S
+        heads=self._heads()
+        if heads==self.heads: return []
+        self.heads=heads
+        new=[c for c in self._changes() if c[1] not in self.seen]; self.seen|={c[1] for c in new}
+        return new
+
+
+def spec_watch_for(a, thread, ws):
+    """The SpecWatch of a request watch, or None: only for the session the work is assigned to, while the work is with it
+    (a submission waits for its receipt: accept looks at the later commits), and not for a standing request, whose spec
+    is a rule document every session edits."""
+    w=reduce_workflow(thread,view.now_utc()); req=w.get('request')
+    if (not req or req.get('source_policy')!='ordinary' or STANDING_LINE in (req.get('details') or '').splitlines()
+            or w.get('status') not in ('requested','working','revision','blocked','stale')
+            or not same_session(w.get('assigned_to'),{'agent':a.agent,'session_id':a.session})): return None
+    try: return SpecWatch(req,ws,own_sessions(a))
+    except Exception: return None   # noqa: BLE001  the watch goes on without it
+
+
+def spec_changes_after(req, sub, ws, own):
+    """The commits made to the request's spec after its submission `sub`, by neither the submitter nor the sessions `own`."""
+    who=[((sub.get('actor') or {}).get('agent'),n) for n in [holder_native(sub.get('actor'))] if n]
+    at=view.parse_ts(sub['created_at'])
+    return [c for c in spec_changes(req,ws,skip=sub.get('deliverables') or [],own_text=sub.get('summary') or '',own=[*own,*who])
+            if view.dt.datetime.fromisoformat(c[2].replace('Z','+00:00'))>at]
+
+
 def spec_change_hint(changes):
     """The warning a submit prints when spec_changes found commits (stderr, last; the post is not stopped)."""
     if not changes: return []
     p,h,d,s=changes[0]
     more=f" ほか {len(changes)-1} 件" if len(changes)>1 else ''
     return [f"⚠️ 依頼の後に、 依頼書か依頼書が指す file が変わっている: {p} {h} ({d[:16]})「{s}」{more}。"
-            " 提出がその変更を読んだ後の形かを確かめる (読まずに出したなら、 読み直して出し直すか note で依頼元に知らせる)。"
+            " 提出がその変更を読んだ後の形かを確かめる (読まずに出したなら、 読み直して直し、 この提出に返す note で新しい commit を"
+            "名指して検収役に知らせる = 受け取り待ちの間、 2 回目の submit は載らない)。"
             " この提出の details に spec-changed-after-request の行で残した = 検収の側も読む (CONTRACT.md#submit-spec-changes)"]
 
 
@@ -2180,6 +2350,12 @@ def review_form(a, events, cfg, ev):
                for l in leftover if not re.match(r'(?:in|out)\b',l)]
     if problems:
         raise ValueError(f'accept の検収票が足りない (規則 = {rule}、 書き方 = {REVIEW_FORM_DOC}):\n  - '+'\n  - '.join(problems))
+    from board_acceptance import hand_only
+    for c in checked:
+        if hand_only(c):
+            print(f"⚠️ --checked「{c[:80]}」 は手や頭での計算だけで、 回した command も照らした file も書いていない = 後でだれも確かめ直せない。"
+                  " script にして回すか、 照らした所を書く (claude-config conventions/closing-sweep.md#unbacked-checks)。"
+                  " 警告だけで、 受け取りは止めない",file=sys.stderr)
     unshown=precedent_without_premise(decided)
     for d in unshown:
         print(f"⚠️ --decided「{d[:80]}」 の理由が前の決定の参照だけ = その決定の前提 (理由) が提出の後の状態でも成り立つかを 1 句で書く"
@@ -2194,6 +2370,11 @@ def review_form(a, events, cfg, ev):
     subs=[e for e in events if e.get('request_id')==a.request and e['kind']=='submit']
     try: ws=bc.workspace(a.root) if getattr(a,'root',None) else None
     except Exception: ws=None
+    if none_q and subs:
+        from board_acceptance import left_questions
+        for where,line in left_questions(subs[-1],ws,req['project']['key']):
+            print(f"⚠️ --no-questions なのに、 提出の{where}に決めてもらうことが書いてある:「{line[:120]}」。 後の note は受け取りの欄に残らない ="
+                  f" 仕分けて出し直すなら今 (--decided / --owner-ruling)。 警告だけで、 受け取りは止めない ({REVIEW_FORM_DOC})",file=sys.stderr)
     prior=review_prior(events,req,subs,ws)
     if prior:
         print(f'📎 先の決定 = この依頼・依頼書・成果物を引く別の thread の投稿 {len(prior)} 件 (受け取りの記録に写す):',file=sys.stderr)
@@ -2695,6 +2876,32 @@ def newer_since_submission(events, req, sub_id, poster):
             and e['thread_id'] == req['thread_id'] and not same_session(_actor(e), poster) and not engine_mark(e)]
 
 
+def claim_lines(events, claim, poster, changes=()):
+    """After a claim: the posts others added to the request before it was taken up (measured: a worker claimed on the
+    request's text and learned of a note that changed it at its submit), and for a standing request the line that waits
+    until two hours before the lease ends, on the wall clock (CONTRACT.md#lease-and-pending-reply)."""
+    req=next((e for e in events if e['event_id']==claim.get('request_id') and e['kind']=='request'),None)
+    if req is None: return []
+    # up to the claim itself, in the board's order (two machines' clocks cannot order posts)
+    upto=[]
+    for e in events:
+        if e['event_id']==claim['event_id']: break
+        upto.append(e)
+    added=newer_since_submission(upto,req,req['event_id'],poster)
+    lines=[]
+    if added:
+        lines.append(f"📝 依頼の後、 引き受ける前に足された書き込み {len(added)} 件 (読んでから始める = show --request {req['event_id']} --sync):")
+        lines+=[f"  {e['event_id']} ({e['kind']}, {address_label(_actor(e))}): {' '.join(str(e.get('summary') or '').split())[:300]}" for e in added[-10:]]
+    if changes:
+        lines.append(f"📄 依頼の後、 引き受ける前に、 依頼書か依頼書が指す file に入ったほかの窓の commit {len(changes)} 件 (今の版を読んでから始める):")
+        lines+=spec_change_lines(changes)
+    if STANDING_LINE in (req.get('details') or '').splitlines():
+        at=view.parse_ts(claim['lease_until'])-view.dt.timedelta(hours=2)
+        lines.append(f"→ 常駐の引き受けの期限 = {claim['lease_until']}。 2 時間前に起きる (background): while [ \"$(date -u +%s)\" -lt"
+                     f" {int(at.timestamp())} ]; do sleep 60; done; echo '引き受けの期限の 2 時間前 = release してすぐ claim'")
+    return lines
+
+
 def submit_base(events, req, claim_id, poster):
     """The event a submit's --ack-newer counts from (CONTRACT.md#submit-ack-newer): the claim it replies to, or the
     poster's own latest submission on that claim when it submits again after a revise (the posts before that
@@ -2783,6 +2990,15 @@ def event_from(a, events, *, ack_receipt=None):
             claims=[e for e in events if e.get('request_id')==a.request and e['kind']=='claim']
             cur=claims[-1]['event_id'] if claims else None
             raise ValueError(f'{a.command} needs --reply-to <your current claim, not the request>'+(f': the latest claim is {cur}' if cur else ': no claim yet'))
+        if a.command=='submit':
+            # said first: --ack-newer cannot make a second submission land (measured: the refusal asked for it, the worker
+            # posted again with it, and only then read `already submitted`)
+            now_state=reduce_workflow([e for e in events if e['project']['key']==pk and e['thread_id']==tid],view.now_utc())
+            if now_state.get('status')=='submitted' and same_session(_actor(now_state.get('claim')),(a.agent,a.session)):
+                sub=now_state['submission']['event_id']
+                raise ValueError(f'already submitted: 提出 {sub} が受け取りを待っている = 2 回目の submit は載らない (--ack-newer を足しても同じ)。'
+                                 f' 成果物を直したら commit して、 note --request {a.request} --reply-to {sub} で新しい commit を名指し、'
+                                 ' 検収役に 1 行伝える (CONTRACT.md#notes-in-views)')
         if a.command in ACK_KINDS:
             ack_lines=ack_newer_lines(a.command, events, req, a.reply_to, (a.agent, a.session),
                                       getattr(a, 'ack_newer', []), receipt=ack_receipt)
@@ -2984,6 +3200,19 @@ DIALOGUE_ASK=(" Research and drafting questions are this window's work with the 
     " here for a tool permission prompt only if a step that is yours needs one.")
 
 
+def locate_spec(spec, project=None, source=None, ws=None):
+    """The spec as an absolute path when it names a file here: a reference is written relative to its project's checkout,
+    and the worker's window starts in the workspace (measured: two workers in one session looked for `plans/<spec>.md`
+    in the wrong place, and the requester typed the checkout's path by hand). A link, a commit and a path that names no
+    file here (another machine's) stay as written."""
+    if not spec or '://' in spec: return spec
+    path,sep,anchor=spec.partition('#')
+    if Path(os.path.expanduser(path)).is_absolute(): return spec
+    for base in (source,Path(ws)/project if ws and project else None,ws):
+        if base and (Path(base)/path).is_file(): return str((Path(base)/path).resolve())+sep+anchor
+    return spec
+
+
 def handoff_text(root, role, request_id, spec, model, effort, surface='background', project=None, policy=None, reason=None, worktree=False, source=None, dialogue=False, stage='other'):
     """What a worker window starts from (CONTRACT.md#worker-handoff-text): role, request, spec, the model and effort it
     must run on, and the first two steps. Written to a file and passed to the CLI whole, so quoting never bites.
@@ -3001,6 +3230,7 @@ def handoff_text(root, role, request_id, spec, model, effort, surface='backgroun
     not to ask the owner in its window and to apply guard-stopped files there, while the window is where the owner
     discusses the research and the conductor does the files, Git and records (measured: a dialogue window moved material
     into a repository, committed, pushed and reported the post-commit check to the owner)."""
+    spec=locate_spec(spec,project,source,bc.workspace(root))
     floor,_=claude_floor(model)
     target=(f"the newest {model} ({floor} when this was written) or a newer {model}" if floor else model)
     run=(f" This window must run on {target}"+(f" at {effort} effort" if effort else '')
@@ -4476,7 +4706,7 @@ def post_request_note(a, request_id, summary, label='起動の記録', details=N
         # the rule guard dates a reviewer's work from the pickup's own `posted` line (CONTRACT.md#edit-approval).
         mark=summary.startswith(PICKUP+' ')
         again='--takeover は済んだ = 付けずに、 同じ pickup' if mark and getattr(a,'takeover',None) else '同じ pickup'
-        raise ValueError(f'{label}が、 3 回続けてほかの投稿に先を越されて載らなかった。 送信箱に控えが無いので retry では送れない ='
+        raise ValueError(f'{label}が、 {POST_ATTEMPTS} 回続けてほかの投稿に先を越されて載らなかった。 送信箱に控えが無いので retry では送れない ='
                          f' {again} をもう一度打つ'+(' (載るまで、 引き受けは決まっていない)' if mark else '')+'。'+lost_reason(exc)) from exc
     print('posted '+done+f' ({label})')
 
@@ -4524,6 +4754,21 @@ def cmd_pickup(a):
         print(ex); raise SystemExit(2)
 
 
+def own_window_name(a):
+    """The session name of a request, claim, release, submit or blocker posted under a role id without --session-name: this window's
+    native id from its environment (Claude: the first 8 characters; Codex: the whole id), or None. Measured: a worker that
+    took its claim back by the role id alone left the name empty, and the check before closing the window could not tell
+    that the claim was the window's own; a request posted under a role id could not be withdrawn by the window that made
+    it (CONTRACT.md#requester-withdraw). Only these posts: a tool that posts under a desk's role id from
+    another window must not make that window look like the desk (CONTRACT.md#approver-role-check)."""
+    if a.command not in ('request','claim','release','submit','blocker') or not is_role(a.session or ''): return None
+    if a.agent=='codex':
+        sid=os.environ.get('CODEX_THREAD_ID') or ''
+        return sid if re.fullmatch(CODEX_NATIVE_ID,sid) else None
+    sid=os.environ.get('CLAUDE_CODE_SESSION_ID') or ''
+    return sid[:8] if a.agent=='claude' and re.match(r'[0-9a-f]{8}-',sid) else None
+
+
 def ended_poster(a):
     """The native id a new mark (pickup, claim, touch) would be written under that this machine's record says has
     ended, or '': the window running this command (CLAUDE_CODE_SESSION_ID, inherited by its background jobs), the
@@ -4538,9 +4783,33 @@ def ended_poster(a):
     return ''
 
 
+def closed_window_rows(a, events, me, now, write):
+    """release-ended, after the pickups: hand back the live work claims and the path declarations of this machine's closed
+    windows (board_release_ended.py, CONTRACT.md#closed-window-release). Returns the log rows."""
+    rows=[]
+    def one(held, row, build):
+        native=holder_native(held['actor'])
+        ok,why=window_closed('claude',native)
+        if not ok: return
+        row=dict(row,at=view.iso_z(now),holder=native,why=why)
+        if not write: rows.append(dict(row,action='record-only')); return
+        t,_=view.build_template(kind='update',project=held['project']['key'],thread=held['thread_id'],task=closed_windows.TASK,
+                                agent='claude',repo=held['project'].get('repo'),restricted=False,lease_hours=0,summary=None,
+                                now=view.now_utc())
+        try: post(a.root,build(t,held,native,me,why)); rows.append(dict(row,action='released'))
+        except Exception as ex: rows.append(dict(row,action=f'refused: {ex}'))   # noqa: BLE001  one refusal does not stop the rest
+    for req,claim in closed_windows.live_claims(events,me,now,reduce_workflow=reduce_workflow,parse_ts=view.parse_ts):
+        one(claim,{'request':req['event_id'],'project':req['project']['key'],'claim':claim['event_id']},closed_windows.release_event)
+    for n in closed_windows.held_touches(events,me,now,TOUCH_HOURS,parse_ts=view.parse_ts,none=NONE_TOUCH):
+        one(n,{'request':f"thread {n['project']['key']}/{n['thread_id']}",'project':n['project']['key'],'touch':n['event_id']},
+            closed_windows.untouch_event)
+    return rows
+
+
 def cmd_release_ended(a):
     """`release-ended`: on this machine, end the pickups of this machine's windows that have ended (the holder's
-    machine is the only one that can tell, CONTRACT.md#pickup-release). Each run appends what it found and did to
+    machine is the only one that can tell, CONTRACT.md#pickup-release), then hand back the work claims and the path
+    declarations of its closed windows (closed_window_rows). Each run appends what it found and did to
     <root>/.local/release-ended.jsonl. It writes release notes only once --write-after has passed; before that (or
     without it) it records the candidates only, so a wrong reading shows in the log before it touches the board."""
     import copy
@@ -4576,6 +4845,7 @@ def cmd_release_ended(a):
             rows.append(dict(row,action='released'))
         except Exception as ex:
             rows.append(dict(row,action=f'refused: {ex}'))
+    rows+=closed_window_rows(a,events,me,now,write)
     log=Path(a.root)/'.local'/RELEASE_ENDED_LOG
     try:
         log.parent.mkdir(parents=True,exist_ok=True)
@@ -4584,7 +4854,9 @@ def cmd_release_ended(a):
             fh.write(json.dumps({'at':view.iso_z(now),'run':'write' if write else 'record-only','instance':me,'candidates':len(rows)},ensure_ascii=False)+'\n')
     except OSError as ex:
         print(f'⚠️ 記録を書けない ({log}): {ex}',file=sys.stderr)
-    for r in rows: print(f"{r['action']}: {r['project']} {r['request']} の印 {r['pickup']} (窓 {r['holder'][:8]})")
+    for r in rows:
+        what=next(f'{w} {r[k]}' for k,w in (('pickup','印'),('claim','引き受け'),('touch','file の宣言')) if r.get(k))
+        print(f"{r['action']}: {r['project']} {r['request']} の{what} (窓 {r['holder'][:8]})")
     print(f"release-ended: {'書く' if write else '記録だけ'}、 候補 {len(rows)} 件 ({me})")
 
 
@@ -4640,6 +4912,7 @@ def cmd_launch(a):
     argv,line,_=codex_plan(a.root,asg['session_id'],a.request,spec,f,project=a.project,policy=a.policy,source=getattr(a,'source',None),
                            title=f.get('title') or summary_title(req.get('summary'),a.policy,title_fallback(a.root)) or None)
     print('→ 起こす: '+line)
+    if a.preview: return
     run_codex_launch(a,a.request,argv,dict(os.environ))
 
 
@@ -4764,7 +5037,7 @@ def launch_claude_role(a, req, events, asg=None):
                                     model_quote=a.model_quote,dialogue=dialogue,stage=request_stage(req.get('details')),background_quote=background_quote)
     print(f'→ 既にある依頼 {a.request} の worker を起こす 1 行 (掲示板には何も書いていない):\n  {line}')
     if os.environ.get(LAUNCH_REMOTE_CONTROL_ENV,'').strip()!='follow': print(UNLISTED_NOTE)
-    if a.launch: print('→ 起動した: '+launch(argv,env,cwd=bc.workspace(a.root)).replace('\n','\n  '))
+    if a.launch and not a.preview: print('→ 起動した: '+launch(argv,env,cwd=bc.workspace(a.root)).replace('\n','\n  '))
 
 
 def launch_now(a, audience):
@@ -4907,7 +5180,10 @@ def cmd_init(a, ap):
             url=(url[:-4] if url.endswith('.git') else url) or '<https URL of this engine>'
             print(f"→ collaborators need this engine next to their checkout; let the project clone and update it at session start "
                   f"(claude-config conventions/shared-repo.md#sibling-repo-auto-clone): python3 <claude-config>/scripts/install-collaborator-check.py "
-                  f"install {top} --item 'repo {here.name} {url} AI_COLLABORATION_DIR -- the board engine'")
+                  f"install {top} --item 'repo {here.name} {url} AI_COLLABORATION_DIR -- the board engine'"
+                  f" --item 'board {Path(os.path.realpath(root)).relative_to(top)} AI_COLLABORATION_DIR -- 掲示板の対応待ち'"
+                  " (the second item shows the board's waiting requests when a session opens; without it a collaborator's session"
+                  " never reads the board)")
     else:
         print('→ the directory is not in a Git repository yet: create or clone the repository whose members are this board\'s readers')
 
@@ -5102,6 +5378,29 @@ def wrap_duty_line(w, as_reviewer):
             f' この窓 = {mine})。 次: {nxt}。')
 
 
+LATE_NOTE_H=48     # inbox: a note added to a closed request is shown this long
+LATE_NOTE_MAX=10   # ... at most this many, newest first; the rest as a count
+
+
+def late_notes(threads, me, now):
+    """inbox lines: notes another session added to a request `me` took part in after it was accepted or withdrawn. No
+    view shows a closed request, and its watch has ended (measured: an answer "could not be done" on an accepted
+    request was found only when the owner asked)."""
+    out=[]
+    for (pk,tid),t in sorted(threads.items()):
+        w=t.get('workflow') or {}; evs=t.get('events') or []
+        if w.get('status') not in {'accepted','abandoned'} or not evs: continue
+        if (now-view.parse_ts(evs[-1]['created_at'])).total_seconds()>LATE_NOTE_H*3600: continue
+        if not any(same_session(w.get(k),me) for k in ('requester','assignee','reviewer')): continue
+        end=max((i for i,e in enumerate(evs) if e.get('kind') in ('accept','abandoned')),default=len(evs))
+        for e in evs[end+1:]:
+            if (e.get('kind')=='note' and not same_session(_actor(e),me) and not engine_mark(e)
+                    and (now-view.parse_ts(e['created_at'])).total_seconds()<=LATE_NOTE_H*3600):
+                out.append((e['created_at'],f"📎 {pk}/{tid} [{w.get('label')}] {e['event_id']} {_who(_actor(e))}: {' '.join(str(e.get('summary') or '').split())[:200]}"))
+    out=[line for _,line in sorted(out,reverse=True)]
+    return out[:LATE_NOTE_MAX]+([f'   ほか {len(out)-LATE_NOTE_MAX} 件 (show --request <id> で読む)'] if len(out)>LATE_NOTE_MAX else [])
+
+
 def inbox_show(a, root, *, board_name=None, collect=None):
     """inbox / show for one board. `collect` (a list) gathers rows across boards instead of printing."""
     board_root=root
@@ -5238,10 +5537,41 @@ def inbox_show(a, root, *, board_name=None, collect=None):
             if any(same_session(w.get(k),me) for k in ('requester','assignee','reviewer')):
                 mine.append(f"⏳ {pk}/{tid} [{w.get('label')}] waiting on {address_label(w.get('waiting_on'))} — {w.get('title') or ''}")
         if mine: print('自分が関与する進行中 (対応は相手側):'); print('\n'.join(mine))
+        late=late_notes(all_threads,me,now)
+        if late: print(f'終わった依頼に後から付いた書き込み ({LATE_NOTE_H} 時間以内。 返事が要るかを読む):'); print('\n'.join(late))
+
+
+def expand_args_file(argv):
+    """argv with every `--args-file <file>` replaced by the options in it: a JSON object {"--summary": "…",
+    "--checked": ["…", "…"], "--no-questions": true} (a list = the option once per item, true = a flag, false or null =
+    left out). For a receipt or a submission whose text is longer than a command line should be (measured: review desks
+    wrote a throwaway script each time to pass theirs). Not for approve-edit: the rule guard counts only the arguments it
+    can read in the command itself (CONTRACT.md#edit-approval)."""
+    out=[]; i=0
+    while i<len(argv):
+        word=argv[i]; name,eq,val=word.partition('=')
+        if name!='--args-file': out.append(word); i+=1; continue
+        if not eq:
+            if i+1>=len(argv): raise ValueError('--args-file needs a file')
+            val=argv[i+1]; i+=1
+        i+=1
+        if 'approve-edit' in argv: raise ValueError('approve-edit は --args-file を使わない: 守りの道具は command に書かれた引数だけを数える (CONTRACT.md#edit-approval)')
+        try: d=json.loads(Path(os.path.expanduser(val)).read_text(encoding='utf-8'))
+        except ValueError as ex: raise ValueError(f'--args-file {val}: JSON として読めない ({ex})') from ex
+        if not isinstance(d,dict) or not all(isinstance(k,str) and re.fullmatch(r'--[a-z][a-z-]*',k) for k in d):
+            raise ValueError(f'--args-file {val}: {{"--option": 値}} の形の JSON object を書く')
+        for k,v in d.items():
+            for x in (v if isinstance(v,list) else [v]):
+                if x is True: out.append(k)
+                elif x is False or x is None: continue
+                elif isinstance(x,(str,int,float)): out.append(f'{k}={x}')
+                else: raise ValueError(f'--args-file {val}: {k} の値は文字列か数か true (並べるなら list)')
+    return out
 
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--args-file',metavar='JSON',help='more options from a file: {"--summary": "…", "--checked": ["…","…"], "--no-questions": true} (not for approve-edit)')
     ap.add_argument('command',choices=sorted(KINDS|{'inbox','show','retry','deliver','sessions','watch','touch','untouch','touching','boards','init','launch','pickup','release-ended','approve-edit','edit-approvals','codex-reconcile','git-preflight'}))
     ap.add_argument('--root',type=Path,help='the board directory (holds board.json and events/)')
     ap.add_argument('--direction-digest', help='digest of the existing, case-specific direction scope')
@@ -5366,7 +5696,7 @@ def main():
                     f'{DEFAULT_REVIEWER_ENV} with <project> on an owner board). A role id outlives this session; posted as a reviewer handover right after the request')
     ap.add_argument('--reviewer-agent',choices=('claude','codex','other'),
                     help='ordinary request: product of the independent full native ID supplied with --reviewer')
-    ap.add_argument('--max-minutes',type=float,default=240,help='watch: give up after this long (exit 3)')
+    ap.add_argument('--max-minutes',type=float,default=720,help='watch: give up after this long (exit 3; each end wakes the session once, and its requester too)')
     ap.add_argument('--since',help='watch --request: treat events after this event id as new (resume after a restart)')
     ap.add_argument('--quiet-kind',action='append',default=[],choices=sorted(KINDS),
                     help='watch --request: event kind that does not end the watch (repeatable, e.g. note); shown with the next'
@@ -5387,7 +5717,7 @@ def main():
     ap.add_argument('--date-from',help='edit-approvals: first day (YYYY-MM-DD, UTC)')
     ap.add_argument('--date-to',help='edit-approvals: last day (YYYY-MM-DD, UTC)')
     ap.add_argument('--wait',action='store_true',help='touching --path: return only when no earlier session holds the paths (background)')
-    a=ap.parse_args()
+    a=ap.parse_args(expand_args_file(sys.argv[1:]))
     if a.reviewer_agent and (a.command!='request' or a.policy!='ordinary' or a.routine_receipt or a.decision_for
                              or not routes.UUID.fullmatch(a.reviewer or '') or a.reviewer in (a.to_session,a.session)
                              or not routes.UUID.fullmatch(a.to_session or '')):
@@ -5534,7 +5864,12 @@ def main():
     a.root=bc.resolve(a.root,a.board)
     ws=touch_base(a.root)
     if a.command=='launch':
-        cmd_launch(a); return
+        # --preview: shown, nothing written or started (measured: a Codex worker was started by a launch typed as a preview)
+        _OUTBOX['dry']=bool(a.preview)
+        try: cmd_launch(a)
+        finally: _OUTBOX['dry']=False
+        if a.preview: print('  (preview = 起こしていない。 上の hand-off 文・引数・起動の記録も書いていない)')
+        return
     if a.command=='codex-reconcile':
         cmd_codex_reconcile(a); return
     if a.command=='pickup':
@@ -5588,7 +5923,14 @@ def main():
         # CPU seconds, measured, and with many sessions posting the branch moves every minute). `moved` stays set until
         # a fetch succeeds, so a failed sync is retried. The clone transport reads every interval.
         repo=bt.Repo(a.root) if bt.transport()!='clone' else None; last_remote=last_note=None; next_remote=0.0
-        last_tree=None; moved=False
+        last_tree=None; moved=False; ids=[]; specs=None
+        def spec_news():
+            """Print the new commits to the request's spec and return True, or False."""
+            new=specs.news() if specs else []
+            if new:
+                print('\n'.join([f'📄 依頼書か依頼書が指す file に、 ほかの窓の commit が {len(new)} 件入った (読み直してから続ける):',*spec_change_lines(new),
+                                 '→ 続きを見張る (background): '+watch_command(a,*([f'--since {ids[-1]}'] if ids else []))]))
+            return bool(new)
         # A request saved here and still in this machine's delivery queue is waited for locally (no network); when the
         # deliverer gave up on the request or on its follow-ups (the reviewer handover), the watch says so and ends:
         # that exit is how a requester hears of a failed background delivery (CONTRACT.md#background-delivery).
@@ -5613,7 +5955,8 @@ def main():
                         last_remote=sha
                         moved=repo.subtree(sha,watch_thread_dir(key))!=last_tree
                     if not moved:
-                        if time.time()+NOTIFY_POLL_S>deadline: print('watch: 新しい書き込みなし (時間切れ)'); sys.exit(3)
+                        if spec_news(): return
+                        if time.time()+NOTIFY_POLL_S>deadline: print('\n'.join(watch_timeout_lines(a,ids,pending))); sys.exit(3)
                         time.sleep(NOTIFY_POLL_S); continue
                 note_before=repo.notified() if repo is not None else ''; read_t0=time.time()
                 with snapshot(a.root,fresh=key is None) as root:
@@ -5646,14 +5989,17 @@ def main():
                 closed=watch_closed_line(thread,a.since,ids)
                 if closed: print(closed); return
                 seen=set(ids[:ids.index(a.since)+1]) if a.since else set(ids)
+                specs=spec_watch_for(a,thread,ws)
             new=watch_wake(thread,seen,me,quiet,pending)
             if new:
                 print('\n'.join(watch_report(key,new,thread,me,root=a.root,agent=a.agent,session=a.session,
                                               request=a.request,quiet=quiet)))
                 return
             seen.update(ids)
-            if time.time()+a.interval>deadline: print('watch: 新しい書き込みなし (時間切れ)'); sys.exit(3)
-            if repo is None: time.sleep(a.interval); continue
+            if time.time()+a.interval>deadline: print('\n'.join(watch_timeout_lines(a,ids,pending))); sys.exit(3)
+            if repo is None:
+                if spec_news(): return
+                time.sleep(a.interval); continue
             next_remote=time.time()+a.interval   # just read: the next remote check is a full interval away; the note is polled meanwhile
     if a.command=='sessions':
         with snapshot(a.root) if a.sync else contextlib.nullcontext(a.root) as root:
@@ -5786,8 +6132,11 @@ def main():
         # it landed: the deliverer's record of giving up on it no longer says anything true (a watch would end on it)
         (outbox/(a.event_id+FAILED_SUFFIX)).unlink(missing_ok=True)
         (outbox/(a.event_id+QUEUED_SUFFIX)).unlink(missing_ok=True)
+        for fev,mark in saved_followups(a.root,a.event_id):   # what the failed command would have posted next
+            print('posted '+post(a.root,fev)+f" ({fev['kind']} = この依頼の続き)"); mark.unlink(missing_ok=True)
         return
     labels={}
+    if not a.session_name and a.policy!='encrypted-metadata-only': a.session_name=own_window_name(a)
     own_address=(a.session,a.session_name); standing_receipt=None; withdraw_by=None
     for attempt in range(2):
       # A post's own read is optimistic (no fetch when this machine fetched or pushed within OPTIMISTIC_S); an event
@@ -5850,7 +6199,16 @@ def main():
             if ev['kind']=='accept' and a.policy=='ordinary' and cfg.get('audience')=='owner':
                 unused=accept_approval_lines(a,events,ws)
                 if unused: ev['details']='\n'.join(x for x in (ev.get('details'),*unused) if x)[:4000]
-            elif ev['kind']=='revise' and a.policy=='ordinary':
+            if ev['kind']=='accept' and a.policy=='ordinary':
+                try:
+                    areq=next(e for e in events if e['event_id']==a.request and e['kind']=='request')
+                    asub=next(e for e in events if e['event_id']==a.reply_to and e['kind']=='submit')
+                    after=spec_changes_after(areq,asub,ws,own_sessions(a))
+                except Exception: after=[]   # noqa: BLE001  a notice never stops a receipt
+                if after:
+                    print(f'📄 この提出の後に、 依頼書か依頼書が指す file に入った commit {len(after)} 件 (提出はこれを読んでいない = 受け取ってよいかを見る。'
+                          ' 警告だけで、 止めない):\n'+'\n'.join(spec_change_lines(after)),file=sys.stderr)
+            if ev['kind']=='revise' and a.policy=='ordinary':
                 mark=standing_mark_line(a,events)
                 if mark: ev['details']='\n'.join(x for x in (ev.get('details'),mark) if x)[:4000]
             view.assert_writable(events, ev['project']['key'], ev['thread_id'], ev['event_id'])
@@ -6044,20 +6402,34 @@ def main():
         mark_review_desk(a,a.root,review_desk_role(a,events))
     queues=lost_post_queues(a,cfg,edit=bool(edit_cmd),touch=bool(touch_cmd))
     try: done=post(a.root,ev,landed=landed,ack_receipt=ack_receipt)
-    except ValueError as exc:
-        if not lost_post(exc): raise
+    except (ValueError,OSError,subprocess.SubprocessError) as exc:
+        # A git that ran out of time or lost the network drops a request's handover just as three lost pushes did, and may
+        # have landed the event: the deliverer posts an event that is already on the board once (post returns its id).
+        if not _network_failure(exc): raise
+        if edit_cmd and not lost_post(exc): raise
         if edit_cmd:
-            raise ValueError('検収係の承認が、 3 回続けてほかの投稿に先を越されて載らなかった。 retry では送れない ='
+            raise ValueError(f'検収係の承認が、 {POST_ATTEMPTS} 回続けてほかの投稿に先を越されて載らなかった。 retry では送れない ='
                              f' 同じ approve-edit をもう一度打つ (規則 = {EDIT_APPROVAL_DOC})。'+lost_reason(exc)) from exc
-        if not queues: raise
         hev=reviewer_handover_event() if a.command=='request' and reviewer else None
+        if not queues:
+            if hev:
+                save_followup(a.root,ev['event_id'],hev)
+                print(f"ℹ️ 検収役の引き継ぎ {hev['event_id']} も送信箱に残した = 依頼を retry で送り直すと、 続けて送る",file=sys.stderr)
+            raise
         queue_lost(a.root,[ev]+([hev] if hev else []))
-        print('\n'.join(lost_post_lines(a,ev,reviewer_line('queued',hev['event_id']) if hev else '')))
+        print('\n'.join(lost_post_lines(a,ev,reviewer_line('queued',hev['event_id']) if hev else '',
+                                        *(() if lost_post(exc) else (f'通信の失敗 ({type(exc).__name__})',)))))
         return
     print('posted '+done)
     print('Local view is a snapshot; use inbox --sync to read the latest remote state.')
     state=request_state_line(reduce_workflow(landed or same+[ev],view.now_utc()))
     if state: print(state)
+    if ev['kind']=='claim' and a.policy=='ordinary':
+        try:
+            who=own_sessions(a); creq=next(e for e in same if e['event_id']==a.request and e['kind']=='request')
+            changed=[] if STANDING_LINE in (creq.get('details') or '').splitlines() else spec_changes(creq,ws,own=who)
+        except Exception: changed=[]   # noqa: BLE001  a notice never stops a claim
+        for line in claim_lines(landed or same+[ev],ev,(a.agent,a.session),changed): print(line)
     if touch_cmd:
         # Read again after the post: two sessions that declared one file within seconds learn here who came first.
         with snapshot(a.root) as root: events=read(root)
@@ -6081,7 +6453,7 @@ def main():
             try:
                 reviewer_event=post(a.root,hev)
             except (ValueError, OSError, subprocess.SubprocessError) as exc:
-                if queues and lost_post(exc):
+                if queues and _network_failure(exc):
                     # the request is on the board: its handover follows from the queue, and the command goes on
                     queue_lost(a.root,[hev]); reviewer_event=None
                 elif not (a.reviewer_agent or reviewer_binding):
@@ -6090,7 +6462,7 @@ def main():
                     raise ValueError(f"request {ev['event_id']} was published; reviewer handover {hev['event_id']} is unconfirmed. "
                                      f"Inspect this request with show --sync. Recheck the receiver and finish its handover before launch. {exc}") from exc
             print(reviewer_line('posted',reviewer_event) if reviewer_event else
-                  reviewer_line('queued',hev['event_id'])+'\n  (3 回続けてほかの投稿に先を越された = 背景の配送係が出し直す。 打ち直さない)')
+                  reviewer_line('queued',hev['event_id'])+'\n  (押し負けか通信の失敗 = 背景の配送係が出し直す。 打ち直さない)')
         plan=announce_launch(a,ev,cfg['audience'])
         if plan and launch_now(a,cfg['audience']):
             if getattr(a,'_codex_launch',False): run_codex_launch(a,ev['event_id'],*plan)

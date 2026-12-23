@@ -14,7 +14,7 @@ how to write it.
 
 What it flags (in --acceptance only):
 - a page count term (頁数, ページ数, 総頁数, page count, number of pages) with no value next to it: no number of pages
-  ("27 頁", "page count 12"), no limit word (上限, 以内, 以下, limit, at most, ...), no "report only" word (報告だけ,
+  ("30 頁", "page count 12"), no limit word (上限, 以内, 以下, limit, at most, ...), no "report only" word (報告だけ,
   参考, report only, ...) and no "do not check" word (見ない, 使わない, not a gate, ...);
 - an overfull / underfull term with no "report only" word, no "do not check" word and no final-pass word (final pass,
   投稿直前, 投稿前の清掃, ...). "overfull 0" is flagged too: it has a value, but overfull boxes are not a gate before the
@@ -27,8 +27,10 @@ Rule the notice points to = conventions/edit-intent-record.md#page-count-not-a-g
     python3 board_acceptance.py --check '<acceptance text>'     # print the notice (or nothing) for one text
 """
 import argparse
+from pathlib import Path
 import re
 import sys
+import tempfile
 
 RULE = 'ai-collaboration conventions/edit-intent-record.md#page-count-not-a-gate'
 
@@ -101,6 +103,56 @@ def acceptance_value_note(acceptance, rule=RULE):
     return ': '.join(parts[:1]) + ' — ' + '。 '.join(parts[1:]) + f" (規則 = {rule})"
 
 
+# ---- questions a submission left (accept --no-questions, CONTRACT.md#accept-review-form)
+ASKS = re.compile(r'(?:決めて|判断して|選んで)(?:もらう|ほしい|欲しい|いただく|いただきたい|ください)')
+NO_ASKS = re.compile(r'(?:無い|ない|なし|無し|ありません|0 ?件|(?i:\bnone\b))')
+HEADING = re.compile(r'^#{1,6}\s')
+LEFT_READ_CHARS = 300_000
+
+
+BY_HAND = re.compile(r'(?:手|頭|暗算|筆算|頭の中|自分)(?:で|の)?\s*(?:計算|検算|数え|確かめ|照合)|(?i:\bby hand\b|\bin my head\b)')
+BACKED = re.compile(r'[/`]|\.[A-Za-z]{1,5}\b|\b[0-9a-f]{7,40}\b')   # a path, a command, a file name, a commit
+
+
+def hand_only(check):
+    """Whether a --checked line names only a calculation by hand: nothing it says can be run or opened again (measured:
+    a receipt's hand check was read later as an independent verification, and nobody could repeat it)."""
+    return bool(BY_HAND.search(check or '')) and not BACKED.search(check or '')
+
+
+def left_questions(submission, workspace=None, project=None):
+    """[(where, line)]: places where a submission says something is left to decide: its summary, and a section of one of
+    its .md deliverables whose heading says so and whose first line does not say there is none. For a warning only
+    (measured: two submissions were accepted as having no question while their result file had such a section, and the
+    question, added later in a note, never reached the receipt's record)."""
+    out = []
+    for part in re.split(r'[。\n]', str(submission.get('summary') or '')):
+        if ASKS.search(part) and not NO_ASKS.search(part):
+            out.append(('要約', part.strip()))
+            break
+    for d in submission.get('deliverables') or []:
+        name = str(d).split('#', 1)[0]
+        if not name.endswith('.md'):
+            continue
+        bases = [Path(workspace) / project if workspace and project else None, workspace]
+        tries = [Path(name)] if Path(name).is_absolute() else [Path(b) / name for b in bases if b]
+        f = next((x for x in tries if x.is_file()), None)
+        if f is None:
+            continue
+        try:
+            lines = f.read_text(encoding='utf-8', errors='replace')[:LEFT_READ_CHARS].splitlines()
+        except OSError:
+            continue
+        for i, line in enumerate(lines):
+            if not (HEADING.match(line) and ASKS.search(line)):
+                continue
+            first = next((x.strip() for x in lines[i + 1:] if x.strip()), '')
+            if first and not HEADING.match(first) and not NO_ASKS.search(first[:40]):
+                out.append((f'結果の file {f.name} の節', line.lstrip('# ').strip()))
+                break
+    return out
+
+
 def selftest():
     fails = []
 
@@ -122,8 +174,8 @@ def selftest():
     # Requests with a value or a reason: no notice.
     check('page limit', flags('letter の上限 4 頁を超えない頁数') == (False, False))
     check('page limit without a number', flags('頁数は様式の上限を超えない') == (False, False))
-    check('number of pages', flags('arXiv の package を組み直して頁数 27 のまま (出力が同じはず)') == (False, False))
-    check('number of pages before the term', flags('組み直しても 27 頁の頁数') == (False, False))
+    check('number of pages', flags('arXiv の package を組み直して頁数 30 のまま (出力が同じはず)') == (False, False))
+    check('number of pages before the term', flags('組み直しても 30 頁の頁数') == (False, False))
     check('a zero before the term is not a number of pages', flags('未定義 0 頁数') == (True, False))
     check('English limit', flags('page count at most 4 (journal limit)') == (False, False))
     check('report only', flags('頁数は報告だけ') == (False, False))
@@ -143,6 +195,27 @@ def selftest():
     check('note page only', 'overfull は投稿直前' not in acceptance_value_note('頁数が前後で同じ'))
     check('note overfull only', '値の無い頁数' not in acceptance_value_note('overfull 0'))
     check('no note', acceptance_value_note('頁数は報告だけ') == '')
+    # A check by hand with nothing to run or open again.
+    for text, want in (('手で計算して一致', True), ('頭の中で検算した → 合う', True), ('checked by hand: agrees', True),
+                       ('手で計算した値を checks/a.py の出力と照らした → 一致', False), ('`pytest -q` → 12 passed', False),
+                       ('表 2 の和を原典の表と照らした → 一致', False), (None, False)):
+        check(f'hand only: {text}', hand_only(text) is want)
+    # Questions a submission left.
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / 'proj').mkdir()
+        res = Path(tmp) / 'proj' / 'results.md'
+
+        def left(summary='', body=''):
+            res.write_text(body, encoding='utf-8')
+            return left_questions({'summary': summary, 'deliverables': ['results.md', 'code.py']}, tmp, 'proj')
+        check('question in the summary', left('直した。 依頼元に決めてもらう点が 1 つ残る: 名前') != [])
+        check('no question, said in the summary', left('直した。 依頼元に決めてもらうことは無い') == [])
+        check('question section in a result file', left(body='# r\n\n## 本人に決めてもらうこと\n\n1. 名前を A にするか\n') != [])
+        check('question section that says none', left(body='## 決めてもらうこと\n\nなし。\n') == [])
+        check('empty question section', left(body='## 決めてもらうこと\n\n## 残り\n') == [])
+        check('no such section', left('直した', '## 結果\n\n決めてもらう話ではない\n') == [])
+        res.write_text('## 判断してほしいこと\n\n- どちらにするか\n', encoding='utf-8')
+        check('absolute deliverable', left_questions({'deliverables': [str(res)]}) != [])
     print('selftest:', 'FAIL ' + ', '.join(fails) if fails else 'ALL PASS')
     return 1 if fails else 0
 

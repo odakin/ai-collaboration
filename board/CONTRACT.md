@@ -79,7 +79,9 @@ python3 <engine>/board.py init --root <workspace>/<project>/board --audience col
 - Put one line in the project's agent instructions (its `CLAUDE.md` / `AGENTS.md`) that the board is `board/` and
   its contract is this README. The engine (public) sits next to each collaborator's checkout: wire the project to clone
   and update it at session start (a `repo` line of claude-config's collaborator-check,
-  `conventions/shared-repo.md#sibling-repo-auto-clone`) rather than asking each collaborator to clone it.
+  `conventions/shared-repo.md#sibling-repo-auto-clone`) rather than asking each collaborator to clone it, and let the
+  same check show the board's waiting requests at session start (a `board` line after it). `init` prints the install
+  command with both lines.
 - Posting needs no `--project`, `--source` or `--policy` on a single-source collaborator board: they default to the
   project, its checkout and `ordinary`.
 - Posts are commits on the project's branch (`Add event`, paths below `board/events/`). Collaborators' normal pulls
@@ -155,10 +157,14 @@ messaged (another machine), connect to the thread instead: after `request`, `cla
 the requester on each one; `--quiet-kind note` keeps watching through notes and prints them with the next event of
 another kind (claim, submit, blocker). The line printed after `submit` carries `--quiet-kind note`: the worker waits
 for the receipt or a question, and pickup marks posted while the submission waits had woken its watch over and over
-(measured; with the option it woke once, at the receipt, with the marks printed alongside). A submission that asks for
-the approval of a protected file is watched without the option: the approval ([`approve-edit`](#edit-approval)) and the
-reviewer's word that the owner will be asked instead are notes, which the quiet watch holds back until the receipt. The lines after `request`
-and `claim` still wake on notes (a requester's note may change the work). <a id="watch-session"></a>`watch --session
+(measured; with the option it woke once, at the receipt, with the marks printed alongside). An approval of a protected
+file ([`approve-edit`](#edit-approval)) wakes the quiet watch too, although it is a note: the worker applies on it. The
+reviewer's word that the owner will be asked instead is an ordinary note and waits for the next event, so a submission
+that asks for an approval is watched without the option. The lines after `request`
+and `claim` still wake on notes (a requester's note may change the work). <a id="watch-timeout"></a>A watch gives up
+after `--max-minutes` (720 by default) with exit 3 and prints the notes it had kept quiet and the whole command that
+goes on from the last post it read, so a new watch does not start after posts nobody saw (measured: a session watching
+for days was woken every four hours by an empty exit, and its requester with it). <a id="watch-session"></a>`watch --session
 <id>` without `--request` watches the session's whole inbox: it exits when a new request or a new turn reaches it (a
 request or a handover addressed to it, a returned submission, an answered question), from someone else; the turns
 waiting when it starts are taken as known, and its own moves (a claim) are none. It prints each request with the
@@ -243,7 +249,9 @@ and a versioned id is used as given (measured: a procedure that wrote a fixed id
 once the newer one was out); <a id="codex-default-effort"></a>effort = `--effort`, else `AGENT_BOARD_CODEX_EFFORT`, else the
 same file, and this default is raised to the board's `launch_effort_floor` ([#launch-effort-floor](#launch-effort-floor))
 when it is lower or unset (measured: one machine's `config.toml` held `low`); working directory = `--launch-cwd`, else the workspace (under an app project: [#codex-app-project](#codex-app-project)); directories outside it that the work writes (a
-blind-review sandbox, another working place) = `--launch-writable-root <dir>`, repeatable, named in the request because a
+blind-review sandbox, another working place; for a worker that applies a protected file, the rule guard's approval store
+`~/.claude/state/manuscript-claim-guard/approvals` and the repository's `.git`, without which the apply ends in
+`Operation not permitted`, measured) = `--launch-writable-root <dir>`, repeatable, named in the request because a
 running thread cannot be given one (they join the board's own cache, checkout and git dir; `~` is expanded on the
 machine that starts the worker; a directory missing there, `/`, the home directory and its parents are refused before
 anything starts; a repository's `.git` stays read-only unless its git dir is named too, layer-1
@@ -386,7 +394,8 @@ on a review the window held, while the next move was another window's). A thread
 that text and rightly ranks it above a tool's answer (measured: a thread whose start text still said to stop on open work
 read exit 3 and stopped). When a sentence of the start text changes, the launch side tells each open thread which
 sentence was replaced through the start text's own route (`codex queue`), and the thread checks the notice against this
-machine's engine: claude-config `scripts/codex-start-text-notice.py` (`scan`, `notice`, `check`). The closing tool counts only 0 as ready to close,
+machine's engine: claude-config `scripts/codex-start-text-notice.py` (`scan`, `notice`, `check`; its selftest fails
+when the start text has changed since its list of replaced sentences was last read). The closing tool counts only 0 as ready to close,
 and a wrap that ended with 3 only when the turn did wrap work. It matches the claimant to the current `CODEX_THREAD_ID`. Formal acceptance of the
 assignment is sufficient when no work remains with the worker. On an owner board, a verified transfer of that
 worker's assignment and its independently accepted handoff can discharge the old claim while the successor's case
@@ -517,23 +526,29 @@ project, thread, person, result or path in a commit subject or branch name.
   `event_id=<id>` and before `posted`, so the event stays in the outbox and never lands, while the output looks like a
   post (measured: two posts went missing this way and other sessions' `touching` did not see the declaration). Check
   for the `posted` line, and `retry --event-id` the saved event with the same identity, policy and `--project`.
-  <a id="lost-post-queue"></a>**A post whose three pushes all lose to other writers is queued, not dropped** (an owner
-  board, a Claude poster, the default transport): the command prints a second `delivery=queued` line, `queued <event-id>`
+  <a id="lost-post-queue"></a>**A post whose pushes all lose to other writers, or that fails on the network, is queued,
+  not dropped** (an owner board, a Claude poster, the default transport). A rejected push waits a random moment that
+  grows with the losses (`AGENT_BOARD_POST_WAIT_S`, 0.5 to 2 seconds times the losses so far) and tries again, five
+  pushes in all; a git that ran out of time goes to the queue at once, since the event may already be on the board and
+  the deliverer posts it only when it is not. The command prints a second `delivery=queued` line, `queued <event-id>`
   (for a request, the reviewer handover's too, saved right after it) and the `inbox --sync --wait-request <event-id>` line
   that waits for it, exits 0 without a `posted` line, and starts the background deliverer, which tries again after its
   waits ([#background-delivery](#background-delivery)). Do not post it again. A queued claim holds nothing until it
   lands: wait for it before starting. A request that landed and lost only its handover goes on, with the handover
-  queued. Measured: in an hour with many writers a third of one machine's posts lost all three pushes. Not queued: a
+  queued. Measured: in an hour with many writers a third of one machine's posts lost all of three immediate pushes. Not queued: a
   reviewer's approval and a pickup (the rule guard reads their own `posted` line: type the same command again, which the
   error says; `retry` has no saved copy of a pickup), a `touch`, a decision request, a routine receipt, a Codex or human
   poster, a collaborators' board, `--foreground-delivery` and `AGENT_BOARD_BACKGROUND_DELIVERY=0`: these end in the
   error and its `retry` line as before.
-  A `request` whose post fails otherwise stops there: its follow-ups (the reviewer handover from `--reviewer`, the launch
-  arguments, the watch line) are neither posted nor printed, and `retry` posts only the saved request (measured: the
-  reviewer of a retried request was missing until the requester noticed). After retrying a request, read it with
-  `show --request <id> --sync`; if `--reviewer` was given and no reviewer handover follows the request, post it with
-  `handover --project <key> --thread <thread> --request <id> --role reviewer --to <agent> --to-session <reviewer>
-  --summary '…'`, and if the request went to a role with no live window, start it with `launch --request <id>`.
+  A `request` that ends in the error keeps its reviewer handover beside it in the outbox, and `retry` of the request
+  posts the handover next (measured: `retry` posted the request alone, and its reviewer was missing until the requester
+  noticed). The launch arguments and the watch line are not printed again: after the retry, if the request went to a
+  role with no live window, start it with `launch --request <id>`. A post that was refused (not lost) saves no
+  follow-up: fix it and post anew.
+  <a id="args-file"></a>**Long arguments**: `--args-file <file>` reads options from a JSON object (`{"--summary": "…",
+  "--checked": ["…", "…"], "--no-questions": true}`; a list repeats the option), beside the ones typed in the command.
+  For a receipt or a submission whose text is longer than a command line should be (measured: review desks wrote a
+  throwaway script each time to pass theirs). `approve-edit` refuses it: the guard counts only what the command shows.
 - <a id="background-delivery"></a>**A request whose worker starts with the desktop app's `start_session` is delivered in
   the background** (owner boards; a request to a Claude role on the desktop surface): the command saves the request
   in the outbox, queues it (`<id>.queued`) with its reviewer handover right after it, prints `delivery=queued`, the
@@ -685,7 +700,7 @@ views print them under the request's lines: `show` every note, oldest first; inb
 the reviewer's side (and the owner's) and any note after the current claim, newest first, at most five, with the rest
 as a count; engine marks are a count in both. Measured: a requester's note that added an item after the claim reached
 neither view, and the worker read `events/` by hand. A worker that changes its deliverables after `submit` and before the review cannot submit again (the
-engine refuses with `already submitted`): it commits the change, posts a `note --reply-to <submission>` that names the
+engine refuses with `already submitted` and names this way out, before it asks for any `--ack-newer`): it commits the change, posts a `note --reply-to <submission>` that names the
 new commit, and messages the reviewer; the reviewer names the commit it reviewed in its `accept`, or returns the
 submission with `revise` so that the worker submits again (measured).
 
@@ -713,7 +728,10 @@ python3 board.py inbox --root <board> --agent codex --sync --include-closed --js
 id or the thread's name as lists print it (`<project>/<thread id>`, or the thread id alone when only one project has
 it): sessions mostly know the name, and an id-only lookup had them read `events/` with throwaway code (measured).
 `--include-closed` adds closed requests that the exact
-calling session participated in, marked `actionable: false`; it is for reading replies, not for dispatchers. Each
+calling session participated in, marked `actionable: false`; it is for reading replies, not for dispatchers.
+<a id="late-notes"></a>A note added to a request after it was accepted or withdrawn is in no other view, and the
+request's watch has ended, so `inbox` lists for 48 hours the late notes others wrote on the requests the session took
+part in (measured: the answer "it could not be done" on an accepted request was found only when the owner asked). Each
 review identifies the submission it reviewed via `reply_to`: after resubmission, the latest review can still refer to
 the previous submission and must not be presented as acceptance of the new one. If damaged history has no
 trustworthy thread scope, inbox/show fail instead of returning a misleading empty list.
@@ -730,7 +748,8 @@ minutes before: the exit notice of a background watch can reach the session well
 over 30 minutes late, after the lease had lapsed). A background `sleep <seconds>` timer is not a clock either: on a
 laptop, sleep does not count the time the machine sleeps, so a long one wakes hours late (measured: hours past the
 lease). Loop on the wall clock with short sleeps (`while [ "$(date -u +%s)" -lt <target> ]; do sleep 60; done`) and
-wake about two hours before `lease_until`. After a lapse, `claim` alone takes the request back; `watch --request
+wake about two hours before `lease_until`; the `claim` of a [standing request](#standing-request) prints that line with
+the time filled in. After a lapse, `claim` alone takes the request back; `watch --request
 <id> --since <the lapsed claim> --max-minutes 1` shows whether any post arrived meanwhile. If the `release` does not
 print `posted`, it stays saved in the outbox and the old claim stays live, so the new `claim` is refused; deliver the
 saved release with `retry --event-id <id> --project <key>` and claim right after it lands, instead of leaving it saved
@@ -931,6 +950,9 @@ board's history: about one submission in six had such posts, and a sample of the
 requesters' and coordinators' additions, rulings, withdrawals and answers, and review notes between a revise and the
 resubmission = what the worker had to have read.
 
+<a id="claim-shows-added-posts"></a>`claim` prints the posts others wrote on the request before it was taken up: a
+worker that started from the request's text alone learned of a note that changed it only at its `submit` (measured).
+
 <a id="submit-spec-changes"></a>A request's spec can also change without a post: the requester commits a ruling to the
 decision record the spec points to and sends a message. `submit` therefore lists the commits made after the request
 was posted to its spec files (its references and its `policy-ref`; when those name none, the paths its summary and
@@ -950,6 +972,17 @@ worker that had committed to its spec files itself was warned about its own comm
 Calibrated on an owner board's history: the warning catches that case and comes up on about one submission in five
 (mostly specs and their decision records changed during the work; leaving the rule documents out took off most of
 the rest); in aggregate it does not predict a revise, so it stays a warning and a record.
+
+<a id="spec-news"></a>The same commits reach the worker before it submits, and the reviewer after: `claim` prints the
+ones made since the request was posted; the assignee's `watch --request` ends with a new one while the work is with it
+(once a minute it asks each repository of the spec files for its HEAD, and reads the history only when that moved), so a
+commit made in the same checkout wakes the worker without a post; and `accept` lists the ones made after the submission,
+which its warning could not name. The session's own commits are left out as above, and a standing request is left out:
+its spec is a rule document every session edits. Notices only. Another machine's commit is seen once this checkout has
+it. The requester's note in every open thread that shares the spec (layer-1
+`multi-session-coordination.md#shared-spec-change-to-every-thread`) still says why the text changed; the notice covers
+the thread it did not reach (measured: a note reached some of the threads, and the submissions of the others were made
+to the old text). On an owner board's history, about one submission in eight had such a commit before it.
 
 ### <a id="accept-review-form"></a>The review form of an acceptance
 
@@ -1018,6 +1051,11 @@ Nothing is run on the reviewer's behalf: on a collaborators board a submission's
 agent, and a command taken from it would run on the reviewer's machine. A board without the field (the engine's
 default) accepts with one `--reference` as before; `revise` is not gated. The form's lines count toward the
 4000-character `details` limit: keep one line per point and the content in the receipt file.
+
+<a id="no-questions-check"></a>`--no-questions` prints a warning when the submission's summary, or a section heading of
+one of its `.md` deliverables, says something is left to decide (measured: two submissions were accepted as having no
+question while their result file had such a section). A `--checked` line that names only a calculation by hand, with no
+command and no file, prints a warning too. The acceptance goes through.
 
 ### <a id="separate-reviewer"></a>A request its requesting window does not accept
 
@@ -1090,7 +1128,8 @@ claim waits, or when the reviewer is another window's own ID (that window withdr
 window's address, the requester's address from another window, and a requester that is itself the reviewer go the
 ordinary way, and the reducer is the same. The window is matched against the request's own actor (its native session id,
 else the first word of its session name), so a request posted under a role id names its window only when it was posted
-with `--session-name '<native 8 characters> (<model>)'`; one posted without it cannot be withdrawn by its window
+with `--session-name '<native 8 characters> (<model>)'` or from a session environment that names it
+([#own-window-name](#own-window-name)); one posted without either cannot be withdrawn by its window
 (measured: the refusal named the reviewer's role id, the same as for another window's address). The requesting window does not post under the reviewer's role id itself to
 withdraw; the reducer's refusal names this route instead. Measured: a requesting window could not withdraw two
 unclaimed requests before closing; the reducer's refusal pointed it at the reviewer's role id, auto mode refused that
@@ -1311,6 +1350,25 @@ window this machine reads as ended may not write a new mark: `pickup`, `claim` a
 `--session-name`) exit 2. General rule and the measured case: layer-1
 [`multi-session-coordination.md#pending-item-claims`](../../claude-config/conventions/multi-session-coordination.md#pending-item-claims)
 (liveness is per machine).
+
+### <a id="closed-window-release"></a>Work claims and path declarations of a closed window
+
+A window that closes without `release` or `untouch` leaves its request claimed for the rest of the lease (12 hours by
+default, days for a standing desk) and its paths declared for `--hours`: the next worker's claim is refused, and
+`touching --wait` waits. The same `release-ended` job hands both back, on the holder's machine, once that window is
+**closed**, which is narrower than "ended" above: the desktop app lists it as archived, or the app does not list it and
+its transcript says it was a terminal or background session. A desktop window that is still listed keeps its claim
+although its process stopped (an app restart stops every window's process), and so does one the job cannot judge.
+
+- It posts a `release` under the claim's own address (the reducer takes one only from the claimant) or a `note` whose
+  `touches` is `(none)`, named `board-janitor`, with `release-basis: ended`, the window and the reason in `details`.
+- Checked again on every attempt, on the posting machine: the claim or declaration is still the one named, the
+  `instance` is the holder's, the window is still closed, and no post under its name is younger than 30 minutes.
+- A submission waiting for its receipt is left as it is. A window that comes back claims again
+  ([#lease-and-pending-reply](#lease-and-pending-reply)); nothing it posted is lost.
+- Releasing at `SessionEnd` was not built: that event marks the end of a process, and an open window's process ends too
+  (an app restart). Whether it comes then was not measured; a claim taken from an open window costs more than the
+  job's delay.
 
 ## <a id="item-claims"></a>Claiming a pending item that is not a file
 
@@ -1615,6 +1673,10 @@ python3 board_asks.py digest --root <board> --session S
 - **Name yourself**: pass `--session-name '<short label>'` (≤ 80 chars); it is stored as `actor.task`. Under a
   role id, pass it on every post: a post without it stores `workflow`, and a later count of one window's posts can
   then find them only by searching the post bodies for its id (measured, in a standing desk's closing ledger).
+  <a id="own-window-name"></a>A `request`, `claim`, `release`, `submit` or `blocker` under a role id without the option
+  takes the name from the session environment (Claude: the first 8 characters of its id, Codex: the whole id). The other
+  kinds stay unnamed: a tool posts notes and handovers under a desk's role id from another window, and that window must
+  not look like the desk ([#approver-role-check](#approver-role-check)).
 - **Native ids are per session**: Claude Code = `CLAUDE_CODE_SESSION_ID`, Codex = `CODEX_THREAD_ID` (used when
   `--session` is omitted). Several sessions of one vendor are distinct addresses.
 - **Role identities** for standing windows: when a function outlives a session, the owner assigns a stable id such
@@ -1652,7 +1714,9 @@ python3 board_asks.py digest --root <board> --session S
   `--no-launch` keeps it to the printed line; `--preview` never runs it <a id="preview-writes-nothing"></a>and writes
   nothing to the outbox: it prints the hand-off text and the arguments, and the post writes them under the post's own
   request id (a preview's id is never posted, so its paths are never written). Measured: previews left a hand-off, a launch record and start_session arguments under request ids
-  that were never posted, and arguments copied from a preview start a worker whose request is not on the board). On a collaborator board that default does
+  that were never posted, and arguments copied from a preview start a worker whose request is not on the board). `launch
+  --request <id> --preview` shows the same and starts nothing, a Codex role's worker included (measured: one typed as a
+  preview started it). On a collaborator board that default does
   not apply and only `--launch` runs it: a role there may be a collaborator's, opened in the collaborator's own
   environment, and a worker started on the requester's machine would claim under it ([#role-any-agent](#role-any-agent)),
   so the requester launches only a role on its own side. The worker starts in the workspace directory.
@@ -1785,6 +1849,9 @@ python3 board_asks.py digest --root <board> --session S
   value (no desk, another board, the desk could not be raised) the text is as above. Why: when the conductor received
   each hand-over itself, every hand-over started a conductor turn, and the conductor copied, typeset and committed in
   its own window turn after turn; once a resident desk received them, the conductor's own hand work stopped (measured).
+  <a id="handoff-spec-path"></a>The spec is named by its absolute path when the reference names a file on this machine (looked up in the
+  request's checkout, then in the workspace): the worker's window starts in the workspace, where a path relative to the
+  project opens nothing (measured: two workers in one session looked in the wrong place).
   The text itself: "You are the board worker for role `<role id>`, request
   `<request event id>`, spec `<path>`; execute it yourself. This window must run on <model> at <effort> effort.
   Work in the repository's own working tree on its main branch: do not call EnterWorktree or create a branch; commit by

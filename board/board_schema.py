@@ -4,6 +4,10 @@ from board_workflow import timestamp
 
 KEYWORDS = {'$schema','$id','title','description','type','enum','const','required','properties','additionalProperties','items','minItems','maxItems','uniqueItems','minLength','maxLength','pattern','format','allOf','anyOf','not','if','then','else'}
 
+# measured: a mechanical rewrite of many protected files, each a full candidate, was refused with neither the limit nor a way on
+TOO_MANY_DELIVERABLES = (': committed files count once as <repo>@<commit>; full candidates of protected files go up in parts,'
+                         ' each part a request of its own with its candidates in a directory of its own')
+
 def check_schema(schema):
     unknown = set(schema) - KEYWORDS
     if unknown: raise ValueError(f'unsupported schema keywords: {sorted(unknown)}')
@@ -41,7 +45,8 @@ def errors(value, schema, at='$'):
             except (ValueError,TypeError): bad('invalid timestamp/timezone')
     if isinstance(value,list):
         if len(value)<schema.get('minItems',0): bad('too few items')
-        if len(value)>schema.get('maxItems',float('inf')): bad('too many items')
+        if len(value)>schema.get('maxItems',float('inf')):
+            bad(f"too many items ({len(value)}, at most {schema['maxItems']})"+(TOO_MANY_DELIVERABLES if at=='$.deliverables' else ''))
         if schema.get('uniqueItems') and any(x in value[:i] for i,x in enumerate(value)): bad('duplicate items')
         if 'items' in schema:
             for i,item in enumerate(value): out += errors(item,schema['items'],at+f'[{i}]')

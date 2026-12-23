@@ -191,7 +191,9 @@ def apply(s, e, seen):
     need(req is not None, 'request missing')
     need(e['request_id'] == req['event_id'], 'wrong request_id')
     need(e['project'] == req['project'] and e['source_policy'] == req['source_policy'], 'request scope changed')
-    need(s['status'] not in {'accepted','abandoned'}, 'request already closed; create a new request')
+    need(s['status'] not in {'accepted','abandoned'},
+         'request already closed: nothing to release (the claim ended with it)' if kind == 'release'
+         else 'request already closed; create a new request')
     actor = e['actor']['agent']
     reviewer = same_session(identity(e), s['reviewer'])
     worker = same_session(identity(e), s['assigned_to'])

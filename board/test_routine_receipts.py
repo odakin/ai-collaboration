@@ -225,3 +225,7 @@ class RoutineReceipts(unittest.TestCase):
         self.move('revise',self.ops,rid,'--reply-to',sub,'--reference','correction')
         refused = self.move('claim',self.judge,child,success=False)
         self.assertIn('superseded parent submission', refused.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()

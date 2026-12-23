@@ -97,16 +97,19 @@ encrypted board), builds one commit on top of the fetched commit in a temporary 
 is revalidated against the new state (at most three attempts); a competing live claim is rejected. An exact event is
 kept locally for idempotent recovery after an ambiguous network outcome.
 
-**A post that loses its three pushes is queued, not dropped** ([the contract](CONTRACT.md#lost-post-queue)). Three
-immediate attempts are enough while writers are few; with many, every loser fetches and retries at once and meets the
-next winner, so losses come in bursts (measured). The deliverer that posts background requests already waits between
-its attempts, so a lost foreground post joins its queue instead of getting a retry loop of its own. The command then
+**A post that loses its pushes is queued, not dropped** ([the contract](CONTRACT.md#lost-post-queue)). Immediate
+attempts are enough while writers are few; with many, every loser fetches and retries at once and meets the
+next winner, so losses come in bursts (measured). A rejected push therefore waits a short random moment first, which is
+what a post outside the queue (an approval, a pickup, a touch, another vendor's) has to get through a burst. The
+deliverer that posts background requests waits longer between its attempts, so a foreground post that still loses joins
+its queue, and so does one whose git ran out of time: whether that push landed is not known, and the deliverer posts an
+event only when the board does not have it. The command then
 exits 0, as a background request does: tools that call it read any other status as "not posted" and post again later,
 which would leave two events once the queue delivers the first. It prints no `posted` line, so a caller that needs the
 landing waits for the event id. Approvals and pickups stay out of the queue because another tool reads the `posted`
 line in their own command's result as the time of the act. Rejected: more immediate attempts (the same burst, and they
 hold the caller's turn); keeping the error that names `retry` (it posts one event, so a request lost its reviewer
-handover with it, measured).
+handover with it, measured). Where the error stays, the outbox keeps the handover beside the request for `retry`.
 
 **Acknowledgments during delivery**: an intervening note can change the evidence a reviewer must read while
 leaving the workflow state at `submitted`. Revalidating the transition alone would allow that review to close
@@ -353,6 +356,18 @@ job that outlives its window would renew forever; renewals woken late let the ho
 **a shared list of live sessions per machine** (a second transport beside the board's own, and an hourly beat is too
 coarse for a two-hour hold); **lowering the hold** alone (it only shortens the wait, and a live picker loses its hold
 sooner). The same per-machine reading also refuses a new pickup, claim or touch under a window that has ended there.
+
+**Handing back a closed window's claim** ([the contract](CONTRACT.md#closed-window-release)). A pickup is a two-hour
+mark on work nobody started; a claim is work in progress, so the reading behind its release is narrower. "Ended" (no
+process, a quiet transcript) also describes every open desktop window after the app restarts, and releasing on it would
+take the work of all of them at once; the app's own list says which windows are closed. The logic is in
+`board_release_ended.py`, apart from the engine, and the engine checks each release again when it is posted.
+
+**A changed spec reaches the sessions that read it** ([the contract](CONTRACT.md#spec-news)). A spec is a file, and a
+commit to it is no post. The notice sits where the readers already are (claim, watch, accept) instead of a note the
+engine would write on every open request that cites the file: that needs a hook in every repository a spec can live in,
+posts under a name nobody wrote, and adds a post per request and commit to threads whose workers already have the
+checkout. The cost is a `git rev-parse` a minute per repository in each worker's watch.
 
 ## Rejected alternatives
 

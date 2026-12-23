@@ -144,3 +144,7 @@ class DecisionDrain(unittest.TestCase):
 
 class DecisionDrainClone(DecisionDrain):
     transport = 'clone'
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -34,6 +34,7 @@ def delegation_stub(roles, enabled=True):
                        'import json,sys; print(json.dumps({"enabled": sys.argv[2] == "1", "reviewer_roles": json.loads(sys.argv[1]), "why": ""}))',
                        json.dumps(list(roles)), '1' if enabled else '0'])
 
+_os.environ.setdefault(board.POST_WAIT_ENV,'0,0')   # no wait between the pushes a fixture remote rejects
 NOW=dt.datetime.now(dt.timezone.utc)
 SCHEMA=json.loads(board.SCHEMA_PATH.read_text())
 
@@ -6681,8 +6682,10 @@ class BackgroundDelivery(EffortFlag):
         self.assertFalse(list(board.outbox_dir(self.root).glob('*'+board.FAILED_SUFFIX)))
 
 
+LOSE_ALL='r'*board.POST_ATTEMPTS   # a pre-receive plan that loses every push of one post
+
 class LostPost(EffortFlag):
-    """CONTRACT.md#lost-post-queue: a foreground post whose three pushes all lost to other writers is queued for the
+    """CONTRACT.md#lost-post-queue: a foreground post whose pushes all lost to other writers is queued for the
     background deliverer, a request with its reviewer handover right after it. Why (measured): a third of the posts of a
     busy hour failed, a `--no-launch` request lost its handover because `retry` posts the request alone, and `retry` of a
     pickup never worked because no copy was saved."""
@@ -6711,9 +6714,9 @@ c=$(head -c1 "$p"); tail -c +2 "$p" > "$p.n"; mv "$p.n" "$p"
     def ids(self): return [e['event_id'] for e in self.remote_events()]
 
     def test_request_and_its_handover_go_to_the_queue(self):
-        self.lose('rrr'); p=self.request('2026-01-01-lost-a','--no-launch'); rid=self.rid(p.stdout)
+        self.lose(LOSE_ALL); p=self.request('2026-01-01-lost-a','--no-launch'); rid=self.rid(p.stdout)
         self.assertEqual(self.left(),'')
-        self.assertIn('\ndelivery=queued (3 回続けて',p.stdout); self.assertNotIn('\nposted ',p.stdout)
+        self.assertIn(f'\ndelivery=queued ({board.POST_ATTEMPTS} 回続けて',p.stdout); self.assertNotIn('\nposted ',p.stdout)
         queued=[l.split()[1] for l in p.stdout.splitlines() if l.startswith('queued ')]
         self.assertEqual(queued[0],rid); self.assertEqual(len(queued),2); hid=queued[1]
         self.assertIn(f'--wait-request {rid}',p.stdout); self.assertNotIn(' launch --root',p.stdout)   # --no-launch: no line to start one
@@ -6724,20 +6727,20 @@ c=$(head -c1 "$p"); tail -c +2 "$p" > "$p.n"; mv "$p.n" "$p"
         self.assertEqual(w['reviewer']['session_id'],'role-eproj-owner-review')
 
     def test_handover_alone_lost(self):
-        self.lose('.rrr'); p=self.request('2026-01-01-lost-b','--no-launch'); rid=self.rid(p.stdout)
+        self.lose('.'+LOSE_ALL); p=self.request('2026-01-01-lost-b','--no-launch'); rid=self.rid(p.stdout)
         self.assertEqual(self.left(),''); self.assertIn(f'\nposted {rid}',p.stdout)
         hid=next(l.split()[1] for l in p.stdout.splitlines() if l.startswith('queued '))
         self.assertEqual([e['event_id'] for e,_ in board.queued_events(self.root)],[hid])
         self.assertIn(f'--request {rid}',p.stdout)                                  # the command went on to its watch line
         self.cli('deliver','--root',str(self.root)); self.assertIn(hid,self.ids())
 
-    def test_two_losses_still_post_in_the_command(self):
-        self.lose('rr'); p=self.request('2026-01-01-lost-c','--no-launch')
+    def test_one_loss_fewer_still_posts_in_the_command(self):
+        self.lose(LOSE_ALL[1:]); p=self.request('2026-01-01-lost-c','--no-launch')
         self.assertEqual(self.left(),''); self.assertEqual(p.stdout.count('\nposted '),2); self.assertEqual(board.queued_events(self.root),[])
 
     def test_claim_waits_for_its_own_landing(self):
         rid=self.rid(self.request('2026-01-01-lost-d','--no-launch').stdout)
-        self.lose('rrr'); c=self.act('claim','--request',rid,'--summary','受け持つ'); cid=self.rid(c.stdout)
+        self.lose(LOSE_ALL); c=self.act('claim','--request',rid,'--summary','受け持つ'); cid=self.rid(c.stdout)
         self.assertIn('確かめるまで仕事を始めない',c.stdout); self.assertNotIn('\nposted ',c.stdout)
         # another worker's claim lands first (written by hand, as another machine's would): the queued one is refused
         r=next(e for e in self.remote_events() if e['event_id']==rid); other=dict(json.loads((board.outbox_dir(self.root)/(cid+'.json')).read_text()))
@@ -6753,7 +6756,7 @@ c=$(head -c1 "$p"); tail -c +2 "$p" > "$p.n"; mv "$p.n" "$p"
         import os, time
         os.environ.pop('AGENT_BOARD_DELIVER_SPAWN')
         rid=self.rid(self.request('2026-01-01-lost-e','--no-launch').stdout)
-        self.lose('rrr'); c=self.act('claim','--request',rid,'--summary','受け持つ'); cid=self.rid(c.stdout)
+        self.lose(LOSE_ALL); c=self.act('claim','--request',rid,'--summary','受け持つ'); cid=self.rid(c.stdout)
         deadline=time.time()+90                                                    # looked at before the wait: without a deliverer that waits its full 15 minutes
         while board.queued_events(self.root) and time.time()<deadline: time.sleep(0.2)
         self.assertEqual(board.queued_events(self.root),[])
@@ -6762,7 +6765,7 @@ c=$(head -c1 "$p"); tail -c +2 "$p" > "$p.n"; mv "$p.n" "$p"
 
     def test_pickup_names_itself_not_retry(self):
         rid=self.rid(self.request('2026-01-01-lost-f','--no-launch').stdout)
-        self.lose('rrr'); p=self.act('pickup','--request',rid,'--summary','読む',session='claude-win-9',ok=False)
+        self.lose(LOSE_ALL); p=self.act('pickup','--request',rid,'--summary','読む',session='claude-win-9',ok=False)
         self.assertEqual(p.returncode,1); self.assertIn('同じ pickup をもう一度打つ',p.stderr)
         self.assertNotIn('retry --event-id',p.stderr); self.assertIn('Last push error',p.stderr)
         self.assertEqual(board.queued_events(self.root),[])
@@ -6780,7 +6783,7 @@ c=$(head -c1 "$p"); tail -c +2 "$p" > "$p.n"; mv "$p.n" "$p"
         with mock.patch.dict('os.environ',{board.BACKGROUND_DELIVERY_ENV:'0'}): self.assertFalse(board.lost_post_queues(ns(),own))
         with mock.patch.object(board.bt,'transport',return_value='clone'): self.assertFalse(board.lost_post_queues(ns(),own))
         # --foreground-delivery: the error and its retry line as before
-        self.lose('rrr'); p=self.request('2026-01-01-lost-g','--no-launch','--foreground-delivery',ok=False)
+        self.lose(LOSE_ALL); p=self.request('2026-01-01-lost-g','--no-launch','--foreground-delivery',ok=False)
         self.assertEqual(p.returncode,1); self.assertIn('retry --event-id',p.stderr); self.assertEqual(board.queued_events(self.root),[])
 
     def test_a_refusal_is_not_a_lost_post(self):

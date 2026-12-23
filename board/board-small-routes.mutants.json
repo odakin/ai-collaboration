@@ -1,0 +1,330 @@
+{
+ "_comment": "board.py の小さな直し (通信の失敗の後続・押し負けの待ち・見張りの終わり・引き受けの前の書き込み・窓の名・依頼書の path・起動の下見・引数の file・2 回目の提出・閉じた依頼の書き込み・開設の案内) の試験が、 直しを 1 つずつ外した版でそれぞれ落ちるか",
+ "target": "board.py",
+ "run": "env AGENT_BOARD_SESSION_MODEL_LIB={spec_dir}/../../claude-config/scripts/lib/session_model.py python3 test_board_small_routes.py -v",
+ "fail_marker": "FAIL: ",
+ "pass_marker": "test_",
+ "mutants": [
+  {
+   "name": "通信の失敗を配送の列に入れない",
+   "pairs": [
+    [
+     "        if not _network_failure(exc): raise\n",
+     "        if not lost_post(exc): raise\n"
+    ]
+   ],
+   "expect_fail": [
+    "test_timed_out_request_is_queued_with_its_handover"
+   ],
+   "expect_pass": [
+    "test_refusal_is_not_queued"
+   ]
+  },
+  {
+   "name": "断られた投稿も列に入れる",
+   "pairs": [
+    [
+     "        if not _network_failure(exc): raise\n",
+     ""
+    ]
+   ],
+   "expect_fail": [
+    "test_refusal_is_not_queued"
+   ],
+   "expect_pass": [
+    "test_timed_out_request_is_queued_with_its_handover"
+   ]
+  },
+  {
+   "name": "列に入れない投稿の後続を残さない",
+   "pairs": [
+    [
+     "                save_followup(a.root,ev['event_id'],hev)\n",
+     ""
+    ]
+   ],
+   "expect_fail": [
+    "test_retry_of_an_unqueued_request_posts_its_handover_next"
+   ],
+   "expect_pass": [
+    "test_timed_out_request_is_queued_with_its_handover"
+   ]
+  },
+  {
+   "name": "retry が後続を送らない",
+   "pairs": [
+    [
+     "        for fev,mark in saved_followups(a.root,a.event_id):",
+     "        for fev,mark in ():"
+    ]
+   ],
+   "expect_fail": [
+    "test_retry_of_an_unqueued_request_posts_its_handover_next"
+   ],
+   "expect_pass": [
+    "test_refusal_is_not_queued"
+   ]
+  },
+  {
+   "name": "待ちが負けた数で延びない",
+   "pairs": [
+    [
+     "    time.sleep(random.uniform(float(lo),float(hi or lo))*lost)",
+     "    time.sleep(random.uniform(float(lo),float(hi or lo)))"
+    ]
+   ],
+   "expect_fail": [
+    "test_wait_grows_and_can_be_switched_off"
+   ],
+   "expect_pass": [
+    "test_refusal_is_not_queued"
+   ]
+  },
+  {
+   "name": "承認の note も静かに数える",
+   "pairs": [
+    [
+     "    if all(e.get('kind') in quiet and (e.get('details') or '').splitlines()[:1]!=[EDIT_APPROVAL_HEAD] for e in new):",
+     "    if all(e.get('kind') in quiet for e in new):"
+    ]
+   ],
+   "expect_fail": [
+    "test_an_approval_wakes_a_watch_that_keeps_notes_quiet"
+   ],
+   "expect_pass": [
+    "test_names_the_note_and_not_ack_newer"
+   ]
+  },
+  {
+   "name": "時間切れで、 続きの 1 行を出さない",
+   "pairs": [
+    [
+     "    if ids: lines.append('→ 続きを見張る (background): '",
+     "    if False: lines.append('→ 続きを見張る (background): '"
+    ]
+   ],
+   "expect_fail": [
+    "test_a_watch_that_runs_out_shows_what_it_kept_and_the_next_command"
+   ],
+   "expect_pass": [
+    "test_an_approval_wakes_a_watch_that_keeps_notes_quiet"
+   ]
+  },
+  {
+   "name": "時間切れで、 静かに数えた分を捨てる",
+   "pairs": [
+    [
+     "    lines=['watch: 新しい書き込みなし (時間切れ)'] if not pending else [",
+     "    lines=['watch: 新しい書き込みなし (時間切れ)'] if True else ["
+    ]
+   ],
+   "expect_fail": [
+    "test_a_watch_that_runs_out_shows_what_it_kept_and_the_next_command"
+   ]
+  },
+  {
+   "name": "引き受けの後の書き込みまで「前」 と数える",
+   "pairs": [
+    [
+     "        if e['event_id']==claim['event_id']: break\n        upto.append(e)\n",
+     "        upto.append(e)\n"
+    ]
+   ],
+   "expect_fail": [
+    "test_posts_added_before_the_claim_are_shown_and_later_ones_are_not"
+   ]
+  },
+  {
+   "name": "常駐の引き受けの時計を出さない",
+   "pairs": [
+    [
+     "    if STANDING_LINE in (req.get('details') or '').splitlines():\n        at=",
+     "    if False:\n        at="
+    ]
+   ],
+   "expect_fail": [
+    "test_standing_claim_gets_a_clock_two_hours_before_its_lease_ends"
+   ],
+   "expect_pass": [
+    "test_posts_added_before_the_claim_are_shown_and_later_ones_are_not"
+   ]
+  },
+  {
+   "name": "道具の書く note にも窓の名を付ける",
+   "pairs": [
+    [
+     "    if a.command not in ('request','claim','release','submit','blocker') or not is_role",
+     "    if not is_role"
+    ]
+   ],
+   "expect_fail": [
+    "test_other_posts_stay_unnamed"
+   ],
+   "expect_pass": [
+    "test_a_worker_post_under_a_role_id_names_its_window"
+   ]
+  },
+  {
+   "name": "役の id の引き受けに窓の名を付けない",
+   "pairs": [
+    [
+     "    return sid[:8] if a.agent=='claude' and re.match(r'[0-9a-f]{8}-',sid) else None",
+     "    return None"
+    ]
+   ],
+   "expect_fail": [
+    "test_a_worker_post_under_a_role_id_names_its_window"
+   ],
+   "expect_pass": [
+    "test_other_posts_stay_unnamed"
+   ]
+  },
+  {
+   "name": "依頼書の path を書かれたまま渡す",
+   "pairs": [
+    [
+     "    spec=locate_spec(spec,project,source,bc.workspace(root))\n",
+     ""
+    ]
+   ],
+   "expect_fail": [
+    "test_the_handoff_text_carries_it"
+   ],
+   "expect_pass": [
+    "test_a_spec_that_names_a_file_here_becomes_absolute"
+   ]
+  },
+  {
+   "name": "在るかを見ずに path をつなぐ",
+   "pairs": [
+    [
+     "        if base and (Path(base)/path).is_file():",
+     "        if base:"
+    ]
+   ],
+   "expect_fail": [
+    "test_a_spec_that_names_a_file_here_becomes_absolute"
+   ]
+  },
+  {
+   "name": "下見で Codex を起こす",
+   "pairs": [
+    [
+     "    if a.preview: return\n    run_codex_launch(",
+     "    run_codex_launch("
+    ]
+   ],
+   "expect_fail": [
+    "test_a_codex_worker_is_not_started"
+   ],
+   "expect_pass": [
+    "test_nothing_is_started_or_written"
+   ]
+  },
+  {
+   "name": "下見で起動の記録を書く",
+   "pairs": [
+    [
+     "        _OUTBOX['dry']=bool(a.preview)\n        try: cmd_launch(a)",
+     "        try: cmd_launch(a)"
+    ]
+   ],
+   "expect_fail": [
+    "test_nothing_is_started_or_written"
+   ],
+   "expect_pass": [
+    "test_a_codex_worker_is_not_started"
+   ]
+  },
+  {
+   "name": "承認の引数も file から読む",
+   "pairs": [
+    [
+     "        if 'approve-edit' in argv: raise ValueError(",
+     "        if False: raise ValueError("
+    ]
+   ],
+   "expect_fail": [
+    "test_what_it_refuses"
+   ],
+   "expect_pass": [
+    "test_options_come_from_the_file"
+   ]
+  },
+  {
+   "name": "2 回目の提出に --ack-newer を求める",
+   "pairs": [
+    [
+     "            if now_state.get('status')=='submitted' and same_session(",
+     "            if False and same_session("
+    ]
+   ],
+   "expect_fail": [
+    "test_names_the_note_and_not_ack_newer"
+   ]
+  },
+  {
+   "name": "閉じた依頼への note を、 閉じる前のものまで出す",
+   "pairs": [
+    [
+     "        for e in evs[end+1:]:",
+     "        for e in evs:"
+    ]
+   ],
+   "expect_fail": [
+    "test_a_late_note_reaches_the_inbox_of_both_sides"
+   ],
+   "expect_pass": [
+    "test_release_after_the_close_says_nothing_is_left_to_release"
+   ]
+  },
+  {
+   "name": "開設の案内に掲示板の行が無い",
+   "pairs": [
+    [
+     "                  f\" --item 'board {Path(os.path.realpath(root)).relative_to(top)} AI_COLLABORATION_DIR -- 掲示板の対応待ち'\"\n",
+     ""
+    ]
+   ],
+   "expect_fail": [
+    "test_the_install_line_carries_the_board_item"
+   ]
+  },
+  {
+   "name": "残した問いを見ない",
+   "pairs": [
+    [
+     "    if none_q and subs:\n",
+     "    if False:\n"
+    ]
+   ],
+   "expect_fail": [
+    "test_a_question_left_in_the_summary"
+   ]
+  },
+  {
+   "name": "手だけの確かめを見ない",
+   "pairs": [
+    [
+     "        if hand_only(c):\n",
+     "        if False:\n"
+    ]
+   ],
+   "expect_fail": [
+    "test_a_check_done_only_by_hand"
+   ]
+  },
+  {
+   "name": "断りの文が、 当たった語の在る path を言わない",
+   "pairs": [
+    [
+     "        words=review_words(met)\n",
+     "        words=[]\n"
+    ]
+   ],
+   "expect_fail": [
+    "test_the_refusal_names_the_word_and_the_path_it_sits_in"
+   ]
+  }
+ ]
+}

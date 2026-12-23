@@ -315,3 +315,7 @@ except board.decisions.JoinedDecision as e: print(f'joined {e.request_id}')
 
 class DecisionRequestsClone(DecisionRequests):
     transport = 'clone'
+
+
+if __name__ == '__main__':
+    unittest.main()
