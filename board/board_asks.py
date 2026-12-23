@@ -188,6 +188,8 @@ ABOUT_WORKSIDE = (
 # naming arXiv, the owner's own word for it)
 ABOUT_EVERYDAY = frozenset(('arXiv', 'bioRxiv', 'iPhone', 'iPad', 'iMac', 'iOS', 'iPadOS', 'macOS', 'iCloud', 'eSIM', 'eBay',
                             'e-mail', 'e-tax', 'wi-fi', 'eV', 'keV', 'pH'))
+# what stands before a number of a paper's own ("式番号「D2」", "図 F6"): then it is no question label (measured: refused as one)
+ABOUT_NUMBERED = re.compile(r'(?:式|式番号|図|表|節|付録|定理|補題|命題|系)\s*[「『(（]?\s*$')
 BINDINGS = ('label', 'order', 'content', 'confirmed', 'guess', 'dismissed')
 SETTLED = ('label', 'order', 'content', 'confirmed')
 LABEL_RE = re.compile(r'(?<![A-Za-z0-9])([A-Z])(\d{1,5})(?![0-9])')
@@ -702,7 +704,8 @@ def about_problem(about, text=''):
     if text and _norm(a) == _norm(text):
         return '何の話か (--about) が問いの文と同じ = どこから来た話かを書く (問いは --text)'
     for rx, what in ABOUT_WORKSIDE:
-        m = next((x for x in rx.finditer(a) if x.group(0) not in ABOUT_EVERYDAY), None)
+        m = next((x for x in rx.finditer(a) if x.group(0) not in ABOUT_EVERYDAY
+                  and not (what == '問いの印' and ABOUT_NUMBERED.search(a[:x.start()]))), None)
         if m:
             return (f'何の話か (--about) に作業側の語 ({what}「{m.group(0)}」) がある = 本人の語で、 相手・時期・件の名で書く'
                     ' (file の名・path・英語の識別子・commit の頭・問いの印は書かない)')
@@ -1647,8 +1650,18 @@ def _whole_count(text):
 
 
 # "1〜3 以外は送って", "1 のうち…", "H1 じゃなくて H2": the words after the name take it out or take a part of it
-EXCEPT_TAIL = r'\s*(?:番目?|つ目|件目)?\s*(?:の)?\s*(?:以外|うち(?!に)|中で|中から|[をは]除|(?:じゃ|では?)な[くい]|抜き|を抜)'
+EXCEPT_TAIL = r'(?:\s*[.)])?\s*(?:番目?|つ目|件目)?\s*(?:の)?\s*(?:以外|うち(?!に)|中で|中から|[をは]除|(?:じゃ|では?)な[くい]|抜き|を抜)'
 EXCEPT_RE = re.compile(rf'[0-9①-⑳]{EXCEPT_TAIL}')
+# circled digits as "1." before NFKC makes them bare digits ("①それでいい ②送って" would read "1それでいい 2送って")
+CIRCLED_RE = re.compile(r'[①-⑳]')
+_ORD, _DOT = r'[0-9]{1,2}(?![0-9])', r'(?:\s*[.)](?![0-9]))?'
+_UNIT = r'\s*(?:つ(?!目)|通|か所|箇所|点|件|本|個|人|回|日|時|分|月|年|週|枚|頁|行|章|節|円|万|%|限|号|階|歳|種|版|倍|割|名|部|曲|位|段|か月|ヶ月|カ月|[/:]|[.][0-9])'
+# "1 と 3 は送って", "1 も 2 も OK": the positions listed at the head of a line
+ORD_LIST_RE = re.compile(rf'^\s*{_ORD}{_DOT}(?:\s*(?:と|や|も|、|,|・|&|および)\s*{_ORD}(?!{_UNIT}){_DOT}|\s+{_ORD}(?!{_UNIT}){_DOT})+')
+# "1 は送らず 2 を送って": another position with words of its own later in the line (not "図 2 を", "3 月は")
+ORD_LATER_RE = re.compile(rf'(?<![0-9A-Za-z/:.〜~‐–—−-])(?<![図表式節章案第頁行版項])(?<![図表式節章案第頁行版項]\s)'
+                          rf'[0-9]{{1,2}}(?![0-9])(?:\s*(?:番目?|つ目)?\s*(?:は|を|も|だけ|が|いい|よい|ok|だめ|なし|やめ|待)'
+                          rf'|(?<=[\s、。][0-9])(?!{_UNIT})(?=[ぁ-んァ-ヶ一-龥])|(?<=[\s、。][0-9])\s*[.)](?![0-9]))', re.I)
 RANGE_RE = re.compile(r'^\s*([0-9]{1,2})\s*([〜~‐–—−-])\s*([0-9]{1,2})(?![0-9])')
 
 
@@ -1664,6 +1677,16 @@ def _ordinals(text, n):
             continue
         if EXCEPT_RE.search(line):
             nums.append(n + 1)   # an answer to the others, or to a part (found in review: it was bound to the ones named)
+            continue
+        heads = ORD_LIST_RE.match(line)
+        if ORD_LATER_RE.search(line, (heads or m).end()):
+            nums.append(n + 1)   # "1 は送らず 2 を送って": two answers in one line (found in review: the first was closed with
+            continue             # the words of the second)
+        if heads:
+            listed = [int(x) for x in re.findall(_ORD, heads.group(0))]
+            rest = line[heads.end():]
+            answers = bool(ANSWER_WORD_RE.search(rest)) or not rest.strip(' 。、.!！')
+            nums.extend(listed if answers and max(listed) <= n else [n + 1])   # "1 と 3 は送って": both, not the first only
             continue
         r = RANGE_RE.match(line)
         if r:
@@ -1706,7 +1729,7 @@ def bind(text, shown_now, shown_prev, open_labels, other_numbered_now=False, kno
     known = labels this session showed at any time (a label the owner writes binds only when it is one of these);
     asks = the ledger's state (label -> ask): with it, words that name a question by its content bind it (content_named).
     Returns {'binding': 'label'|'order'|'content'|'guess'|'none', 'labels': [...], 'candidates': [...], 'defer': bool}."""
-    t = unicodedata.normalize('NFKC', text or '')
+    t = unicodedata.normalize('NFKC', CIRCLED_RE.sub(lambda m: f' {CIRCLED.index(m.group()) + 1}. ', text or ''))
     open_set = set(open_labels)
     knownset = set(known or []) | set(shown_now) | set(shown_prev)
     named, asked, taken_out = [], [], False
@@ -4137,6 +4160,16 @@ def _desk_selftest(check):
                           ('1〜3 で', 3, ('guess', [])), ('1〜3 以外は送って', 3, ('guess', [])), ('1〜3 のうち 2 だけ送って', 3, ('guess', [])),
                           ('1 以外は送って', 3, ('guess', [])), ('1と3以外は送って', 3, ('guess', [])), ('1 じゃなくて 2 を送って', 3, ('guess', [])),
                           ('①を除いて送って', 3, ('guess', [])), ('H1 以外は送って', 3, ('guess', [])), ('H1 じゃなくて H2 を送って', 3, ('guess', [])),
+                          ('1 は送らず 2 を送って', 3, ('guess', [])), ('1は送らず2を送って', 3, ('guess', [])),
+                          ('1 は先週のうちに送ったので、 2 を送って', 3, ('guess', [])), ('1 は入れる。 3 は残す。', 3, ('guess', [])),
+                          ('①それでいい ②commit してよし、 進めて', 3, ('guess', [])), ('1) はい 2) いいえ', 3, ('guess', [])),
+                          ('② で', 3, ('order', ['H2'])), ('③', 3, ('order', ['H3'])), ('1 はい 2 いいえ', 3, ('guess', [])),
+                          ('1〜2 は送って、 3 は待って', 3, ('guess', [])), ('1 は送らず 5 を送って', 3, ('guess', [])),
+                          ('1 と 3 は送って', 3, ('order', ['H1', 'H3'])), ('1、3', 3, ('order', ['H1', 'H3'])),
+                          ('1 も 2 も OK、 足して', 3, ('order', ['H1', 'H2'])), ('①と③を送って', 3, ('order', ['H1', 'H3'])),
+                          ('1 2 はい', 3, ('order', ['H1', 'H2'])), ('1 と 5 は送って', 3, ('guess', [])), ('1 と 3 の表も', 3, ('guess', [])),
+                          ('1 は 3 月に送って', 3, ('order', ['H1'])), ('1 は来週 3限の後に送って', 3, ('order', ['H1'])), ('1 は図 2 を直してから送って', 3, ('order', ['H1'])),
+                          ('1、 3 件とも送って', 3, ('order', ['H1'])), ('1 は 10/21 に送って', 3, ('order', ['H1'])),
                           ('1 だけ送って', 3, ('order', ['H1'])), ('H2 は今週のうちに送って', 3, ('label', ['H2'])),
                           ('1 は今日のうちに送って', 3, ('order', ['H1'])),
                           ('1〜3 は送って', 3, ('order', ten[:3])), ('1-2 は送って', 3, ('order', ten[:2])), ('1~5は送ってよし', 1, ('order', ten[:1])),
@@ -4159,6 +4192,10 @@ def _desk_selftest(check):
         r = bind(text, ['H1', 'H2'], [], ['H1', 'H2'], False, known=['H1', 'H2'], asks=st)
         check((r['binding'], r['labels']) == want, f'中身の名指しは、 報告とまとめの答えを 1 つに結ばない: {text} {r}')
     check(about_problem('arXiv に載せた論文の訂正の件') == '' and about_problem('iPhone の通知の件') == '', '本人も使う名 (arXiv など) は断らない')
+    for about in ('式番号「D2」 の付け替えの話', '論文の図 F6 の色の件', '付録の式 (B12) の係数の件'):
+        check(about_problem(about) == '', f'何の話か: 論文の側の番号は、 問いの印と読まない: {about}')
+    for about in ('H12 の話の続き', '式の話で、 H12 の件'):
+        check('問いの印' in about_problem(about), f'何の話か: 裸の問いの印は、 今までどおり断る: {about}')
     check('sessionId' in about_problem('arXiv の一覧の sessionId の件'), '通す名と並んでも、 作業側の識別子は断る')
 
 

@@ -1553,7 +1553,9 @@ python3 board_asks.py digest --root <board> --session S
   until the owner's next short yes). A range within the questions shown is all of them when an answer word follows or it
   stands alone ("1〜3 は送って"); any other range with a hyphen, or within the questions, is a guess to confirm, and so
   is a number, a range or a label that the next words take out or take a part of ("1〜3 以外は送って", "1 じゃなくて 2",
-  found in review: the answer was bound to the ones named). An
+  found in review: the answer was bound to the ones named). Positions listed at the head of a line are all of them ("1 と 3
+  は送って", with the same condition), and a line that gives two positions words of their own ("1 は送らず 2 を送って", "4 は
+  入れる。5 は残す。") is a guess to confirm: the first was closed with the words of the second. An
   affirmation binds only as a short answer on its own. A line that asks back or
   asks to hear something again (it ends with "？" or "?", with 聞かせて・説明して・教えて・言い直して, or with ですか・
   ますか・でしょうか・かな・っけ; a trailing 笑 or bracket allowed) is not read by number, position or affirmation, and a
