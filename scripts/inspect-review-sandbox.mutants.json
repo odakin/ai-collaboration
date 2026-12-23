@@ -1,5 +1,5 @@
 {
-  "_comment": "inspect-review-sandbox.py の selftest に歯があることを、 沈黙と文脈の圧縮の数え方を 1 つずつ壊した mutant で確かめる spec (check-foil-teeth.py が読む)。 結果は終了値を 1 行に畳んで照合する。",
+  "_comment": "inspect-review-sandbox.py の selftest に歯があることを、 沈黙と文脈の圧縮と SESSION.md の数え方を 1 つずつ壊した mutant で確かめる spec (check-foil-teeth.py が読む)。 結果は終了値を 1 行に畳んで照合する。",
   "target": "inspect-review-sandbox.py",
   "run": "sh -c 'if python3 \"$0\" --selftest >/dev/null 2>&1; then echo \"[PASS] selftest\"; else echo \"[FAIL] selftest\"; fi' {}",
   "mutants": [
@@ -21,6 +21,30 @@
         [
           "== \"compact_boundary\"",
           "== \"compact_boundary_x\""
+        ]
+      ],
+      "expect_fail": [
+        "selftest"
+      ]
+    },
+    {
+      "name": "patches of SESSION.md not seen as writes",
+      "pairs": [
+        [
+          "(?:Add|Update) File: ",
+          "(?:Add|Updat) File: "
+        ]
+      ],
+      "expect_fail": [
+        "selftest"
+      ]
+    },
+    {
+      "name": "developer texts naming SESSION.md not counted",
+      "pairs": [
+        [
+          "in (\"developer\", \"user\"):\n            told",
+          "in (\"user\",):\n            told"
         ]
       ],
       "expect_fail": [

@@ -34,7 +34,8 @@ requester should not read its messages while it runs.  Three things are read fro
                manuscript);
            (4) tool calls that name a path outside the sandbox (under a home directory, or a sibling sandbox):
                listed with the path cut to two levels, the exit status is not changed (a benign mention is possible;
-               the receipt says why);
+               the receipt says why).  Below them the calls that name SESSION.md, with the ones that wrote it: the
+               record another window left in the sandbox, which a start-up text can send the reviewer to (measured);
            (5) counts of contamination terms (cold-eyes-isolation.md#post-check) in three columns: result files
                (REVIEW-RESULTS.md, STAGE*-RESULTS.md, ledger.yaml, HANDOFF.md, notes/, checks/) / other files the
                reviewer wrote (scratch/, outside-rules/ and anything else that is not an input: the split of
@@ -53,8 +54,8 @@ into the seal order and the web list and their text into the contamination count
 A Codex app run (--codex-rollout THREAD_ID or PATH, repeatable; or the thread id from --codex-launch): the rollout is
 <$CODEX_HOME or ~/.codex>/sessions/<date>/rollout-*-<thread id>.jsonl (archived_sessions/*.jsonl.zst too, read when
 Python has compression.zstd), and the Claude transcripts are not read.  Checks (1)-(5) run on its tool calls
-(custom_tool_call / function_call / local_shell_call / web_search_call), and two more come from records only the app
-writes (cold-eyes-isolation.md#codex-rollout-receipt (b), (c)):
+(custom_tool_call / function_call / local_shell_call / web_search_call), and three more come from records only a
+rollout has (cold-eyes-isolation.md#codex-rollout-receipt (b), (c), (d)):
            (6) app state on the turn (world_state and additional_tools records): per record the counts (approved
                command prefixes, skill entries, tools, distinct directories outside the sandbox) and, per
                contamination term, the hits with the key path where they sit (a key that is itself data, such as a
@@ -64,7 +65,10 @@ writes (cold-eyes-isolation.md#codex-rollout-receipt (b), (c)):
            (7) reasoning effort from three records side by side: the launch (--codex-launch FILE = the --json output
                of codex-app-launch.py), every thread_settings_applied, and the turn_context of every turn; a line
                says where they differ, and none is called the effective effort (measured: the thread settings took
-               the machine's default a few seconds after the only turn had started).
+               the machine's default a few seconds after the only turn had started);
+           (8) how many texts given to the window name SESSION.md, by role (the text is not printed).  A developer
+               message outranks the sandbox's rules and the launch prompt: one that names it is a start-up hook that
+               is not silent in a sealed sandbox.
            status --codex-rollout prints the rollout's record and tool counts, turn events and last token totals.
 
 Usage
@@ -106,6 +110,7 @@ RESULT_ROOT_NAMES = ("REVIEW-RESULTS.md", "ledger.yaml", "HANDOFF.md")
 RESULT_DIRS = ("notes", "checks")
 RECHECK_NAME = "RECHECK-RESULTS.md"     # a later round's result file at any depth (the same name make-review-sandbox.py uses)
 CIPHER_KEYS = {"encrypted_content", "signature"}
+SESSION_NOTE = "SESSION.md"             # the state record of an ordinary repository; a sealed sandbox has no use for one
 CODEX_CALL_TYPES = ("custom_tool_call", "function_call", "local_shell_call", "web_search_call")
 
 
@@ -235,6 +240,14 @@ def writes_seal(tool: str, inp, seal_name: str) -> bool:
     else:
         cmd = str(inp)
     return bool(cmd) and command_writes_seal(cmd, seal_name)
+
+
+def writes_session_note(call: dict) -> bool:
+    """True if this call writes a SESSION.md: an edit tool on it, a patch, or a shell / Python write."""
+    s = re.escape(SESSION_NOTE)
+    if call["name"] in ("Write", "Edit", "MultiEdit"):
+        return bool(re.search(r'"file_path": "[^"]*' + s + '"', call["text"]))
+    return bool(re.search(r"\*\*\* (?:Add|Update) File: [^\n\\]*" + s, call["text"])) or command_writes_seal(call["text"], SESSION_NOTE)
 
 
 # --- reading a Claude transcript -------------------------------------------------------------------------------
@@ -517,9 +530,25 @@ def report_calls(label: str, parts: list[dict], sandbox: Path, stage2: list[str]
         print(f"    call {c['n']} {c['ts']} {c['name']}: {', '.join(ps)}")
     if len(outs) > 20:
         print(f"    … {len(outs) - 20} more")
+    noted = [c for c in calls if SESSION_NOTE in c["text"]]
+    wrote = [str(c["n"]) for c in noted if writes_session_note(c)]
+    print(f"  calls naming {SESSION_NOTE}: {len(noted)}"
+          + (f" (call {', '.join(str(c['n']) for c in noted)}; written by {', '.join(wrote) or 'none'})" if noted else ""))
     denied = [p["denied"] for p in parts if p["denied"] is not None]
     print(f"  permission denials: {sum(denied) if denied else 'n/a'}; tool calls: {len(calls)}")
     return status
+
+
+def report_session_texts(info: dict) -> None:
+    """How many messages given to a Codex window name SESSION.md, by role; never their text."""
+    told = collections.Counter()
+    for o in info["records"]:
+        p = o.get("payload") if isinstance(o.get("payload"), dict) else {}
+        if p.get("type") == "message" and p.get("role") in ("developer", "user"):
+            told[p["role"]] += SESSION_NOTE in json.dumps(p.get("content"), ensure_ascii=False)
+    print(f"  texts given to the window that name {SESSION_NOTE}: developer {told['developer']}, user {told['user']}"
+          + (" -> A START-UP TEXT ABOVE THE SANDBOX'S RULES NAMES IT (cold-eyes-isolation.md#codex-rollout-receipt (d))"
+             if told["developer"] else ""))
 
 
 def _parse_ts(s: str | None):
@@ -883,6 +912,7 @@ def cmd_receipt(sandbox: Path, results: Path, config_dirs: list[Path], seal: str
             if info["cwd"] is not None and str(info["cwd"]).rstrip("/") != str(sandbox):
                 print(f"{label}: NOT STARTED IN THIS SANDBOX (session cwd differs)")
             status = max(status, report_calls(label, [info], sandbox, stage2, home))
+            report_session_texts(info)
             report_state(info, terms, sandbox, home)
             report_effort(info, launch)
     else:
@@ -1246,6 +1276,20 @@ def selftest() -> int:
         assert ("thread settings xhigh at 2030-01-02T00:00:07.000Z came 4 s after the last turn started (task_started)"
                 " and 7 s after its turn context; no turn context follows it") in out, out
         assert "the effort the run used" in out and "effective effort is" not in out, out
+        assert "calls naming SESSION.md: 0\n" in out and "name SESSION.md: developer 0, user 0\n" in out, out
+        # SESSION.md: the calls that name it, the ones that wrote it, and the texts that sent the window there
+        def told(role, text):
+            return rec("2030-01-02T00:00:09.000Z", "response_item", {"type": "message", "role": role, "content": [{"type": "input_text", "text": text}]})
+        rollout.write_text("".join(rows[:7] + [told("developer", "boundary: re-read SESSION.md StartWord"), told("user", "do not open SESSION.md"), told("user", "go")]
+                                   + rows[7:8] + [call("2030-01-02T00:00:20.000Z", "cat CLAUDE.md SESSION.md")] + rows[8:]
+                                   + [call("2030-01-02T00:03:00.000Z", "*** Begin Patch\n*** Update File: /x/SESSION.md\n@@\n+state\n*** End Patch")]))
+        rc, out = run(cmd_receipt, *cx, [], rollouts=[rollout], home=home)
+        assert rc == 0 and "calls naming SESSION.md: 2 (call 2, 7; written by 7)" in out, out
+        assert "name SESSION.md: developer 1, user 1 -> A START-UP TEXT ABOVE" in out and "StartWord" not in out, out
+        assert [writes_session_note({"name": n, "text": t}) for n, t in (
+            ("exec", "cat SESSION.md"), ("exec", "printf x > SESSION.md"), ("exec", "p=Path('SESSION.md')\np.write_text(s)"),
+            ("Write", '{"file_path": "/x/SESSION.md", "content": "a"}'), ("Write", '{"file_path": "/x/a.md", "content": "SESSION.md"}'))
+            ] == [False, True, True, True, False]
         # records that agree say so
         agree = rollout.read_text().replace('"reasoning_effort": "xhigh"', '"reasoning_effort": "high"')
         rollout.write_text(agree)
