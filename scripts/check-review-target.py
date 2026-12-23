@@ -46,6 +46,8 @@ listed as not scanned and do not fail: comments do not reach a typeset page.
 --staged-warn (pre-commit, warn only, exit 0): staged added lines of .tex files whose comment carries review
 vocabulary or a pointer to review records.  Writing a review receipt into the source puts it into the next round's
 target; the receipt belongs in the results note (claude-config conventions/latex.md#source-comment-scope).
+A `% machine: <path>` line (where the check of a sentence lives) is not a pointer to review records: its path is not
+reported, its review words are.  The target check above still refuses it like any comment (the referee copy has none).
 Exit 3 = the check could not run (not a git work tree, git failed), so a caller can tell failure from a finding.
 
 Usage: check-review-target.py FILE [FILE ...] [--json]
@@ -98,6 +100,9 @@ SELF_NOUN = re.compile(r'(?i)\b(?:this|the\s+present)\s+(note|paper|manuscript|a
 NOUN_CLASS = {'paper': 'paper', 'manuscript': 'paper', 'article': 'paper', 'note': 'note', 'memo': 'note', 'report': 'note'}
 POINTERS = re.compile(
     r'\bplans/|\bnotes/|\breviews?/|\bSESSION\.md\b|\bDESIGN\.md\b|\bDESIGN \(|\b[A-Z][A-Z0-9]{2,}-\d{8}-[A-Z0-9]{6}\b')
+# `% machine: <path of the script that checks this sentence>`: where a statement is verified, not what a review said.
+# Only a path (and a few plain words after it); review words on the line are still reported.
+MACHINE_LINE = re.compile(r'^\s*machine:\s*\S')
 REMEDY = ("→ make the referee copy: strip-tex-comments.py IN.tex OUT.tex (rebuild, compare the PDF text), commit it "
           "where the receiver can read it, and name OUT as the target "
           "(ai-collaboration conventions/cold-eyes-isolation.md#contamination-channels (d))")
@@ -270,6 +275,8 @@ def staged_review_comments(repo: Path) -> list[dict]:
             m = TEX_COMMENT.search(body)
             if m and m.group(1).strip():
                 d = _describe(m.group(1))
+                if MACHINE_LINE.match(m.group(1)):
+                    d['pointer'] = False
                 if d['review_words'] or d['pointer']:
                     hits.append({'file': path, 'line': lineno, **d})
             lineno += 1
@@ -384,8 +391,15 @@ def _selftest() -> int:
         got = staged_review_comments(repo)
         assert [h['line'] for h in got] == [4] and got[0]['pointer'] and 'verdict' in got[0]['review_words'], got
         assert staged_warn(repo) == 0, 'warn only: a finding never blocks'
+        # `% machine: <path>` = where the check of a sentence lives: its path is not a pointer to review records
+        (repo / 'm.tex').write_text('We find $x=1$. % machine: notes/checks/x.py (run without arguments)\n'
+                                    '% see notes/checks/x.py\n% machine: notes/x.py, after the referee report\n', encoding='utf-8')
+        subprocess.run(['git', '-C', str(repo), 'add', 'm.tex'], check=True)
+        got = [h for h in staged_review_comments(repo) if h['file'] == 'm.tex']
+        assert [(h['line'], h['pointer']) for h in got] == [(2, True), (3, False)], got
+        assert scan(Path('m.tex'), '% machine: notes/checks/x.py\n')['hits'], 'a referee copy still has no comment at all'
         assert staged_warn(Path(td) / 'not-a-repo') == 3, 'a check that could not run says so'
-    print('selftest OK (28 checks)')
+    print('selftest OK (30 checks)')
     return 0
 
 
