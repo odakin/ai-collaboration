@@ -46,7 +46,7 @@
 
 - Session 宛て board との受領経路の接続は [verification-cycle-ops](conventions/verification-cycle-ops.md#board-receipt-boundary)。一般則の正本は README から既存 home へ参照し、Phase 2 の移設は未実施。
 
-- [ ] 価値の護り方 = [value-defense.md](conventions/value-defense.md) (共有の repo に配る文の源 = [§9](conventions/value-defense.md#shared-repo-text))。 Claude では、 配った文のとおりに AI が自分で弁護役を立てるのを作り物の論文で見た。 次 = Codex で試す (試し方 = claude-config [`shared-repo.md#digest-behavior-trial`](../claude-config/conventions/shared-repo.md#digest-behavior-trial))、 実際の仕事で頼まれずに立てたかを見る
+- [ ] 価値の護り方 = [value-defense.md](conventions/value-defense.md) (共有の repo に配る文の源 = [§9](conventions/value-defense.md#shared-repo-text)、 人が読む 1 頁と依頼文 = [docs/value-defense-quickstart.md](docs/value-defense-quickstart.md)、 一言で始まる skill = claude-config [`skills/value-defense/`](../claude-config/skills/value-defense/SKILL.md))。 Claude では、 配った文のとおりに AI が自分で弁護役を立てるのを作り物の論文で見た。 次 = Codex で試す (試し方 = claude-config [`shared-repo.md#digest-behavior-trial`](../claude-config/conventions/shared-repo.md#digest-behavior-trial))、 実際の仕事で頼まれずに立てたかを見る
 
 - [ ] Phase 2 の trigger 監視 (= DESIGN の表): Codex runner Pilot A 開始で `multi-session-coordination.md` と `codex/` を移設
 

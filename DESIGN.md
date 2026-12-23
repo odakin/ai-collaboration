@@ -106,3 +106,15 @@ private callerは共通helperをshim経由で読み、論文固有のcheck/foil�
 **境界**: 分野固有の中身 (観測データの QC、統計モデル、判定閾値) は project の SPEC に残す。本 doc が持つのは形式だけ。受入基準の数値そのもの・参照実装も project 側。
 
 **evidence base は 1 プロジェクト** (2026-09-12、卒論 → 国際誌フルペーパーの解析、WP 15 本)。doc 末尾に「2〜3 本が accepted になったら基準の本数を減らす方向で見直す」と書いた。形式が重いと結果ノートが儀式化するのが最も起こりやすい失敗なので、そこを再訪 trigger にする。
+
+## <a id="advocate-request-text-home"></a>弁護役への依頼文を、 人が読む 1 頁の側に置く (2026-12-23)
+
+**判断**: 弁護役 ([`value-defense.md`](conventions/value-defense.md)) の使い方を人に渡す 1 頁 [`docs/value-defense-quickstart.md`](docs/value-defense-quickstart.md) を置き、 依頼文の全文はそこだけに置く。 手順の正本の `#request-text` は anchor を残してそこを指す。
+
+**Why**: 人に渡すのは link 1 本で済ませたい。 依頼文が別の頁にあると、 人は長い手順書の中から貼る文を探すことになる。 両方に写すと食い違う。 AI は 1 回多く開くだけで、 短い頁なので要約されずに読める。
+
+**捨てた案**: (a) 正本に残し、 人の頁から link = 「この頁だけで始められる」 にならない。 (b) 生成した写しを両方に置いて CI で照らす = 1 つの文面のために生成器と検査が増える。 (c) 正本の冒頭に人向けの節を足す = 開いた人に長い手順書が見える。
+
+**英語の版を作らない理由**: 依頼文が 2 つになる。 頁の頭に英語で 2 文の案内を置き、 依頼文はそのまま使える (答えの言語だけを足す)。
+
+**claude-config からの道**: 索引に載る案内の file と、 一言で始まる skill (判断 = claude-config [`DESIGN.md#entry-index-for-everyone`](../claude-config/DESIGN.md#entry-index-for-everyone))。

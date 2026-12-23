@@ -14,7 +14,7 @@ ai-collaboration/
 │   │                                   #   第二の目 / rubric 事前登録 / 止まる規律 / cross-vendor / campaign 運用 A-K
 │   ├── verification-cycle-ops.md       # どう回し続けるか: 6 原則 / 導出 state 機械 / 台帳 3 種 + retro / 無人層 / fresh session の手順
 │   ├── cold-eyes-isolation.md          # 第二の目の隔離: 汚染経路 7 口 / 封じた sandbox / spec に書いてよいこと / 審査文書の変種 / 掲示板・別の機械の受け手の変種 / 受領後の汚染 grep
-│   ├── value-defense.md                # 価値の護り方: 誤りの指摘と価値への疑いを分ける / AI が自分で別の窓の弁護役を立てる / 往復 / 著者が決める / 弁護役への依頼文 / 論文以外 / 共有の repo に置く文の源
+│   ├── value-defense.md                # 価値の護り方: 誤りの指摘と価値への疑いを分ける / AI が自分で別の窓の弁護役を立てる / 往復 / 著者が決める / 論文以外 / 共有の repo に置く文の源 (弁護役への依頼文 = docs/value-defense-quickstart.md)
 │   ├── edit-intent-record.md           # AI による原稿改稿の意図記録: 1 pass 1 sidecar (hunk → finding / decision / 種類 = 実装・裁量・削除) / 裁量枠 / 削除 verbatim + 共著者本文の単独削除禁止 / 量の指示 / commit 前 gate / 依頼 spec の 3 行 /
 │   │                                   #   §7 実装 pass の作業規律 (当てる→組版 gate→記録、 anchor assert、 削除前の blame、 清掃版どうしの diff) / §8 投稿前の清掃
 │   └── delegated-work-packages.md      # 相手側の AI への作業委譲: 判断と実行の分離 / 常設 3 層 (状態・手順・定義、README は入口だけ) + WP 1 本 = 1 セッション / WP の 7 要素 /
@@ -22,6 +22,7 @@ ai-collaboration/
 ├── board/                              # AI session どうしの掲示板の engine (board.py ほか)。 運用の契約 = board/CONTRACT.md (入口 = board/README.md)、 判断 = board/DESIGN.md
 │                                       #   掲示板 1 枚 = repo の中の board.json + events/ (owner 専用 = 層3 / 共同研究者 = 層2 の `<project>/board/`)
 ├── docs/state-discrimination.md       # 状態識別の一般数式・凸錐と座標の仮定・certificate の正本
+├── docs/value-defense-quickstart.md   # 人が読む 1 頁 = 弁護役の使い方と、 貼るだけの依頼文 (依頼文の置き場はここだけ)。 共著者にはこの頁の link を送る
 ├── template/                           # clone-and-run skeleton of a private verification repo (scripts/init-verification-repo.py が展開)
 ├── examples/verification-repo/         # 完結した見本 campaign 1 本 (spec / ledger / check+foil / results AUTO block / retro + hoist)
 └── scripts/
