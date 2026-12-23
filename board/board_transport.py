@@ -70,7 +70,8 @@ TREE_DIR = 'tree'                # <cache>/tree/<commit>/ = the board at that co
 TREE_KEEP = 5                    # materialised commits kept per board (older ones are removed after TREE_TTL_S)
 TREE_TTL_S = 600
 BUILD_LOCK = '.build.lock'       # <cache>/tree/.build.lock: one process builds a tree at a time; one arriving meanwhile waits and reuses it
-BUILD_WAIT_ENV = 'AGENT_BOARD_BUILD_WAIT_S'   # how long a reader waits for that lock before building alone (default GIT_TIMEOUT)
+BUILD_WAIT_ENV = 'AGENT_BOARD_BUILD_WAIT_S'   # how long a reader waits without a sign of life from the builder before building alone (default GIT_TIMEOUT)
+BUILD_BEAT = 200                 # a builder gives that sign (the lock file's mtime), or looks for a tree built meanwhile, once per this many events
 NOTIFY_HOSTS_ENV = 'AGENT_BOARD_NOTIFY_HOSTS'   # comma-separated ssh hosts whose watch is woken after a push (owner wiring)
 NOTIFY_SSH_ENV = 'AGENT_BOARD_NOTIFY_SSH'       # the ssh executable (tests point it at a stub)
 FETCH_RETRIES = 4       # two sessions fetching one repository at once: one loses the ref lock (layer-1 #concurrent-fetch-ref-lock)
@@ -134,16 +135,24 @@ def parse_log(text: str, prefix: str):
     return out
 
 
+class _Built(Exception):
+    """The tree this process is building was put in place by another process: stop building and use that one."""
+
+
 @contextlib.contextmanager
-def _build_lock(tree: Path):
+def _build_lock(tree: Path, done=lambda: False):
     """Hold `<tree>/.build.lock` while one tree is built; yields whether the lock is held.
 
     Measured: readers that met one new commit at once (claims, posts, every session's Stop hook) each built the same
     tree, five at a time, and building at once cost each about twice what one build costs alone. The lock is an
-    flock, so the system releases it when its holder dies. A holder that keeps it past BUILD_WAIT_ENV seconds does
-    not block the others: they stop waiting and build alone (yield False). Only "held by another process" is waited
-    for; a lock the filesystem refuses (another error) is given up at once, so such a filesystem does not cost the
-    whole wait on every build (found by an independent review). No fcntl (Windows) = no lock, as before."""
+    flock, so the system releases it when its holder dies. A holder that shows no sign of life for BUILD_WAIT_ENV
+    seconds does not block the others: they stop waiting and build alone (yield False). A builder shows life by
+    touching the lock file as it goes, and one that does is waited for, however long it takes. Measured: with the
+    limit counted from the start of the wait, one build passed it on a loaded machine, every waiting reader then
+    started its own (about twenty of one commit), each made the others slower, and no post went through for half an
+    hour. A waiter also stops as soon as `done()` says the tree it wants is there. Only "held by another process" is
+    waited for; a lock the filesystem refuses (another error) is given up at once, so such a filesystem does not cost
+    the whole wait on every build (found by an independent review). No fcntl (Windows) = no lock, as before."""
     if not fcntl:
         yield False; return
     try: fh = open(tree / BUILD_LOCK, 'a')
@@ -153,13 +162,13 @@ def _build_lock(tree: Path):
         try: wait = float(os.environ.get(BUILD_WAIT_ENV) or GIT_TIMEOUT)
         except ValueError: wait = float(GIT_TIMEOUT)
         if not math.isfinite(wait) or wait < 0: wait = float(GIT_TIMEOUT)   # nan / inf would wait forever
-        deadline = time.monotonic() + wait
-        held = False
+        start, held = time.monotonic(), False
         while True:
             try: fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB); held = True; break
             except OSError as e:
-                if e.errno not in (errno.EWOULDBLOCK, errno.EAGAIN): break
-                if time.monotonic() >= deadline: break
+                if e.errno not in (errno.EWOULDBLOCK, errno.EAGAIN) or done(): break
+                quiet, beat = time.monotonic() - start, time.time() - os.fstat(fh.fileno()).st_mtime
+                if min(quiet, beat if beat >= 0 else quiet) >= wait: break     # an mtime in the future is no sign of life
                 time.sleep(0.2)
         try: yield held
         finally:
@@ -377,19 +386,22 @@ class Repo:
             Path(tmp.name).unlink(missing_ok=True)
         return data
 
-    def materialize(self, sha: str, dest: Path) -> Path:
-        """Write the board at commit `sha` as plain files into `dest` (board.json, events/, .order, .base)."""
+    def materialize(self, sha: str, dest: Path, tick=lambda: None) -> Path:
+        """Write the board at commit `sha` as plain files into `dest` (board.json, events/, .order, .base). `tick` is
+        called between the git calls and once per BUILD_BEAT events."""
         rows = self.tree(sha)
         dest.mkdir(parents=True, exist_ok=True)
         if 'board.json' in rows: (dest / 'board.json').write_bytes(self.blob(sha, 'board.json', rows['board.json']))
         lines, seen = [], set()
+        tick()
         for rel, c10, date, author in self.order(sha):
             # a path the log added but the tree lacks is listed too: board-view reports it as damaged history
             seen.add(rel); lines.append(f'{c10}|{date}|{author}|{rel}')
         for rel in sorted(rows):
             if rel.startswith('events/') and rel not in seen: lines.append(f'|||{rel}')
         blobs = self.cache_dir() / 'blobs'          # once: cache_dir() also creates and chmods the directories
-        for rel, blob in rows.items():
+        for i, (rel, blob) in enumerate(rows.items()):
+            if i % BUILD_BEAT == 0: tick()
             if not rel.startswith('events/'): continue
             p = dest / rel; p.parent.mkdir(parents=True, exist_ok=True)
             cached = blobs / blob
@@ -406,19 +418,31 @@ class Repo:
         is immutable once its `.base` exists. One process builds at a time (`<cache>/tree/.build.lock`); a process
         that arrives while the commit is being built waits and reuses it instead of building it again (measured: a
         build of ~5,700 events is about 4 CPU seconds, mostly the links, and three at once took about 8 each). The wait
-        ends after BUILD_WAIT_ENV seconds (default GIT_TIMEOUT); the process then builds alone, as before the lock.
+        ends when the builder shows no sign of life for BUILD_WAIT_ENV seconds (default GIT_TIMEOUT); the process then
+        builds alone, and leaves its own build as soon as another process has put the tree in place.
         Built into a private temporary name and renamed into place. A process holding the lock first removes the
         leftovers of builds whose process is gone; after every build, older commits are pruned after TREE_TTL_S,
         keeping TREE_KEEP."""
         tree = self.cache_dir() / TREE_DIR; final = tree / sha; board = final / 'board'   # `board/` like a checkout's board dir
         if (board / BASE_FILE).is_file(): return board
         tree.mkdir(parents=True, exist_ok=True)
-        with _build_lock(tree) as held:
-            if (board / BASE_FILE).is_file(): return board       # built by the process this one waited for
+        done = (board / BASE_FILE).is_file
+        with _build_lock(tree, done) as held:
+            if done(): return board                              # built by the process this one waited for
             if held: _remove_leftovers(tree)
             tmp = tree / f'.tmp-{os.getpid()}-{sha}'
             if tmp.exists(): shutil.rmtree(tmp, ignore_errors=True)
-            try: self.materialize(sha, tmp / 'board')
+            def beat():
+                if held:
+                    try: os.utime(tree / BUILD_LOCK)             # the sign of life the waiting readers look at
+                    except OSError: pass
+            def tick():
+                if done(): raise _Built
+                beat()
+            beat()
+            try: self.materialize(sha, tmp / 'board', tick)
+            except _Built:
+                shutil.rmtree(tmp, ignore_errors=True); return board
             except BaseException:
                 shutil.rmtree(tmp, ignore_errors=True); raise   # a kill cannot be caught: those leftovers go in _remove_leftovers
             try: os.rename(tmp, final)

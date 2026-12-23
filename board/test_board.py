@@ -2383,8 +2383,8 @@ class TreeBuild(unittest.TestCase):
     SLOW_BUILD=('import sys, time\n'
                 'sys.path.insert(0, sys.argv[1]); import board_transport as bt\n'
                 'orig = bt.Repo.materialize\n'
-                'def slow(self, sha, dest):\n'
-                '    print("built", flush=True); time.sleep(2); return orig(self, sha, dest)\n'
+                'def slow(self, sha, dest, *a):\n'
+                '    print("built", flush=True); time.sleep(2); return orig(self, sha, dest, *a)\n'
                 'bt.Repo.materialize = slow\n'
                 'print("dir", bt.Repo(sys.argv[2]).materialized(sys.argv[3]), flush=True)\n')
     TIMED_READ=('import sys, time; sys.path.insert(0, sys.argv[1]); import board_transport as bt\n'
@@ -2443,6 +2443,54 @@ class TreeBuild(unittest.TestCase):
             waited,built=self._timed_read(sha,**{bt.BUILD_WAIT_ENV:'1'})
         self.assertTrue(built); self.assertGreaterEqual(waited,1.0)   # it waited, then built
         self.assertTrue(dead.exists())          # leftovers are removed only by the holder of the lock
+    def test_a_reader_waits_as_long_as_the_builder_shows_life(self):
+        import fcntl, os, sys, threading, time
+        if bt.fcntl is None: self.skipTest('no fcntl: no build lock')
+        repo,sha,tree=self._commit(); lock=tree/bt.BUILD_LOCK; stop=threading.Event()
+        def beat():                             # a builder that is slower than the wait but goes on: a sign of life every 0.2 s
+            while not stop.wait(0.2): os.utime(lock)
+        with open(lock,'a') as fh:
+            fcntl.flock(fh,fcntl.LOCK_EX); t=threading.Thread(target=beat); t.start()
+            try:
+                p=subprocess.Popen([sys.executable,'-c',self.TIMED_READ,str(board.ENGINE),str(self.root),sha],stdout=subprocess.PIPE,
+                                   text=True,env={**os.environ,bt.BUILD_WAIT_ENV:'1'})
+                time.sleep(4); waiting=p.poll() is None; built=(tree/sha).exists()
+            finally: stop.set(); t.join(); fcntl.flock(fh,fcntl.LOCK_UN)
+        out,_=p.communicate(timeout=30)
+        self.assertTrue(waiting); self.assertFalse(built)       # four times its limit later it still had not started its own build
+        self.assertEqual(out.split()[1],'True')                 # the lock came free: it built then
+    def test_a_builder_shows_life_and_a_build_alone_stops_when_the_tree_is_there(self):
+        import fcntl, os, threading, time
+        if bt.fcntl is None: self.skipTest('no fcntl: no build lock')
+        repo,sha,tree=self._commit(); lock=tree/bt.BUILD_LOCK; orig=bt.Repo.materialize; seen=[]
+        lock.touch(); os.utime(lock,(1,1))
+        def watched(self_, s, dest, tick):
+            out=orig(self_,s,dest,tick); seen.append(time.time()-lock.stat().st_mtime); return out
+        bt.Repo.materialize=watched
+        try: d=repo.materialized(sha)
+        finally: bt.Repo.materialize=orig
+        self.assertLess(seen[0],60)                             # the build touched the lock file while it held the lock
+        final=d.parent; aside=tree/'aside'; os.rename(final,aside); steps=[]
+        def overtaken(self_, s, dest, tick):
+            def step():
+                steps.append(1)
+                if len(steps)==1: os.rename(aside,final)        # another process puts the same tree in place meanwhile
+                tick()
+            return orig(self_,s,dest,step)
+        saved=os.environ.get(bt.BUILD_WAIT_ENV); os.environ[bt.BUILD_WAIT_ENV]='0'; bt.Repo.materialize=overtaken
+        try:
+            with open(lock,'a') as fh:
+                fcntl.flock(fh,fcntl.LOCK_EX); os.utime(lock,(1,1))
+                free=threading.Timer(15,lambda: fcntl.flock(fh,fcntl.LOCK_UN)); free.start()     # a reader that never gives up must not hang the suite
+                try: got=repo.materialized(sha); at=lock.stat().st_mtime
+                finally: free.cancel()
+        finally:
+            bt.Repo.materialize=orig
+            if saved is None: os.environ.pop(bt.BUILD_WAIT_ENV,None)
+            else: os.environ[bt.BUILD_WAIT_ENV]=saved
+        self.assertEqual(got,d); self.assertEqual(len(steps),1)                                 # it stopped there and used that tree
+        self.assertEqual([x.name for x in tree.iterdir() if x.name.startswith('.tmp-')],[])     # and left nothing behind
+        self.assertEqual(at,1)                                  # a build without the lock gives no sign of life for the holder
     def test_a_wait_that_is_not_a_finite_number_falls_back_to_the_git_timeout(self):
         import fcntl, shutil
         if bt.fcntl is None: self.skipTest('no fcntl: no build lock')
@@ -2471,7 +2519,7 @@ class TreeBuild(unittest.TestCase):
         self.assertTrue((d/bt.BASE_FILE).is_file()); self.assertLess(took,6.0)   # built at once, not after the 10 s wait
     def test_a_failed_build_leaves_no_temporary_directory(self):
         repo,sha,tree=self._commit(); orig=bt.Repo.materialize
-        def stops(self_, s, dest):
+        def stops(self_, s, dest, *_):
             dest.mkdir(parents=True); (dest/'part.json').write_text('{}'); raise RuntimeError('stopped half-way')
         bt.Repo.materialize=stops
         try:
