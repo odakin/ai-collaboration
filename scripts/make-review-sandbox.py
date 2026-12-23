@@ -12,7 +12,10 @@ Usage
   make-review-sandbox.py create <slug> --spec SPEC.md [--include FILE ...] [--root ~/paper-review-sandbox]
         → <root>/<slug>/{CLAUDE.md, AGENTS.md, .claude/settings.json, REVIEW-SPEC.md, <included files>, scratch/}
           prints the spawn hint, or with --model the launch block below.  Refuses to create under ~/Claude (ancestor
-          CLAUDE.md).  .claude/settings.json holds denials only (sealed_settings): the requester's workspace, synced
+          CLAUDE.md).  Keep every sandbox directly under the one default root: the app does not ask to trust a folder
+          whose parent is trusted, and create says in one line when the root is not trusted yet
+          (cold-eyes-isolation.md#trusted-parent; it only reads the record).
+          .claude/settings.json holds denials only (sealed_settings): the requester's workspace, synced
           folders, shared notes and start-up lists, the requester's transcripts, the other sandboxes and their
           transcripts (those that exist when it is written), and the tools a judge has no use for (every MCP server,
           the session list and messages, skills, schedules).  Reading, writing, computing, web search / fetch and
@@ -309,6 +312,32 @@ def refuse_home_paths(files: list[Path], home: Path | None = None) -> None:
         raise SystemExit("✗ refuse: these includes name paths under your home directory (cold-eyes-isolation.md#contamination-channels (e)): "
                          + ", ".join(bad) + f". Build the stripped copy in its own directory with relative paths, or cut {needle!r}…"
                          " out of the copy")
+
+
+def trusted_by_app(folder: Path, config: Path | None = None) -> bool | None:
+    """Whether the Claude app opens this folder without asking to trust it: the folder or one above it carries the answer
+    a person gave.  None = the record cannot be read.  Read only: the question is the app's safety check, and neither a
+    tool nor an agent answers it (cold-eyes-isolation.md#trusted-parent)."""
+    config = config or Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home()) / ".claude.json"
+    try:
+        projects = json.loads(config.read_text(encoding="utf-8")).get("projects") or {}
+        here = folder.expanduser().absolute()
+        return any((projects.get(str(d)) or {}).get("hasTrustDialogAccepted") is True
+                   for start in (here, here.resolve()) for d in (start, *start.parents))
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def trust_line(root: Path, config: Path | None = None) -> str:
+    """'' when the root is trusted, else the one line to act on."""
+    known = trusted_by_app(root, config)
+    if known:
+        return ""
+    ask = (f"本人に 1 回だけ、 app でフォルダに {root} を選んで窓を開き「信頼」 を押してもらう"
+           " (下の作業場はそれを継ぐ。 印を道具や agent が書き込まない = cold-eyes-isolation.md#trusted-parent)")
+    if known is None:
+        return f"ℹ️ {root} が信頼済みかを読めなかった。 判定の窓で「ワークスペースを信頼」 の確認が出たら、 {ask}"
+    return f"⚠️ {root} はまだ信頼されていない = 判定の窓を開くたびに、 本人に「ワークスペースを信頼」 の確認が出る。 {ask}"
 
 
 def spec_token(sb: Path) -> str:
@@ -879,6 +908,43 @@ def git_ignored(into: Path, copied: list[Path]) -> list[Path]:
     return [Path(line) for line in r.stdout.splitlines() if line.strip()]
 
 
+def selftest_trust(ok, td: Path) -> None:
+    """The app's trust record: read for the root and what is above it, never written."""
+    root, cfg = td / "trust" / "root", td / "trust" / "claude.json"
+    root.mkdir(parents=True)
+
+    def record(projects) -> str:
+        cfg.write_text(json.dumps({"projects": projects}), encoding="utf-8")
+        before = cfg.read_bytes()
+        line = trust_line(root, cfg)
+        ok(cfg.read_bytes() == before, "the record is read, not written")
+        return line
+    yes, no = {"hasTrustDialogAccepted": True}, {"hasTrustDialogAccepted": False}
+    ok(record({str(root): yes}) == "", "a trusted root: nothing to say")
+    ok(record({str(root.parent): yes, str(root): no}) == "", "a folder above it is trusted: inherited")
+    ok(trusted_by_app(root / "case-1", cfg) is True, "a sandbox under it inherits")
+    for projects in ({}, {str(root): no}, {str(root / "case-1"): yes}, {str(root) + "-2": yes}):
+        ok(record(projects).startswith("⚠️") and str(root) in trust_line(root, cfg), f"not trusted yet: {projects}")
+    for text in ("{", "[]", '{"projects": [1]}', None):
+        cfg.unlink(missing_ok=True) if text is None else cfg.write_text(text, encoding="utf-8")
+        ok(trusted_by_app(root, cfg) is None and trust_line(root, cfg).startswith("ℹ️"), f"unreadable record: {text!r}")
+    # create says it before it makes anything
+    import contextlib
+    import io
+    spec, kept = td / "trust" / "spec.md", os.environ.get("CLAUDE_CONFIG_DIR")
+    spec.write_text("# spec\n", encoding="utf-8")
+    try:
+        os.environ["CLAUDE_CONFIG_DIR"] = str(cfg.parent)
+        for projects, said in (({}, True), ({str(root): yes}, False)):
+            (cfg.parent / ".claude.json").write_text(json.dumps({"projects": projects}), encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                ok(main(["create", f"case-{said}", "--spec", str(spec), "--root", str(root)]) == 0)
+            ok(out.getvalue().startswith("⚠️") is said and "✓ sandbox" in out.getvalue(), out.getvalue())
+    finally:
+        os.environ.pop("CLAUDE_CONFIG_DIR", None) if kept is None else os.environ.__setitem__("CLAUDE_CONFIG_DIR", kept)
+
+
 def selftest_launch(ok, root: Path, spec: Path) -> None:
     """The denials, the launch arguments and the ledger's reading of .claude/settings.json."""
     import contextlib
@@ -976,6 +1042,7 @@ def selftest() -> int:
         ok(not any(LEDGER_DIR in str(p) for p in sb.rglob("*")) and ledger_path(root, "t1").parent.parent == root)
         ok(sandbox_state(root, "t1")["state"] == "empty")
         selftest_launch(ok, Path(td) / "sb-launch", spec)
+        selftest_trust(ok, Path(td))
         (sb / "REVIEW-RESULTS.md").write_text("ok\n", encoding="utf-8")
         (sb / "STAGE2-RESULTS.md").write_text("stage 2\n", encoding="utf-8")
         (sb / "notes").mkdir(); (sb / "notes" / "stage1-blind.md").write_text("blind\n", encoding="utf-8")
@@ -1299,6 +1366,9 @@ def main(argv: list[str]) -> int:
     if a.mode == "create":
         if not (one and a.spec):
             ap.error("create needs one <slug> --spec SPEC.md")
+        line = trust_line(a.root)
+        if line:
+            print(line)
         sb = create(a.root, one, a.spec, a.include, keep_comments=a.keep_comments)
         print(f"✓ sandbox: {sb}")
         if a.model:
