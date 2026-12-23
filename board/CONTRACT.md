@@ -1132,7 +1132,11 @@ the guard would count it as writing a candidate waiting for that desk (from the 
 needed) or, after the pickup, the file it applies to; only files the reviewer's approval can apply are watched. It also
 stops one that counts as writing the flat name of an existing file's candidate when nothing waits: the next submission
 of that file has the same name, and the guard reads a word whose directory it cannot tell by its name alone (measured:
-a command that only compared values in one review voided a later request's approval). The
+a command that only compared values in one review voided a later request's approval). It stops a command that holds a
+word any file's name would match too (a `case` branch `*)`, a pattern handed to `sed`, `awk` or `find`, a relative
+glob) and names another way to write it: such a word counts as writing every candidate (measured: one waiting loop cost
+a window all its later approvals). A stop does not undo the count: the guard reads a stopped command in the transcript
+as well, so that window leaves the approval of the file to another desk or the owner (measured). The
 board marks such a window by itself (`~/.claude/state/review-desk/`, written by a standing request's claim, a pickup,
 an approval, an accept or a revise under the reviewer's role). `# [desk-write-ok: <why>]` in the command lets it run
 when the desk will not approve that submission. (3) The same hook stops an `approve-edit` typed in a form the guard
