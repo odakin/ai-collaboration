@@ -723,6 +723,20 @@ def files_at(root) -> Path:
     return Repo(at['source']).materialized(sha)
 
 
+def events_at(root) -> list:
+    """[(path below the board, event)] of a directory that `board_at` made, by path: what a tool that walks `events/` of a
+    snapshot itself would read from the files, and None for a file that is not a JSON object. Such a tool finds no
+    `events/` there; it must read the events here, not take the board for empty."""
+    rows = rows_at(root)
+    if rows is not None: return sorted(((path, data) for path, _, blob, _, _, data in rows if blob is not None), key=lambda x: x[0])
+    files, out = files_at(root), []
+    for p in sorted((files / 'events').rglob('*.json')):
+        try: data = json.loads(p.read_text(encoding='utf-8'))
+        except (OSError, ValueError): data = None
+        out.append((p.relative_to(files).as_posix(), data if isinstance(data, dict) else None))
+    return out
+
+
 def tracked(root):
     """`Tracked(root)`, or None when the board cannot be read at its tracking ref (not a board's repository, no origin,
     no tracking ref yet, git failed): the caller then reads its working tree as before."""

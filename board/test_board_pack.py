@@ -225,6 +225,18 @@ class Pack(unittest.TestCase):
         self.same(self.add())
         self.assertEqual(len(list(mine.glob('*.idx'))), bp.KEEP); self.assertEqual(len(self.packs()), bp.KEEP)
 
+    def test_a_tool_that_walks_the_files_gets_the_same_from_a_snapshot_without_files(self):
+        gone = self.event(); self.add(gone); sha = self.commit({gone[0]: None, **dict([self.event(), self.event()]), **self.ODD_FILES})
+        files = self.repo.materialized(sha); want = []
+        for p in sorted((files / 'events').rglob('*.json')):
+            try: data = json.loads(p.read_text())
+            except ValueError: data = None
+            want.append((p.relative_to(files).as_posix(), data if isinstance(data, dict) else None))
+        d = self.repo.board_at(sha); self.assertFalse((d / 'events').exists())
+        self.assertEqual(bt.events_at(d), want); self.assertEqual(sum(e is None for _, e in want), 2); self.assertNotIn(gone[0], dict(want))
+        shutil.rmtree(self.repo.cache_dir() / bp.PACK_DIR)
+        with mock.patch.object(bp.Pack, 'ensure', return_value=False): self.assertEqual(bt.events_at(d), want)
+
     def test_a_wide_read_at_the_tracking_ref_equals_the_blobs(self):
         self.commit({**dict([self.event(), self.event(thread='2026-09-06-other')]), **self.ODD_FILES}); self.repo.fetch()
         for rel in ('events', 'events/example', 'events/example/2026-09-06-other'):
