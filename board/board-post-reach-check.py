@@ -168,7 +168,7 @@ def board_events(root):
     board, bc, bt = _engine()
     if bc.is_locked(root): return []
     repo = bt.Repo(root); sha = repo.remote_sha()
-    return board.read(repo.materialized(sha)) if sha else []
+    return board.read(repo.board_at(sha)) if sha else []
 
 
 def board_roots():
@@ -189,7 +189,7 @@ def board_turns(root):
         got = json.loads(cache.read_text())
         if time.time() - got['at'] < TURN_TTL_S: return got['rows']
     except (OSError, ValueError, KeyError, TypeError): pass
-    rows = board.turn_rows(board.read(repo.materialized(sha)))
+    rows = board.turn_rows(board.read(repo.board_at(sha)))
     try:
         tmp = cache.with_name(cache.name + f'.{os.getpid()}.tmp'); tmp.write_text(json.dumps({'at': time.time(), 'rows': rows}))
         os.replace(tmp, cache)

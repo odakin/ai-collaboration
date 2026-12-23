@@ -53,8 +53,9 @@ import sys
 import tempfile
 from pathlib import Path
 from board_workflow import reduce_workflow, LABELS, same_session, address_label, is_role
-from board_schema import check_schema, errors as schema_errors, history_errors
+from board_schema import check_schema, history_errors
 import board_config as bc
+import board_pack as bp
 import board_transport as bt
 import board_activity as ba
 
@@ -71,7 +72,7 @@ RESTRICTED_SUMMARY = {
     "abandoned": "Work abandoned.",
     "note": "Status noted.",
 }
-FILENAME_RE = re.compile(r"^(\d{8}T\d{6}Z)--(.+)\.json$")
+FILENAME_RE = bp.FILENAME_RE
 
 
 def now_utc() -> dt.datetime:
@@ -203,42 +204,74 @@ def history_warnings(events):
 
 
 def path_errors(root, p, data):
-    problems = []
-    m = FILENAME_RE.fullmatch(p.name)
-    if not m or m.group(2) != data['event_id']:
-        problems.append('filename must match <UTC-compact>--<event-id>.json')
-    parts = p.relative_to(root / 'events').parts
-    if len(parts) != 3 or tuple(parts[:2]) != (data['project']['key'], data['thread_id']):
-        problems.append('event path does not match project.key/thread_id')
-    return problems
+    return bp.path_problems(p.relative_to(root).as_posix(), data)
+
+
+def _from_files(root: Path):
+    """(path, committed, commit meta, why, warnings, data) of every event, each file opened and checked."""
+    schema = bp.schema()
+    for p, committed in event_paths(root):
+        yield (p, committed, COMMIT_META.get(p),
+               *bp.judge(p.relative_to(root).as_posix(), p.read_bytes, schema, committed=committed))
+
+
+def _from_pack(root: Path):
+    """The same rows, with the committed events taken from the pack (board_pack.py), or None when there is none.
+
+    A checkout is read at its HEAD: what `git status` names (changed, removed, staged, new) is read from disk as
+    before, so the pack never hides a file that differs from the commit."""
+    changed: list[str] = []
+    if (root / bt.PACK_FILE).is_file():
+        rows = bt.rows_at(root)
+        if rows is None:      # there are no event files in this directory: read those of the same commit, never "no events"
+            files = bt.files_at(root)
+            return [(root / p.relative_to(files), *rest) for p, *rest in _from_files(files)]
+    elif (root / bt.ORDER_FILE).is_file():
+        return None
+    else:
+        try:
+            head = git(root, "rev-parse", "--verify", "-q", "HEAD").strip()
+            status = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=all", "--", "events"],
+                                    capture_output=True, text=True, check=False)
+            if not head or status.returncode:
+                return None
+            repo = bt.Repo(root)
+            changed = [rel[len(repo.prefix):] for rel in (line[3:].strip() for line in status.stdout.splitlines())
+                       if rel.endswith(".json") and rel.startswith(repo.prefix)]
+            rows = repo.pack_rows(head)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+        if rows is None:
+            return None
+    disk, known = set(changed), set()
+    schema = bp.schema() if disk else None
+    out = []
+    for rel, meta, _, why, warnings, data in rows:
+        p = root / rel
+        commit = dict(zip(("sha", "date", "author"), meta)) if meta else None
+        if rel in disk:
+            known.add(rel)
+            out.append((p, False, commit, *bp.judge(rel, p.read_bytes, schema, committed=False)))
+        else:
+            out.append((p, True, commit, why, warnings, data))
+    for rel in changed:
+        p = root / rel
+        if rel not in known and p.is_file():
+            out.append((p, False, None, *bp.judge(rel, p.read_bytes, schema, committed=False)))
+    return out
 
 
 def load_events(root: Path):
     events = EventList()
     invalid = events.invalid
-    schema = json.loads(SCHEMA_PATH.read_text())
-    check_schema(schema)
-    for p, committed in event_paths(root):
-        try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-        except Exception as e:  # noqa: BLE001
-            # Do not echo unvalidated payload fragments into logs or the UI.
-            invalid.append(EventIssue(root, p, f"JSON parse error ({type(e).__name__})"))
-            continue
-        if not isinstance(data, dict):
-            invalid.append(EventIssue(root, p, "top-level is not an object"))
-            continue
-        errors, warnings = history_errors(data, schema, committed=committed)
-        if errors:
-            invalid.append(EventIssue(root, p, "schema: " + "; ".join(errors), data))
-            continue
-        errors = path_errors(root, p, data)
-        if errors:
-            invalid.append(EventIssue(root, p, "; ".join(errors), data))
+    rows = _from_pack(root)
+    for p, committed, commit, why, warnings, data in (_from_files(root) if rows is None else rows):
+        if why is not None:
+            invalid.append(EventIssue(root, p, why, data))
             continue
         data["_path"] = p
         data["_committed"] = committed
-        data["_commit"] = COMMIT_META.get(p)
+        data["_commit"] = commit
         data["_warnings"] = warnings
         events.append(data)
     by_id = {}

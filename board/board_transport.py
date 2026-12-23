@@ -16,6 +16,10 @@ content-addressed, so the cache never goes stale. The materialised directory has
 events' commit order on the branch (what board-view's `event_paths` derives from `git log`) and `.base` the commit
 read.
 
+Reading the events (`Repo.board_at`): the events of a commit are kept parsed and
+checked in one file per machine (board_pack.py), so the directory a reader gets holds `board.json`, `.base` and a
+pointer to that file, and no event files. `materialize` is the way back when no pack can be kept (no flock, no space).
+
 Writing (`Repo.write_blob` / `commit` / `push`): the new event is hashed with `git hash-object --path` (the path's
 clean filter encrypts it), added to the fetched tree through a temporary index file, committed on top of the fetched
 commit with the neutral subject, and pushed as `<sha>:refs/heads/<branch>`. A rejected push means another writer won:
@@ -51,6 +55,7 @@ except ImportError:                   # the fast-forward lock below is then skip
 from pathlib import Path
 
 import board_config as bc
+import board_pack as bp
 
 GIT_TIMEOUT = int(os.environ.get('AGENT_BOARD_GIT_TIMEOUT', '120'))
 ORDER_FILE = '.order'   # materialised board: `<commit sha10>|<date>|<author>|<path>` per committed event, branch order
@@ -69,9 +74,14 @@ TERM_GRACE_S = 5        # a git that ran out of time gets a stop signal first an
 TREE_DIR = 'tree'                # <cache>/tree/<commit>/ = the board at that commit, built once from hard links to the blob cache
 TREE_KEEP = 5                    # materialised commits kept per board (older ones are removed after TREE_TTL_S)
 TREE_TTL_S = 600
+TREE_UNUSED_S = 86400            # with a pack in use, a directory older than this is removed
 BUILD_LOCK = '.build.lock'       # <cache>/tree/.build.lock: one process builds a tree at a time; one arriving meanwhile waits and reuses it
 BUILD_WAIT_ENV = 'AGENT_BOARD_BUILD_WAIT_S'   # how long a reader waits without a sign of life from the builder before building alone (default GIT_TIMEOUT)
 BUILD_BEAT = 200                 # a builder gives that sign (the lock file's mtime), or looks for a tree built meanwhile, once per this many events
+AT_DIR = 'at'                    # <cache>/at/<commit>/board = a board directory whose events are read from the pack
+AT_KEEP = 40                     # such directories kept per board (three small files each; older ones go after TREE_TTL_S)
+PACK_FILE = '.pack'              # in such a directory: where the pack is, and the checkout to read from when it is gone
+PACK_FROM = 500                  # a Tracked read of at least this many events goes through the pack; a thread is read file by file
 NOTIFY_HOSTS_ENV = 'AGENT_BOARD_NOTIFY_HOSTS'   # comma-separated ssh hosts whose watch is woken after a push (owner wiring)
 NOTIFY_SSH_ENV = 'AGENT_BOARD_NOTIFY_SSH'       # the ssh executable (tests point it at a stub)
 FETCH_RETRIES = 4       # two sessions fetching one repository at once: one loses the ref lock (layer-1 #concurrent-fetch-ref-lock)
@@ -455,6 +465,49 @@ class Repo:
             except OSError: pass
         return board
 
+    def pack_rows(self, sha: str):
+        """board_pack's rows of the board at commit `sha`, built when they are not there yet; None = read the files."""
+        try:
+            pack = bp.Pack(self.cache_dir())
+            return pack.load(sha) if pack.ensure(self, sha) else None
+        except (OSError, ValueError, subprocess.SubprocessError): return None
+
+    def board_at(self, sha: str) -> Path:
+        """The board at commit `sha` as a directory that board-view reads (board.json, .base, and the events through the
+        pack; there are no event files in it). `materialized(sha)` when this machine cannot keep a pack."""
+        try: packed = bp.Pack(self.cache_dir()).ensure(self, sha)
+        except (OSError, ValueError, subprocess.SubprocessError): packed = False
+        if not packed: return self.materialized(sha)
+        at = self.cache_dir() / AT_DIR; board = at / sha / 'board'
+        if (board / BASE_FILE).is_file(): return board
+        at.mkdir(parents=True, exist_ok=True)
+        tmp = Path(tempfile.mkdtemp(prefix='.tmp-', dir=at)); (tmp / 'board').mkdir()
+        config = git(self.top, 'ls-tree', '--full-tree', sha, '--', self.prefix + 'board.json').stdout.decode().split()
+        if len(config) > 2: (tmp / 'board' / 'board.json').write_bytes(self.blob(sha, 'board.json', config[2]))
+        (tmp / 'board' / PACK_FILE).write_text(json.dumps({'cache': str(self.cache_dir()), 'source': str(self.root.resolve())}))
+        (tmp / 'board' / BASE_FILE).write_text(sha + '\n')
+        try: os.rename(tmp, at / sha)
+        except OSError: shutil.rmtree(tmp, ignore_errors=True)       # another process put the same directory in place
+        try:
+            dirs = sorted(at.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True)
+            for x in dirs[AT_KEEP:]:
+                if time.time() - x.stat().st_mtime > TREE_TTL_S: shutil.rmtree(x, ignore_errors=True)
+        except OSError: pass
+        self._remove_an_old_tree()
+        return board
+
+    def _remove_an_old_tree(self) -> None:
+        """Remove one directory of event files that is a day old. The version before the pack built one per commit and only
+        the next build removed them; with a pack there is no next build. One at a time: a directory holds every event of
+        the board, and the caller is waiting."""
+        tree = self.cache_dir() / TREE_DIR
+        try:
+            for d in tree.iterdir():
+                if d.is_dir() and not d.name.startswith('.tmp-') and time.time() - d.stat().st_mtime > TREE_UNUSED_S:
+                    gone = tree / f'.tmp-{os.getpid()}-{d.name}'       # a name no reader looks at, and one _remove_leftovers knows
+                    os.rename(d, gone); shutil.rmtree(gone, ignore_errors=True); return
+        except OSError: pass
+
     # ---------------------------------------------------------------- write
 
     def write_blob(self, rel: str, text: bytes) -> str:
@@ -641,11 +694,33 @@ class Tracked:
 
     def events(self, rel: str = 'events') -> list:
         """[(path below the board, event)] below `rel`, by path; unreadable files are skipped."""
-        out = []
-        for path, blob in sorted(self.tree(rel).items()):
+        out, tree = [], self.tree(rel)
+        rows = self.repo.pack_rows(self.sha) if len(tree) >= PACK_FROM else None
+        if rows is not None:
+            return sorted(((path, data) for path, _, blob, _, _, data in rows if data is not None and tree.get(path) == blob),
+                          key=lambda x: x[0])
+        for path, blob in sorted(tree.items()):
             e = self.event(path, blob)
             if e is not None: out.append((path, e))
         return out
+
+
+def _at(root):
+    return json.loads((Path(root) / PACK_FILE).read_text()), (Path(root) / BASE_FILE).read_text().strip()
+
+
+def rows_at(root):
+    """The rows of a directory that `board_at` made: from the pack it points to, else (the pack was removed or damaged
+    meanwhile) built again from the checkout it names. None when that fails too: read `files_at(root)`."""
+    at, sha = _at(root)
+    rows = bp.Pack(Path(at['cache'])).load(sha)
+    return rows if rows is not None else Repo(at['source']).pack_rows(sha)
+
+
+def files_at(root) -> Path:
+    """The directory with the event files of the commit that a `board_at` directory stands for."""
+    at, sha = _at(root)
+    return Repo(at['source']).materialized(sha)
 
 
 def tracked(root):

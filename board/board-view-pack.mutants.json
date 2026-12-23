@@ -1,0 +1,57 @@
+{
+  "_comment": "board-view.py が控え (board_pack.py) から読む時に、 commit と違う file と控えの無い時を取り違えないかの試験 (test_board_pack.py) が、 その箇所を外した版で落ちるか (unittest の FAIL 行で読む)",
+  "target": "board-view.py",
+  "run": "python3 test_board_pack.py -v Pack",
+  "fail_marker": "FAIL: ",
+  "pass_marker": "test_",
+  "mutants": [
+    {
+      "name": "git status が名指した file も控えから読む (手元の変更が隠れる)",
+      "pairs": [
+        [
+          "        if rel in disk:",
+          "        if False:"
+        ]
+      ],
+      "expect_fail": [
+        "test_files_that_differ_from_the_commit_are_read_from_the_checkout"
+      ],
+      "expect_pass": [
+        "test_what_the_pack_gives_equals_the_files",
+        "test_new_events_are_appended_to_the_pack"
+      ]
+    },
+    {
+      "name": "git status が失敗しても控えを使う",
+      "pairs": [
+        [
+          "            if not head or status.returncode:",
+          "            if not head:"
+        ]
+      ],
+      "expect_fail": [
+        "test_files_that_differ_from_the_commit_are_read_from_the_checkout"
+      ],
+      "expect_pass": [
+        "test_what_the_pack_gives_equals_the_files",
+        "test_new_events_are_appended_to_the_pack"
+      ]
+    },
+    {
+      "name": "控えを読めない時に、 event の file の無い dir をそのまま読む (空の掲示板に見える)",
+      "pairs": [
+        [
+          "        if rows is None:      # there are no event files in this directory: read those of the same commit, never \"no events\"",
+          "        if rows is None: rows = []\n        if False:"
+        ]
+      ],
+      "expect_fail": [
+        "test_without_a_pack_the_files_are_read_never_an_empty_board"
+      ],
+      "expect_pass": [
+        "test_what_the_pack_gives_equals_the_files",
+        "test_new_events_are_appended_to_the_pack"
+      ]
+    }
+  ]
+}

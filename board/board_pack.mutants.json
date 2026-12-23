@@ -1,0 +1,153 @@
+{
+  "_comment": "board_pack.py (commit 済みの event を、 検査した形で 1 つの file に控える部品) の試験 (test_board_pack.py) が、 控えを疑う箇所を 1 つずつ外した版でそれぞれ落ちるか (unittest の FAIL 行で読む)",
+  "target": "board_pack.py",
+  "run": "python3 test_board_pack.py -v Pack",
+  "fail_marker": "FAIL: ",
+  "pass_marker": "test_",
+  "mutants": [
+    {
+      "name": "控えの CRC を見ない (中身の変わった控えを読む)",
+      "pairs": [
+        [
+          "        if len(buf) != size or zlib.crc32(buf) != crc: return None",
+          "        if len(buf) != size: return None"
+        ]
+      ],
+      "expect_fail": [
+        "test_a_damaged_pack_is_thrown_away"
+      ],
+      "expect_pass": [
+        "test_what_the_pack_gives_equals_the_files",
+        "test_new_events_are_appended_to_the_pack"
+      ]
+    },
+    {
+      "name": "索引の行の CRC を見ない",
+      "pairs": [
+        [
+          "        if int(own, 16) != zlib.crc32(body.encode()): return None",
+          "        int(own, 16)"
+        ]
+      ],
+      "expect_fail": [
+        "test_a_damaged_pack_is_thrown_away"
+      ],
+      "expect_pass": [
+        "test_what_the_pack_gives_equals_the_files",
+        "test_new_events_are_appended_to_the_pack"
+      ]
+    },
+    {
+      "name": "壊れた控えを捨てない (読む人が毎回壊れた控えに当たる)",
+      "pairs": [
+        [
+          "            if not self._drop(hit[0]): return None",
+          "            return None"
+        ]
+      ],
+      "expect_fail": [
+        "test_a_damaged_pack_is_thrown_away"
+      ],
+      "expect_pass": [
+        "test_what_the_pack_gives_equals_the_files",
+        "test_new_events_are_appended_to_the_pack"
+      ]
+    },
+    {
+      "name": "event を変えた・消した・足し直した commit も、 足すだけの commit として扱う",
+      "pairs": [
+        [
+          "            if status != 'A' or rel in have or mode == '160000': raise Odd",
+          "            pass"
+        ]
+      ],
+      "expect_fail": [
+        "test_a_history_that_does_not_only_add_events_is_built_again"
+      ],
+      "expect_pass": [
+        "test_what_the_pack_gives_equals_the_files",
+        "test_new_events_are_appended_to_the_pack"
+      ]
+    },
+    {
+      "name": "順の外の event が在る控えに足す (作り直した時と順が変わる)",
+      "pairs": [
+        [
+          "        if any(r[1] is None for r in rows): raise Odd            # rows without a commit come last in a new build",
+          "        pass"
+        ]
+      ],
+      "expect_fail": [
+        "test_a_history_that_does_not_only_add_events_is_built_again"
+      ],
+      "expect_pass": [
+        "test_what_the_pack_gives_equals_the_files",
+        "test_new_events_are_appended_to_the_pack"
+      ]
+    },
+    {
+      "name": "止まった書き手の書きかけを消さずに後ろへ足す",
+      "pairs": [
+        [
+          "            f.truncate(size); f.seek(size); f.write(data)",
+          "            f.seek(0, 2); f.write(data)"
+        ]
+      ],
+      "expect_fail": [
+        "test_a_writer_that_was_stopped_leaves_nothing_a_reader_sees"
+      ],
+      "expect_pass": [
+        "test_what_the_pack_gives_equals_the_files",
+        "test_new_events_are_appended_to_the_pack"
+      ]
+    },
+    {
+      "name": "別の枝の event が後ろに在る控えを切り詰めて使う",
+      "pairs": [
+        [
+          "        if max(_parse_line(l[:-1])[1] for l in whole) != size:",
+          "        if False:"
+        ]
+      ],
+      "expect_fail": [
+        "test_a_checkout_and_the_remote_on_different_lines_are_both_right"
+      ],
+      "expect_pass": [
+        "test_what_the_pack_gives_equals_the_files",
+        "test_new_events_are_appended_to_the_pack"
+      ]
+    },
+    {
+      "name": "検査の版が違う控えも読む",
+      "pairs": [
+        [
+          "        _ENGINE = h.hexdigest()[:16]",
+          "        _ENGINE = 'one'"
+        ]
+      ],
+      "expect_fail": [
+        "test_another_version_of_the_checks_does_not_read_this_pack"
+      ],
+      "expect_pass": [
+        "test_what_the_pack_gives_equals_the_files",
+        "test_new_events_are_appended_to_the_pack"
+      ]
+    },
+    {
+      "name": "lock を持たずに控えを書く",
+      "pairs": [
+        [
+          "            if not held: return False",
+          "            pass"
+        ]
+      ],
+      "expect_fail": [
+        "test_without_a_pack_the_files_are_read_never_an_empty_board"
+      ],
+      "expect_pass": [
+        "test_what_the_pack_gives_equals_the_files",
+        "test_new_events_are_appended_to_the_pack"
+      ]
+    }
+  ]
+}
