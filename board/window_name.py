@@ -19,7 +19,7 @@ import argparse
 import re
 import sys
 
-DESKS = ('指揮所', '書記所', '検収所', '対話所')
+DESKS = ('指揮所', '書記所', '検収所', '対話所', '弁護役')
 FAMILIES = ('fable', 'opus', 'sonnet', 'haiku', 'sol', 'astra', 'terra', 'luna')
 SAME_FAMILY = {'mythos': 'fable'}
 EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max', 'ultra')
@@ -146,6 +146,8 @@ def selftest():
     check(name('x' * 60, 'opus'), 'x' * 39 + '… [opus]', 'a long work is cut, the family is not')
     check(name('表の直し · opus xhigh', ''), '表の直し', 'no model known = no brackets')
     check(standing('例の論文', '対話所', 'claude-fable-5-2'), '例の論文の対話所 [fable]', 'a standing window')
+    check((standing('例の論文', '弁護役', 'fable'), case_and_desk('例の論文の弁護役 [fable]')),
+          ('例の論文の弁護役 [fable]', ('例の論文', '弁護役')), 'the window that defends the value of a work')
     check((case_and_desk('例の案件の検収所 [opus]'), case_and_desk('検収所の直し [opus]'), case_and_desk('の検収所')),
           (('例の案件', '検収所'), ('', ''), ('', '')), 'the case and the desk read back')
     check(rename('例の案件の検収所 [opus]', 'claude-fable-5-2'), '例の案件の検収所 [fable]', 'the name after a change of model')
