@@ -16,9 +16,23 @@ Inputs:  a GetDist / Cobaya-style chain root (<root>.txt with columns weight, -l
          <root>.paramnames; optional <root>.ranges for hard bounds), or a CSV via --csv x,y[,w].
 Points:  --point X Y (repeatable) and/or --trajectory FILE (CSV: label,x,y or x,y).
 
+--side-by-side: far in the tail one estimate is not enough (claude-config
+conventions/scientific-computing.md#chain-tail-credible-level).  Prints Delta chi^2 from several
+estimates next to each other: this KDE at three bandwidths, the same KDE on the even and on the odd
+rows (the size of the subsampling noise), and GetDist's boundary-corrected KDE when getdist is
+installed.  The KDE columns rank the samples (tail = weight of the samples with lower density); the
+default output ranks the smoothed density on the grid, and smoothing spreads the tail, so its
+Delta chi^2 comes out low there (measured on a public 66k-row chain: 12.2 against 12.9 for the same
+density ranked by samples, 13.3 from GetDist).  Rows of the trajectory file that share a label are one trajectory, and the minimum along
+it is printed.  A point whose density is below that of every sample is printed as ">X": X is the
+resolution of that estimate, -2 ln(weight of the lowest-density sample / sum of weights) -- counted
+by weight, not by rows.  Quote one number only where the columns agree to the digit you print, a
+range where they do not.
+
 Examples:
   hpd-credible-level.py chains/SPA_BK/CLASS --params n_s r --point 0.965 0.03
   hpd-credible-level.py chains/SPA_BK/CLASS --params n_s r --trajectory traj.csv --smooth-sweep
+  hpd-credible-level.py chains/SPA_BK/CLASS --params n_s r --trajectory traj.csv --side-by-side
 
 Selftest: python3 hpd-credible-level.py --selftest
 """
@@ -176,6 +190,16 @@ class Density2D:
         return float((1 - fx) * (1 - fy) * P[i0, j0] + fx * (1 - fy) * P[i1, j0]
                      + (1 - fx) * fy * P[i0, j1] + fx * fy * P[i1, j1])
 
+    def densities(self, x, y):
+        """The same interpolation for arrays (used on the samples themselves)."""
+        ix = np.clip((np.asarray(x) - self.xc[0]) / self.dx, 0.0, len(self.xc) - 1.0)
+        iy = np.clip((np.asarray(y) - self.yc[0]) / self.dy, 0.0, len(self.yc) - 1.0)
+        i0, j0 = np.floor(ix).astype(int), np.floor(iy).astype(int)
+        i1, j1 = np.minimum(i0 + 1, len(self.xc) - 1), np.minimum(j0 + 1, len(self.yc) - 1)
+        fx, fy = ix - i0, iy - j0
+        return ((1 - fx) * (1 - fy) * self.P[i0, j0] + fx * (1 - fy) * self.P[i1, j0]
+                + (1 - fx) * fy * self.P[i0, j1] + fx * fy * self.P[i1, j1])
+
     def credible_level(self, x, y):
         """Posterior mass of the region with density above the density at (x, y) (smallest HPD contour containing it)."""
         p = self.density(x, y)
@@ -212,6 +236,86 @@ def delta_chi2_2dof(cl):
     """Delta chi^2 with 2 degrees of freedom that encloses probability cl."""
     cl = min(max(cl, 0.0), 1 - 1e-16)
     return -2.0 * math.log(1.0 - cl)
+
+
+# ----------------------------------------------------------------------------- several estimates side by side
+class GetDistDensity(Density2D):
+    """GetDist's boundary-corrected 2D density on its own grid, ranked the same way as Density2D."""
+
+    def __init__(self, x, y, w, bounds):
+        from getdist import MCSamples, chains
+        chains.print_load_details = False
+        ranges = {n: [lo, hi] for n, (lo, hi) in zip("xy", bounds) if lo is not None or hi is not None}
+        s = MCSamples(samples=np.column_stack([x, y]), weights=np.asarray(w, float), names=["x", "y"], ranges=ranges)
+        d = s.get2DDensity("x", "y", normalized=True)
+        self.xc, self.yc = np.asarray(d.x), np.asarray(d.y)
+        self.dx, self.dy = self.xc[1] - self.xc[0], self.yc[1] - self.yc[0]
+        self.xedges = np.append(self.xc - self.dx / 2, self.xc[-1] + self.dx / 2)
+        self.yedges = np.append(self.yc - self.dy / 2, self.yc[-1] + self.dy / 2)
+        P = np.clip(np.asarray(d.P).T, 0, None)          # GetDist stores P[iy, ix]
+        self.P = P / (P.sum() * self.dx * self.dy)
+        self._levels = np.sort(self.P.ravel())[::-1]
+        self._cum = np.cumsum(self._levels) * self.dx * self.dy
+
+
+class SampleRank:
+    """Rank a point by the weight of the samples that have a lower density than the point."""
+
+    def __init__(self, dens, x, y, w):
+        p = dens.densities(x, y)
+        order = np.argsort(p)
+        self.dens, self.p = dens, p[order]
+        self.below = np.concatenate([[0.0], np.cumsum(w[order])]) / np.sum(w)
+        self.p_min, self.limit = float(self.p[0]), -2.0 * math.log(float(self.below[1]))   # by weight, not 1 / rows
+
+    def delta_chi2(self, x, y):
+        """(Delta chi^2, beyond the resolution?); beyond it the chain says only "outside"."""
+        d = self.dens.density(x, y)
+        if d < self.p_min:
+            return self.limit, True
+        return -2.0 * math.log(float(self.below[max(int(np.searchsorted(self.p, d, side="right")), 1)])), False
+
+
+class GridRank(SampleRank):
+    """Rank on the density's own grid (for GetDist, whose density is corrected for the smoothing)."""
+
+    def delta_chi2(self, x, y):
+        v, beyond = super().delta_chi2(x, y)
+        return (v, True) if beyond else (min(delta_chi2_2dof(self.dens.credible_level(x, y)), self.limit), False)
+
+
+def side_by_side(x, y, w, bounds, points, grid=400, smooth=1.0):
+    """[(estimate, Delta chi^2 at its resolution, {label: (Delta chi^2, beyond the resolution?, x, y)})], one per estimate."""
+    ests = [(f"KDE x{s:g}", x, y, w, s) for s in (0.7 * smooth, smooth, 1.5 * smooth)]
+    ests += [("KDE even rows", x[::2], y[::2], w[::2], smooth), ("KDE odd rows", x[1::2], y[1::2], w[1::2], smooth)]
+    made = [(n, SampleRank(Density2D(a, b, c, bounds, grid=grid, smooth=s), a, b, c)) for n, a, b, c, s in ests]
+    try:
+        made.append(("GetDist", GridRank(GetDistDensity(x, y, w, bounds), x, y, w)))
+    except ImportError:
+        pass
+    out = []
+    for name, rank in made:
+        best = {}
+        for label, px, py in points:
+            v, beyond = rank.delta_chi2(px, py)
+            old = best.get(label)
+            if old is None or (beyond, v) < (old[1], old[0]):
+                best[label] = (v, beyond, px, py)
+        out.append((name, rank.limit, best))
+    return out
+
+
+def print_side_by_side(table, points):
+    names = [n for n, _, _ in table]
+    if "GetDist" not in names:
+        print("# GetDist is not installed: only this tool's own estimates are shown (a second implementation is missing)")
+    print("# resolution (Delta chi^2, 2 dof): " + ", ".join(f"{n} {lim:.1f}" for n, lim, _ in table))
+    print("label," + ",".join(names) + ",spread")
+    for label in dict.fromkeys(p[0] for p in points):
+        cells = [best[label] for _, _, best in table]
+        inside = [v for v, beyond, *_ in cells if not beyond]
+        spread = f"{max(inside) - min(inside):.2f}" if len(inside) == len(cells) else "beyond the chain in some"
+        print(f"{label}," + ",".join(f">{v:.1f}" if beyond else f"{v:.2f}" for v, beyond, *_ in cells) + f",{spread}")
 
 
 # ----------------------------------------------------------------------------- CLI
@@ -253,6 +357,8 @@ def main(argv=None):
     ap.add_argument("--trajectory", help="CSV of trajectory points: [label,]x,y")
     ap.add_argument("--smooth", type=float, default=1.0, help="bandwidth factor relative to Scott's rule")
     ap.add_argument("--smooth-sweep", action="store_true", help="also report smooth x0.7 and x1.5")
+    ap.add_argument("--side-by-side", action="store_true",
+                    help="Delta chi^2 from several estimates next to each other, minimum per label, with their resolution")
     ap.add_argument("--grid", type=int, default=400)
     ap.add_argument("--ignore-rows", type=float, default=0.0, help="fraction of each chain file to drop as burn-in")
     ap.add_argument("--selftest", action="store_true")
@@ -276,6 +382,11 @@ def main(argv=None):
         points += read_trajectory(args.trajectory)
     if not points:
         ap.error("give --point and/or --trajectory")
+    if args.side_by_side:
+        n_eff = w.sum() ** 2 / (w ** 2).sum()
+        print(f"# samples={len(x)} n_eff={n_eff:.0f} (weights only; correlated rows make it smaller) bounds={bounds}")
+        print_side_by_side(side_by_side(x, y, w, bounds, points, args.grid, args.smooth), points)
+        return 0
     factors = [args.smooth] + ([0.7 * args.smooth, 1.5 * args.smooth] if args.smooth_sweep else [])
     rows = analyse(x, y, w, bounds, points, factors, args.grid)
     n_eff = w.sum() ** 2 / (w ** 2).sum()
@@ -302,7 +413,7 @@ def selftest():
     n = 200_000
     cov = np.array([[1.0, 0.6], [0.6, 2.0]])
     L = np.linalg.cholesky(cov)
-    z = rng.standard_normal((n, 2)) @ L.T
+    z = np.einsum("ij,kj->ik", rng.standard_normal((n, 2)), L)   # not @: Accelerate prints false overflow warnings
     x, y = z[:, 0] + 0.5, z[:, 1] - 1.0
     dens = Density2D(x, y, grid=300)
     gauss = GaussianApprox(x, y)
@@ -353,7 +464,27 @@ def selftest():
         text = buf.getvalue()
         assert "minimum along trajectory: edge" in text, text
         assert "far," in text
-    print("selftest OK: Gaussian HPD levels within 1.5% at d=1,2,3; reflection at hard bound; CLI round trip")
+    # several estimates side by side on a chain whose weights matter: drawn 1.4 times too wide, weighted back to the
+    # target, so the exact Delta chi^2 is still d^2 only if the ranking uses each sample's own weight
+    m = 60_000
+    zs = 1.4 * z[:m]
+    ws = np.exp(-0.5 * (1 - 1 / 1.4 ** 2) * np.einsum("ij,jk,ik->i", zs, icov, zs))
+    pts = [("line", d * v[0], d * v[1]) for d in (2.5, 2.0, 3.0)] + [("far", 9 * v[0], 9 * v[1])]
+    u = evecs[:, 0] * math.sqrt(evals[0])                           # the short axis: sees a lost x-y correlation
+    pts.append(("short", 2 * u[0], 2 * u[1]))
+    table = side_by_side(zs[:, 0], zs[:, 1], ws, ((None, None), (None, None)), pts, grid=300)
+    assert [n for n, _, _ in table][:5] == ["KDE x0.7", "KDE x1", "KDE x1.5", "KDE even rows", "KDE odd rows"]
+    for name, limit, best in table:
+        for label in ("line", "short"):                             # the minimum along the line is its d = 2 point
+            val, beyond, *_ = best[label]
+            assert not beyond and abs(val - 4.0) < 0.4, (name, label, val)   # density noise: 0.15 in half the rows
+        assert best["far"][1] and best["far"][0] == limit, (name, best["far"])
+        rows = m if "rows" not in name else m / 2
+        assert limit > 2 * math.log(rows) + 5, (name, limit)          # by weight: the outermost sample weighs far less than 1/rows
+    has_getdist = table[-1][0] == "GetDist"
+    print("selftest OK: Gaussian HPD levels within 1.5% at d=1,2,3; reflection at hard bound; CLI round trip; "
+          "side by side within 0.4 of the exact Delta chi^2 at 2 sigma, a far point beyond the resolution"
+          + ("" if has_getdist else " (GetDist not installed: that column not tested)"))
     return 0
 
 
