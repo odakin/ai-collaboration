@@ -139,12 +139,16 @@ def place(jobs, refs, share=None, title="文献の写し"):
     return done
 
 
+# the arXiv stamp on page 1: "arXiv:2101.00001v2 [hep-th] 1 Jan 2021"; old-style numbers carry no class in brackets
+STAMP = re.compile(r"arXiv:\S+\s*(?:\[[^\]]*\]\s*)?\d+ \w+ \d{4}")
+
+
 def inspect(target):
     import fitz
     p = pathlib.Path(target)
     for f in sorted(p.glob("*.pdf")) if p.is_dir() else [p]:
         with fitz.open(f) as d:
-            stamp = re.search(r"arXiv:\S+\s*\[[^\]]*\]\s*\d+ \w+ \d{4}", d[0].get_text())
+            stamp = STAMP.search(d[0].get_text())
             lines = ["".join(s["text"] for s in ln["spans"]).strip() for b in d[0].get_text("dict")["blocks"] for ln in b.get("lines", [])]
             lines = [x for x in lines if x and not x.startswith("arXiv:")]
             print(f"## {f.name}  {len(d)} 頁 / 押印 {stamp.group(0) if stamp else 'なし'} / 属性の題 (当てにしない): {(d.metadata.get('title') or '')[:80]}")
@@ -199,6 +203,9 @@ def selftest():
         check("取った後に変わった file は止まる", any("中身と違う" in b for b in plan(src, two, scan, refs)[1]))
         check("記録に無い番号は止まる", any("記録が無い" in b for b in plan(src, [("2101.99999v1", "x", "")], scan, refs)[1]))
         check("別の形の README には足さない", readme_text("# 手で書いた一覧\n", "題", jobs) is None)
+    for text, want in (("x\narXiv:2101.00001v2  [hep-th]  1 Jan 2021\ny", True), ("arXiv:hep-th/0001001v4  1 May 1999", True),
+                       ("see arXiv:2101.00001 and the 12 papers", False), ("arXiv:hep-th/0001001 (published 1999)", False)):
+        check(f"版の押印を読む・本文の番号は押印と読まない: {text.strip()[:36]!r}", bool(STAMP.search(text)) == want)
     print("selftest: " + ("PASS" if ok else "FAIL"))
     return 0 if ok else 1
 

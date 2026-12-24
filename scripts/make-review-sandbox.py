@@ -262,6 +262,7 @@ def create(root: Path, slug: str, spec: Path, includes: list[Path], keep_comment
     sb = root / slug
     if sb.exists() and any(sb.iterdir()):
         raise SystemExit(f"✗ refuse: {sb} exists and is not empty (pick another slug or clean it)")
+    refuse_reserved_names(includes)
     refuse_home_paths(includes)
     (sb / "scratch").mkdir(parents=True, exist_ok=True)
     (sb / "CLAUDE.md").write_text(CLAUDE_MD, encoding="utf-8")
@@ -296,6 +297,17 @@ def create(root: Path, slug: str, spec: Path, includes: list[Path], keep_comment
 
 # files a build writes (and plain data files): text that can carry the absolute path of the requester's working directory
 BUILD_SUFFIXES = (".log", ".aux", ".bbl", ".blg", ".toc", ".out", ".fls", ".fdb_latexmk", ".txt", ".csv", ".json", ".yaml")
+
+
+def refuse_reserved_names(files: list[Path]) -> None:
+    """SystemExit when an include has the name of a file that rules the sandbox: the copy would silently replace the
+    sandbox's own rules or spec, or (in a later round's directory) be read as instructions when the judge opens a file
+    next to it.  The comparison ignores case, as the usual macOS file system does."""
+    ruling = {n.lower() for n in ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "REVIEW-SPEC.md", ".mcp.json", ".claude")}
+    bad = [str(f) for f in files if f.name.lower() in ruling]
+    if bad:
+        raise SystemExit("✗ refuse: these includes carry the name of a file that rules the sandbox: " + ", ".join(bad)
+                         + ". Give the copy another name (for example material-CLAUDE.md) and name it in the spec")
 
 
 def refuse_home_paths(files: list[Path], home: Path | None = None) -> None:
@@ -445,6 +457,7 @@ def add(root: Path, slug: str, includes: list[Path], into: str | None = None, ke
     missing = [str(f) for f in includes if not f.is_file()]
     if missing:
         raise SystemExit(f"✗ not a file: {_some(missing)}")
+    refuse_reserved_names(includes)
     refuse_home_paths(includes)
     led = read_ledger(root, slug) or _inferred_ledger(sb, slug)
     rounds = _rounds(led)
@@ -1034,6 +1047,18 @@ def selftest() -> int:
             except SystemExit as e:
                 ok("paper.log (1)" in str(e) and "repo-x" not in str(e), str(e))
         ok(not (root / "t-home").exists() and not (sb / "round9").exists(), "a refused include leaves nothing behind")
+        # a material named like a file that rules the sandbox does not replace it (create) and is not read as rules (add)
+        rules = (sb / "CLAUDE.md").read_bytes()
+        for name in ("CLAUDE.md", "claude.md", "AGENTS.md", "REVIEW-SPEC.md", ".mcp.json"):
+            own = Path(td) / f"own-{name.strip('.')}"; own.mkdir(exist_ok=True)
+            (own / name).write_text("# someone else's rules\n", encoding="utf-8")
+            for call in (lambda: create(root, "t-own", spec, [inc, own / name]), lambda: add(root, "t1", [own / name], into="round9")):
+                try:
+                    call(); raise AssertionError(f"should refuse a material named {name}")
+                except SystemExit as e:
+                    ok("rules the sandbox" in str(e), str(e))
+        ok(not (root / "t-own").exists() and not (sb / "round9").exists() and (sb / "CLAUDE.md").read_bytes() == rules,
+           "a refused name leaves nothing behind")
         with contextlib.redirect_stdout(io.StringIO()):
             ok((create(root, "t-log", spec, [clean]) / "clean.log").exists(), "a log with relative paths goes in")
         # the ledger: outside the sandbox, with the inputs' sha256

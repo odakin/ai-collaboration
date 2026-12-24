@@ -518,11 +518,19 @@ def check(sidecar_path: Path, root: Path) -> tuple[list[dict[str, Any]], list[st
 
 # ---------------------------------------------------------------- scaffold
 
+def fixed_ref(git_dir: Path, ref: str) -> str:
+    """A commit id as given; HEAD~1, a branch or a tag as the id it names now (the record is committed after the pass, and
+    a relative name would point at another commit from then on)."""
+    rc, out = _git(git_dir, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+    full = out.strip()
+    if rc or not full:
+        raise SystemExit(f"✗ commit {ref} not found in {git_dir}")
+    return ref if len(ref) >= 7 and full.startswith(ref.lower()) else full[:12]
+
+
 def scaffold(root: Path, repo: str, file: str, base: str, head: str, ledgers: list[str], implementer: str, date: str) -> str:
     git_dir = (Path(repo).expanduser() if os.path.isabs(os.path.expanduser(repo)) else root / repo).resolve()
-    for ref in (base, head):
-        if not commit_exists(git_dir, ref):
-            raise SystemExit(f"✗ commit {ref} not found in {git_dir}")
+    base, head = fixed_ref(git_dir, base), fixed_ref(git_dir, head)
     rc, diff_text = compute_diff(git_dir, base, head, file)
     hunks = hunks_from_diff(diff_text) if rc == 0 else []
     if not hunks:
@@ -652,6 +660,10 @@ def selftest() -> int:
         expect(len(hk) == 4, f"synthetic diff has 4 hunks (got {len(hk)})")
         expect(hk[1].net_deletion and hk[3].net_deletion and not hk[0].net_deletion and not hk[2].net_deletion, "net-deletion flags")
         expect("### hunk 2" in text and "### hunk 4" in text and "line 10" in text, "scaffold has verbatim blocks")
+        relative = scaffold(root, ".", "paper.tex", "HEAD~1", "HEAD", ["review/decisions.md"], "selftest", "2026-01-01")
+        expect(f"base: {base[:12]}\n" in relative and f"head: {head[:12]}\n" in relative and "HEAD" not in relative,
+               "relative refs are written as the commits they name")
+        expect(f"base: {base[:7]}\n" in text and f"head: {head[:7]}\n" in text, "a commit id stays as given")
 
         def fill(t: str) -> str:
             t = t.replace(f"| 1 | {hk[0].header} |  |  |  |", f"| 1 | {hk[0].header} | 実装 | F01 | fix typo |")
