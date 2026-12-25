@@ -331,7 +331,8 @@ on 0.179 after the app was updated).
 <a id="codex-sections"></a>**Sections of the app's sidebar.** On the machines named in an owner board's `codex_sections`, the hand-off of a
 Codex worker that opens under the app project also has the window put itself in a section, before its claim: it asks
 claude-config `scripts/codex-window-section.py place`, makes the one call of the app's own tools that comes back, and asks
-again. The standing windows of a case (`<case>の<desk>`, the case from `case_names`) share that case's section, made when it
+again. The standing windows of a case (`<case>の<desk>`, the case from `case_names`, の or what `case_joints` puts in its
+place) share that case's section, made when it
 is missing, the desks first; a worker of a case goes there only when the section exists; a worker of a project listed
 under `folded`, and the desks of that work except its conductor, go to the section the owner keeps folded. Only the
 list's display changes, so no answer of it stops the work. `request --listed` leaves a window out, in plain sight. The

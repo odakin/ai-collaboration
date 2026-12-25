@@ -46,6 +46,10 @@ board.json (format 1):
   Absent = no notice (the engine's default).
 - `case_names` (optional) — `{"<project>": "<the words its windows show>"}`: the case in a standing window's name
   (`window_name.py`); a project that is not listed shows its own key.
+- `case_joints` (optional) — `{"<project>": "<what stands between the case and the desk>"}`: の for a project that is not
+  listed; `""` joins the two directly, `" の"` puts a space after a name in Latin letters. A table of its own beside
+  `case_names`, because an engine that does not know it skips it and still makes a name (another shape inside
+  `case_names` would stop every board command there).
 - `codex_sections` (optional, owner boards) — `{"hosts": ["<machine>", ...], "folded": {"name": "<section>", "projects":
   ["<project>", ...]}, "rule": "<where the rule is written>"}`: on those machines a Codex worker's window puts itself in
   a section of the app's sidebar: the desks of a case (named by `case_names`) and that case's workers in one, the workers
@@ -114,8 +118,8 @@ OPTIONS = 'board.options.json'
 GITCRYPT_MAGIC = b'\x00GITCRYPT'
 AUDIENCES = {'owner', 'collaborators'}
 ENCRYPTIONS = {'git-crypt', 'none'}
-FIELDS = {'board_format', 'name', 'case_names', 'codex_sections', 'audience', 'encryption', 'branch', 'sources', 'readable', 'labels', 'description', 'launch_effort_floor', 'launch_model_allow', 'launch_model_by_project', 'policy_stage_check', 'accept_review_form', 'request_desk', 'delegation_roles', 'ask_prior_search', 'title_fallback', 'owner_names', 'codex_model_policy', 'review_routes', 'review_claim_receipts', 'decision_requests', 'receipt_profiles', 'reviewer_takeover', 'codex_app_project', 'launch_visible'}
-SKIPPABLE = {'name', 'case_names', 'labels', 'description', 'title_fallback', 'codex_app_project', 'codex_sections', 'launch_visible'}   # what board.options.json may set
+FIELDS = {'board_format', 'name', 'case_names', 'case_joints', 'codex_sections', 'audience', 'encryption', 'branch', 'sources', 'readable', 'labels', 'description', 'launch_effort_floor', 'launch_model_allow', 'launch_model_by_project', 'policy_stage_check', 'accept_review_form', 'request_desk', 'delegation_roles', 'ask_prior_search', 'title_fallback', 'owner_names', 'codex_model_policy', 'review_routes', 'review_claim_receipts', 'decision_requests', 'receipt_profiles', 'reviewer_takeover', 'codex_app_project', 'launch_visible'}
+SKIPPABLE = {'name', 'case_names', 'case_joints', 'labels', 'description', 'title_fallback', 'codex_app_project', 'codex_sections', 'launch_visible'}   # what board.options.json may set
 EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')   # a worker's reasoning effort, lowest first
 KEY_RE = re.compile(r'[a-z0-9][a-z0-9-]{1,63}')
 
@@ -207,6 +211,9 @@ def validate(cfg: dict) -> dict:
     names = cfg.get('case_names', {})
     if not isinstance(names, dict) or not all(KEY_RE.fullmatch(k) and isinstance(v, str) and v.strip() == v and 0 < len(v) <= 30 for k, v in names.items()):
         problems.append('case_names is {"<project>": "<the words its windows show, at most 30 characters>"}')
+    joints = cfg.get('case_joints', {})
+    if not isinstance(joints, dict) or not all(KEY_RE.fullmatch(k) and isinstance(v, str) and len(v) <= 4 and not re.search(r'[\[\]\r\n\t]', v) for k, v in joints.items()):
+        problems.append('case_joints is {"<project>": "<what stands between the case and the desk, at most 4 characters, may be empty>"}')
     cap = cfg.get('codex_app_project')
     if cap is not None:
         if not (isinstance(cap, dict) and set(cap) <= {'name', 'hosts', 'rule'}

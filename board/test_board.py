@@ -4156,6 +4156,17 @@ class TitleLabel(unittest.TestCase):
         bc.validate({**ok,'case_names':{'proj-a':'例の案件'}})
         for bad in ([],{'proj-a':''},{'proj-a':' x'},{'Proj A':'x'},{'proj-a':'x'*31},{'proj-a':1}):
             with self.assertRaisesRegex(ValueError,'case_names'): bc.validate({**ok,'case_names':bad})
+    def test_case_joints(self):
+        import board_config as bc, sys, window_name
+        ok={'board_format':1,'audience':'owner','encryption':'none'}
+        bc.validate({**ok,'case_joints':{'proj-a':'','proj-b':' の'}})
+        for bad in ([],{'Proj A':'の'},{'proj-a':'xxxxx'},{'proj-a':'['},{'proj-a':'\n'},{'proj-a':1},{'proj-a':None}):
+            with self.assertRaisesRegex(ValueError,'case_joints'): bc.validate({**ok,'case_joints':bad})
+        # the command a person uses for a title typed by hand reads the same tables as the board
+        root=self.git_root()
+        (root/'board.options.json').write_text(json.dumps({'case_names':{'proj':'なんでも例'},'case_joints':{'proj':''}}))
+        said=lambda *a: subprocess.run([sys.executable,window_name.__file__,'standing',*a,'--model','fable','--board',str(root)],capture_output=True,text=True).stdout.strip()
+        self.assertEqual((said('proj','対話所'),said('other','対話所')),('なんでも例対話所 [fable]','otherの対話所 [fable]'))
     def test_the_part_itself(self):
         import window_name
         self.assertEqual(window_name.selftest(),0)

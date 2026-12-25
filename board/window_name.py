@@ -3,9 +3,14 @@
 
 The rule (the table and the reasons) = claude-config conventions/multi-session-coordination.md#window-names. In short:
 
-  a standing window          <case>の<desk> [<model family>]     例の論文の対話所 [fable]
+  a standing window          <case><joint><desk> [<model family>]   例の論文の対話所 [fable]
   a window that closes when  <the work> [<model family>]          承認を 1 回で通す直し [opus]
   its work is done
+
+The joint is の unless the board's settings give the case another one (`case_joints`: none at all, or a space before の
+after a name in Latin letters), as the words of the case are given there too (`case_names`, board_config.py). The other
+standing windows of a case then read like the name the owner gave its first one. `of_project` and `standing … --board`
+look both up by the project's key, so a title typed by hand takes the same form as one the board makes.
 
 Only the family of the model goes in the brackets: no version, no effort. A name written by hand, or left from an older
 form (tags in front, " · opus xhigh" at the end), gives the same work through `work_of`, so old and new names of one piece
@@ -13,9 +18,11 @@ of work compare equal. `--selftest`; `--examples FILE` checks that the table in 
 
   python3 window_name.py name WORK --model MODEL       the name of a window that closes when its work is done
   python3 window_name.py standing CASE DESK --model M  the name of a standing window
+  python3 window_name.py standing PROJECT DESK --model M --board DIR   the same, the case looked up in the board's settings
   python3 window_name.py rename NAME --model MODEL     the same name after the window changed to another model
 """
 import argparse
+import os
 import re
 import sys
 
@@ -24,6 +31,7 @@ FAMILIES = ('fable', 'opus', 'sonnet', 'haiku', 'sol', 'astra', 'terra', 'luna')
 SAME_FAMILY = {'mythos': 'fable'}
 EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max', 'ultra')
 WORK_LIMIT = 40
+JOINT = 'の'   # between the case and the desk, where the board's `case_joints` gives the case no other
 
 _FAM = '|'.join((*FAMILIES, *SAME_FAMILY))
 _EFF = '|'.join(EFFORTS)
@@ -75,19 +83,38 @@ def name(work, model, limit=WORK_LIMIT):
     return f'{w} [{f}]' if f else w
 
 
-def standing(case, desk, model=''):
+def standing(case, desk, model='', joint=JOINT):
     """The name of a standing window: 例の論文 + 対話所 + fable → 例の論文の対話所 [fable]."""
     if desk not in DESKS:
         raise ValueError(f'desk {desk!r} is not one of {"・".join(DESKS)}')
-    return name(f'{" ".join((case or "").split())}の{desk}', model, limit=None)
+    return name(f'{" ".join((case or "").split())}{joint}{desk}', model, limit=None)
 
 
-def case_and_desk(shown):
-    """('例の論文', '検収所') for a standing window's name, ('', '') for any other."""
+def case_form(project, settings=None):
+    """(the words, the joint) of a project's standing windows by the board's settings; a project in neither table shows its key."""
+    s = settings or {}
+    return (s.get('case_names') or {}).get(project) or project, (s.get('case_joints') or {}).get(project, JOINT)
+
+
+def of_project(project, desk, model='', settings=None):
+    """The name of a project's standing window, its case looked up in the board's settings (board_config.load)."""
+    case, joint = case_form(project, settings)
+    return standing(case, desk, model, joint)
+
+
+def case_and_desk(shown, settings=None):
+    """('例の論文', '検収所') for a standing window's name, ('', '') for any other. A name joined without の is read only with
+    the board's settings: 新しい検収所 alone does not say whether 新しい is a case."""
     w = work_of(shown)
     for desk in DESKS:
-        if w.endswith('の' + desk) and len(w) > len(desk) + 1:
-            return w[:-len(desk) - 1].rstrip(), desk
+        if not w.endswith(desk):
+            continue
+        for project in (settings or {}).get('case_joints') or {}:
+            if w == work_of(of_project(project, desk, '', settings)):
+                return case_form(project, settings)[0], desk
+        head = w[:-len(desk)]
+        if head.endswith(JOINT) and len(head) > len(JOINT):
+            return head[:-len(JOINT)].rstrip(), desk
     return '', ''
 
 
@@ -150,6 +177,15 @@ def selftest():
           ('例の論文の弁護役 [fable]', ('例の論文', '弁護役')), 'the window that defends the value of a work')
     check((case_and_desk('例の案件の検収所 [opus]'), case_and_desk('検収所の直し [opus]'), case_and_desk('の検収所')),
           (('例の案件', '検収所'), ('', ''), ('', '')), 'the case and the desk read back')
+    tables = {'case_names': {'proj-a': '例の案件', 'proj-b': 'なんでも例', 'proj-c': 'Example–Case'}, 'case_joints': {'proj-b': '', 'proj-c': ' の'}}
+    made = [of_project(p, '書記所', 'claude-opus-5-5', tables) for p in ('proj-a', 'proj-b', 'proj-c', 'proj-d')]
+    check(made, ['例の案件の書記所 [opus]', 'なんでも例書記所 [opus]', 'Example–Case の書記所 [opus]', 'proj-dの書記所 [opus]'],
+          "the case and the joint from the board's settings")
+    check([case_and_desk(n, tables) for n in made], [('例の案件', '書記所'), ('なんでも例', '書記所'), ('Example–Case', '書記所'), ('proj-d', '書記所')],
+          'the four forms read back')
+    check((case_and_desk('なんでも例書記所 [opus]'), case_and_desk('新しい書記所 [opus]', tables), case_and_desk('なんでも例書記所の直し [opus]', tables)),
+          (('', ''),) * 3, 'a name without の is a desk only for a case the settings join that way')
+    check(rename('なんでも例書記所 [opus]', 'fable'), 'なんでも例書記所 [fable]', 'a change of model keeps the joint')
     check(rename('例の案件の検収所 [opus]', 'claude-fable-5-2'), '例の案件の検収所 [fable]', 'the name after a change of model')
     check(rename('[local推奨] [model: opus xhigh] ' + 'y' * 50, 'sol'), 'y' * 50 + ' [sol]', 'a rename does not cut')
     check(family_in('例の案件の検収所 [opus]') + family_in('x · fable xhigh') + family_in('図 [旧版]'), 'opusfable', 'the family read back')
@@ -173,6 +209,7 @@ def main(argv=None):
     ap.add_argument('--examples', metavar='FILE', help='the rule\'s document: exit 1 when its table is not what this file makes')
     ap.add_argument('words', nargs='*', metavar='name WORK | standing CASE DESK | rename NAME')
     ap.add_argument('--model', default='')
+    ap.add_argument('--board', metavar='DIR', help='with standing: CASE is a project key, looked up in this board\'s settings')
     a = ap.parse_args(argv)
     if a.selftest:
         return selftest()
@@ -184,6 +221,13 @@ def main(argv=None):
     made = {('name', 2): name, ('standing', 3): standing, ('rename', 2): rename}.get((a.words[0] if a.words else '', len(a.words)))
     if made is None:
         ap.error('say name WORK, standing CASE DESK, or rename NAME')
+    if a.board:
+        if made is not standing:
+            ap.error('--board goes with standing')
+        sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+        import board_config
+        print(of_project(*a.words[1:], a.model, board_config.load(os.path.expanduser(a.board))))
+        return 0
     print(made(*a.words[1:], a.model))
     return 0
 
