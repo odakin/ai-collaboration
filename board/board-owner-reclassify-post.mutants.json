@@ -1,0 +1,57 @@
+{
+  "_comment": "CONTRACT.md#owner-reclassify: what the command itself refuses and writes. Each version with one check removed must fail the named test (test_board_owner_reclassify.py).",
+  "target": "board.py",
+  "run": "python3 -B -m unittest -v test_board_owner_reclassify.NotByOthers.test_not_by_the_asking_or_the_working_window test_board_owner_reclassify.NotByOthers.test_not_before_the_acceptance_nor_out_of_form test_board_owner_reclassify.NotByOthers.test_no_other_command_drops_it_in_silence test_board_owner_reclassify.ByTheReviewer.test_the_refusal_s_own_command_goes_through",
+  "fail_marker": "FAIL: ",
+  "pass_marker": "test_",
+  "mutants": [
+    {
+      "name": "窓の名だけを見て、 環境の id を見ない",
+      "pairs": [
+        [
+          "    if not why and env in owner_classes.asking_side(",
+          "    if False and env in owner_classes.asking_side("
+        ]
+      ],
+      "expect_fail": [
+        "test_not_by_the_asking_or_the_working_window"
+      ]
+    },
+    {
+      "name": "種類と問いの形を見ない",
+      "pairs": [
+        [
+          "    why='; '.join(owner_question_problems(owner)) or owner_classes",
+          "    why=owner_classes"
+        ]
+      ],
+      "expect_fail": [
+        "test_not_before_the_acceptance_nor_out_of_form"
+      ]
+    },
+    {
+      "name": "ほかの command が黙って捨てる",
+      "pairs": [
+        [
+          "    if a.owner_ruling and a.command not in {'accept','submit'} and",
+          "    if False and"
+        ]
+      ],
+      "expect_fail": [
+        "test_no_other_command_drops_it_in_silence"
+      ]
+    },
+    {
+      "name": "note に付けても書かない (直す前)",
+      "pairs": [
+        [
+          "            if ev['kind']=='note' and a.owner_ruling:",
+          "            if False:"
+        ]
+      ],
+      "expect_fail": [
+        "test_the_refusal_s_own_command_goes_through"
+      ]
+    }
+  ]
+}

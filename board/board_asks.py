@@ -137,6 +137,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import board_candidates as bcand  # noqa: E402
+import board_owner_classes as owner_classes  # noqa: E402
 
 try:
     import fcntl
@@ -515,22 +516,35 @@ def _request_file(root, request_id):
     return hits[0] if hits else None
 
 
-def _review_classes(root, request_id):
-    """The owner-ruling classes of the latest accept of a request on this board (`review-owner: <class>: …` lines of the
-    reviewer's form), an empty set when the accept names none, or None when the request has no accept here."""
+def _request_events(root, request_id):
     f = _request_file(root, request_id)
-    if f is None:
-        return None
-    accepts = []
-    for g in f.parent.glob('*.json'):
+    out = []
+    for g in f.parent.glob('*.json') if f else ():
         with contextlib.suppress(OSError, ValueError):
             e = json.loads(g.read_text(encoding='utf-8'))
-            if e.get('kind') == 'accept' and e.get('request_id') == request_id:
-                accepts.append(e)
-    if not accepts:
-        return None
-    last = max(accepts, key=lambda e: str(e.get('created_at', '')))
-    return set(re.findall(r'^review-owner: ([a-z]+):', str(last.get('details') or ''), re.M))
+            if e.get('request_id') == request_id:
+                out.append(e)
+    return out
+
+
+def _review_classes(root, request_id):
+    """The owner-ruling classes the reviewer gave a request on this board: the `review-owner: <class>: …` lines of the
+    latest accept and of the notes by which the same reviewer added one later (board_owner_classes.py). An empty set
+    when there are none, or None when the request has no accept here."""
+    import board
+    lines = owner_classes.owner_lines(_request_events(root, request_id), request_id, board._native8)
+    return None if lines is None else {x.split(':', 1)[0] for x in lines if ':' in x}
+
+
+def _reclassify_command(root, request_id, ground):
+    """The one command by which the reviewer that accepted a request adds a question for the owner (shown in the refusal)."""
+    events = _request_events(root, request_id)
+    actor = (owner_classes.last_accept(events, request_id) or {}).get('actor') or {}
+    project = next((e['project'].get('key') for e in events if isinstance(e.get('project'), dict)), '') or '<project>'
+    return (f"python3 {shlex.quote(str(HERE / 'board.py'))} note --root {shlex.quote(str(Path(root).expanduser().resolve()))}"
+            f" --agent {actor.get('agent', 'claude')} --session {actor.get('session_id', '<検収係の役 id>')}"
+            f" --session-name '<窓の id の頭 8 字> (<model>)' --policy ordinary --project {project} --request {request_id}"
+            f" --owner-ruling '{ground}: <本人に回す問い>' --summary '<受け取りの票に書き落とした訳>'")
 
 
 def _recent_reviewed(root, me, hours=REVIEW_WINDOW_H):
@@ -1222,7 +1236,9 @@ def _decide(root, st, it, me, mine=None):
                 return 'refused', {'status': 'refused', 'text': text, 'message': (
                     f'依頼 {rids[0]} の検収係の受け取りは、 本人に回す問いとして {it["ground"]} を挙げていない'
                     f' (挙げたのは: {", ".join(sorted(classes)) or "なし"})。 検収係が決めた答え (受け取りの review-decided) で進める。'
-                    ' 検収係が本人のものと分類し直すなら、 その受け取りの後に検収係が note か受け取り直しで書く')}
+                    ' 本人のものだったなら、 受け取った検収係に、 検収係の窓で次の 1 行を打ってもらう (ほかの窓が打っても、 この形でない'
+                    ' note でも足りない。 閉じた依頼は受け取り直せない = CONTRACT.md#owner-reclassify):\n  '
+                    + _reclassify_command(root, rids[0], it['ground']))}
         elif not any(k.startswith(ORIGIN_KEYS) for k in keys) and not (it.get('not_from_review') or '').strip():
             recent = _recent_reviewed(root, me)
             if recent:

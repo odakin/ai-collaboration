@@ -1,0 +1,33 @@
+{
+  "_comment": "CONTRACT.md#owner-reclassify: the refusal names a command that works. Each version with one check removed must fail the named test (test_board_owner_reclassify.py).",
+  "target": "board_asks.py",
+  "run": "python3 -B -m unittest -v test_board_owner_reclassify.ByTheReviewer.test_the_refusal_s_own_command_goes_through",
+  "fail_marker": "FAIL: ",
+  "pass_marker": "test_",
+  "mutants": [
+    {
+      "name": "断り文が command を出さない",
+      "pairs": [
+        [
+          "                    + _reclassify_command(root, rids[0], it['ground']))}",
+          "                    + '')}"
+        ]
+      ],
+      "expect_fail": [
+        "test_the_refusal_s_own_command_goes_through"
+      ]
+    },
+    {
+      "name": "command の宛先が受け取った検収係でない",
+      "pairs": [
+        [
+          "--session {actor.get('session_id', '<検収係の役 id>')}",
+          "--session role-someone-else"
+        ]
+      ],
+      "expect_fail": [
+        "test_the_refusal_s_own_command_goes_through"
+      ]
+    }
+  ]
+}

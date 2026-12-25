@@ -20,6 +20,7 @@ board/
   board-session-start.py  # SessionStart hook: actionable threads at the top of a new session
   board_workflow.py  # the v2 request/receipt reducer (single state authority)
   board_reviewer_move.py  # whether a requesting window may move its reviewer role to another of its desks (CONTRACT.md#requester-handover)
+  board_owner_classes.py  # which questions of an accepted request its reviewer gave to the owner, on the acceptance or later by note (CONTRACT.md#owner-reclassify)
   board_schema.py    # dependency-free strict schema validator
   board_config.py    # board.json, board selection, discovery, reader gate, scaffold
   board_transport.py # one fetch, one push: read and write through the object store, decrypt each event once per machine

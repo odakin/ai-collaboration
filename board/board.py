@@ -26,6 +26,7 @@ import board_same_file as same_file
 import board_release_ended as closed_windows
 import board_transport as bt
 import board_reviewer_move as reviewer_move
+import board_owner_classes as owner_classes
 
 ENGINE=Path(__file__).resolve().parent
 SCHEMA_PATH=ENGINE/'schema/event.schema.json'
@@ -2340,6 +2341,30 @@ def requester_handover_address(a, events):
     return str(rev.get('session_id') or ''),(a.session_name or '').strip() or native[:8],native[:8]
 
 
+def owner_question_problems(owner):
+    """What is wrong with the --owner-ruling values: each is '<ground>: <question>' with a ground from the closed list."""
+    grounds=_owner_grounds(); out=[]
+    for o in owner:
+        g,_,q=o.partition(':')
+        if g.strip() not in grounds or not q.strip():
+            out.append(f"--owner-ruling「{o[:60]}」 は '<ground>: <問い>' の形 (ground = {' / '.join(grounds)})")
+    return out
+
+
+def owner_reclassify_details(a, events, ev):
+    """The lines by which the reviewer that accepted a request adds a question for the owner it had left out of the
+    acceptance (`note --owner-ruling`, CONTRACT.md#owner-reclassify); refused for anyone else, and before an acceptance."""
+    owner=[' '.join(o.split()) for o in a.owner_ruling if o and o.strip()]
+    lines=[owner_classes.WINDOW_PREFIX+accepting_native(a)[:8]]
+    why='; '.join(owner_question_problems(owner)) or owner_classes.why_not(events,a.request,{**ev,'details':lines[0]},_native8)
+    env=(os.environ.get('CODEX_THREAD_ID' if a.agent=='codex' else 'CLAUDE_CODE_SESSION_ID') or '')[:8]
+    if not why and env in owner_classes.asking_side(events,a.request,_native8):   # whatever --session-name says
+        why=f'この窓 ({env}) は、 依頼を出した窓か担当の窓'
+    if why: raise ValueError(f'本人に回す問いを note で足せない: {why} (CONTRACT.md#owner-reclassify)')
+    return '\n'.join([owner_classes.RECLASSIFY_PREFIX+owner_classes.last_accept(events,a.request)['event_id'],
+                      *(owner_classes.OWNER_PREFIX+o for o in owner),*lines])
+
+
 def review_form(a, events, cfg, ev):
     """The accept gate of a board whose board.json sets `accept_review_form` (CONTRACT.md#accept-review-form). Before
     an acceptance is posted: (1) the posts elsewhere that build on this request are printed and written into the
@@ -2359,7 +2384,6 @@ def review_form(a, events, cfg, ev):
     checked,decided,owner,leftover=pick('checked'),pick('decided'),pick('owner_ruling'),pick('leftover')
     verdict=pick('verdict')
     none_q=bool(getattr(a,'no_questions',False))
-    grounds=_owner_grounds()
     problems=[]
     if not checked:
         problems.append("--checked '<回した command か照らした原典と、 その結果>' が 1 つも無い (確かめを 1 つ以上回す)")
@@ -2370,10 +2394,7 @@ def review_form(a, events, cfg, ev):
                         " 結論を選ばない提出なら --verdict 'none: <理由>')")
     problems+=[f"--verdict「{v[:60]}」 は '<提出の事実> → <選択肢・結論>' か 'none: <理由>' の形"
                for v in verdict if not _VERDICT_RE.fullmatch(v)]
-    for o in owner:
-        g,_,q=o.partition(':')
-        if g.strip() not in grounds or not q.strip():
-            problems.append(f"--owner-ruling「{o[:60]}」 は '<ground>: <問い>' の形 (ground = {' / '.join(grounds)})")
+    problems+=owner_question_problems(owner)
     if none_q and (decided or owner):
         problems.append('--no-questions と --decided / --owner-ruling は一緒に書かない')
     if not (none_q or decided or owner):
@@ -5648,7 +5669,7 @@ def main():
     ap.add_argument('--checked',action='append',default=[],help='accept (review form): a check you ran or compared and its result, e.g. "回した <command> → <要点>" or "<主張> を <path#anchor> と照らした → 合う" (repeatable; a bare commit or file is refused)')
     ap.add_argument('--verdict',action='append',default=[],help="accept (review form): the conclusion re-picked from the submission's own facts against the request's options: '<facts the submission lists> → <the option or conclusion they lead to>', or 'none: <why>' when the submission chooses no conclusion (repeatable, at least one)")
     ap.add_argument('--decided',action='append',default=[],help="accept (review form): a question the submission left to the requester, decided at review: '<問い> => <答え> (理由)' (repeatable)")
-    ap.add_argument('--owner-ruling',action='append',default=[],help="accept (review form): a question that needs the owner's own ruling: '<ground>: <問い>' with a ground from the owner-asks GROUNDS (repeatable)")
+    ap.add_argument('--owner-ruling',action='append',default=[],help="accept (review form): a question that needs the owner's own ruling: '<ground>: <問い>' with a ground from the owner-asks GROUNDS (repeatable). note --request <id>: one the reviewer that accepted had left out of the acceptance (CONTRACT.md#owner-reclassify)")
     ap.add_argument('--no-questions',action='store_true',help='accept (review form): the submission left no question to the requester')
     ap.add_argument('--leftover',action='append',default=[],help="accept (review form): a follow-up of the submission's out-of-scope rest: 'in <where the confirmed policy is>: <rest>' or 'out: <rest>' (repeatable)")
     ap.add_argument('--ack-newer',action='append',default=[],help='accept / revise: an event id written after the submission'
@@ -5857,6 +5878,9 @@ def main():
                              ('--no-questions',a.no_questions),('--leftover',a.leftover)) if v]
         if form: ap.error(f"{', '.join(form)} は受け取り (accept) の欄なので submit では使えない (submit は書かない)。 回した確かめと残りは"
                           " --summary か結果の file (--deliverable) に書く (CONTRACT.md#accept-review-form)")
+    if a.owner_ruling and a.command not in {'accept','submit'} and (a.command!='note' or a.policy!='ordinary' or not a.request):
+        # kept by accept and by a note on an accepted request only; any other command dropped it and said nothing
+        ap.error("--owner-ruling は受け取り (accept) か、 受け取った後の note --request <依頼 id> (ordinary の依頼) に書く (CONTRACT.md#owner-reclassify)")
     if a.command == 'show' and not a.request: ap.error('show requires --request')
     if a.wrap_ready and (a.command != 'show' or not a.sync or a.all_boards or a.json or a.agent != 'codex'):
         ap.error('--wrap-ready requires show --sync --agent codex on one board')
@@ -6252,6 +6276,8 @@ def main():
                 if after:
                     print(f'📄 この提出の後に、 依頼書か依頼書が指す file に入った commit {len(after)} 件 (提出はこれを読んでいない = 受け取ってよいかを見る。'
                           ' 警告だけで、 止めない):\n'+'\n'.join(spec_change_lines(after)),file=sys.stderr)
+            if ev['kind']=='note' and a.owner_ruling:
+                ev['details']='\n'.join(x for x in (owner_reclassify_details(a,events,ev),ev.get('details')) if x)[:4000]
             if ev['kind']=='revise' and a.policy=='ordinary':
                 mark=standing_mark_line(a,events)
                 if mark: ev['details']='\n'.join(x for x in (ev.get('details'),mark) if x)[:4000]

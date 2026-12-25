@@ -1023,8 +1023,17 @@ A board whose `board.json` sets `accept_review_form` (`{"rule": "<where the rule
   acceptance kept a placement as the ledger's ruling after a later draft had removed its reason).
   When the accepted deliverable is a draft to be sent or posted outside (a message, a letter, a post), sort the
   owner's approval to send into that same acceptance as `--owner-ruling 'outbound: <what, where, to whom>'`. A line in
-  `--leftover` or a later note saying the owner sees it first does not reach the owner-asks ledger, which reads the
-  owner lines of the latest acceptance only, and a closed request cannot be accepted again (measured).
+  `--leftover` or a later note saying in words that the owner sees it first does not reach the owner-asks ledger, and a
+  closed request cannot be accepted again (measured): a question left out is added as below.
+- <a id="owner-reclassify"></a>**A question for the owner left out of the acceptance** is added by the reviewer that
+  accepted: `note --request <id> --owner-ruling '<ground>: <question>' --summary '<why it was left out>'`, under the same
+  address and with `--session-name` naming its window. The engine writes `review-reclassified: <the acceptance>` and the
+  `review-owner:` lines into the note, and the ledger reads them together with those of that acceptance. It is refused
+  before an acceptance, for any other address, for the windows that made, claimed or submitted the request (also under
+  the reviewer's role id: the requester asks the owner, so it may not pass its own question), and for a window that
+  cannot be told; the readers check the same again. The status stays accepted. Every other command refuses
+  `--owner-ruling` (measured: a refusal of the ledger named a later note or a second acceptance as the way out, and
+  neither one worked).
 - Optional `--leftover 'in <where the confirmed policy is>: <rest>'` or `'out: <rest>'`: whether a follow-up request
   for the submission's out-of-scope rest stays inside the confirmed policy; outside it, a policy stage comes first
   (measured: follow-ups made from acceptances' out-of-scope rests widened a protection beyond what the owner had
@@ -1571,8 +1580,9 @@ python3 board_asks.py digest --root <board> --session S
   turns it off); an absent module asks without the check, a failing one asks with a note. A reword keeps the earlier
   text and the earlier recommended answer in the ask's `rewords` (`show`).
 - **A question out of a reviewer's accept** carries `--key request:<id>` (`request:<id>#2` for a second one): it is made
-  only on a ground the latest accept of that request gave to the owner (`--owner-ruling '<class>: …'`), and what the
-  reviewer decided is not asked again. A window whose own requests had a reviewer's accept in the last 24 hours names
+  only on a ground that request's reviewer gave to the owner (`--owner-ruling '<class>: …'` on the latest accept, or
+  added later by note, [#owner-reclassify](#owner-reclassify)), and what the
+  reviewer decided is not asked again; the refusal prints the one command that adds it, for the reviewer's window. A window whose own requests had a reviewer's accept in the last 24 hours names
   where any other choice, protected, rule or outbound question came from (`request:`, `todo:`, `plan:` or `session:`
   key) or passes `--not-from-review '<one line>'` (measured: a conductor asked the owner, as the owner's choice, a
   question its reviewer had decided, and asked the owner to approve files the reviewer had not classified as the

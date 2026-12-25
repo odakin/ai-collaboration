@@ -1,0 +1,117 @@
+{
+  "_comment": "CONTRACT.md#owner-reclassify: who may add a question for the owner after the acceptance, and what the readers count. Each version with one check removed must fail the named test (test_board_owner_reclassify.py).",
+  "target": "board_owner_classes.py",
+  "run": "python3 -B -m unittest -v test_board_owner_reclassify.NotByOthers.test_the_reader_checks_again test_board_owner_reclassify.NotByOthers.test_not_by_the_asking_or_the_working_window test_board_owner_reclassify.NotByOthers.test_not_by_an_unknown_window test_board_owner_reclassify.ByTheReviewer.test_the_refusal_s_own_command_goes_through",
+  "fail_marker": "FAIL: ",
+  "pass_marker": "test_",
+  "mutants": [
+    {
+      "name": "後から足した note を読まない (直す前)",
+      "pairs": [
+        [
+          "        if RECLASSIFY_PREFIX + accept['event_id'] in _lines(e) and",
+          "        if False and"
+        ]
+      ],
+      "expect_fail": [
+        "test_the_refusal_s_own_command_goes_through"
+      ]
+    },
+    {
+      "name": "印の無い note も数える・前の受け取りへの note も数える",
+      "pairs": [
+        [
+          "        if RECLASSIFY_PREFIX + accept['event_id'] in _lines(e) and not",
+          "        if not"
+        ]
+      ],
+      "expect_fail": [
+        "test_the_reader_checks_again"
+      ]
+    },
+    {
+      "name": "読み手が書き手を確かめない",
+      "pairs": [
+        [
+          " and not why_not(events, request_id, e, native_of):",
+          ":"
+        ]
+      ],
+      "expect_fail": [
+        "test_the_reader_checks_again"
+      ]
+    },
+    {
+      "name": "ほかの宛先からも足せる",
+      "pairs": [
+        [
+          "    if not same_session(identity(note), identity(accept)):",
+          "    if False:"
+        ]
+      ],
+      "expect_fail": [
+        "test_not_by_the_asking_or_the_working_window"
+      ]
+    },
+    {
+      "name": "役の名を借りた依頼元・担当の窓も足せる",
+      "pairs": [
+        [
+          "    if mine in asking_side(events, request_id, native_of):",
+          "    if False:"
+        ]
+      ],
+      "expect_fail": [
+        "test_not_by_the_asking_or_the_working_window"
+      ]
+    },
+    {
+      "name": "依頼元の窓だけを見て、 担当の窓を見ない",
+      "pairs": [
+        [
+          "e.get('kind') in ('request', 'claim', 'submit')]",
+          "e.get('kind') == 'request']"
+        ]
+      ],
+      "expect_fail": [
+        "test_not_by_the_asking_or_the_working_window"
+      ]
+    },
+    {
+      "name": "どの窓か分からなくても足せる",
+      "pairs": [
+        [
+          "    if not mine:",
+          "    if False:"
+        ]
+      ],
+      "expect_fail": [
+        "test_not_by_an_unknown_window"
+      ]
+    },
+    {
+      "name": "窓の id でない語も窓と読む",
+      "pairs": [
+        [
+          "if re.fullmatch(r'[0-9a-f]{8}', x)), '')",
+          "if x), '')"
+        ]
+      ],
+      "expect_fail": [
+        "test_not_by_an_unknown_window"
+      ]
+    },
+    {
+      "name": "最後でなく最初の受け取りを読む",
+      "pairs": [
+        [
+          "    return max((e for e",
+          "    return min((e for e"
+        ]
+      ],
+      "expect_fail": [
+        "test_the_reader_checks_again"
+      ]
+    }
+  ]
+}
