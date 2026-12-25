@@ -1506,6 +1506,8 @@ QUERY_LINE = re.compile(r'(?:[?？]|(?:聞かせて|説明して|教えて|言�
 # ("<question> (H12) への答えではない (聞き直しの頼み) と読みました"). Either drops the guess.
 NOT_ANSWER_OWNER = re.compile(r'答え(?:では|じゃ)(?:な|あり)|質問(?:し)?(?:た|てる|ている)だけ|聞い(?:た|てる|ている)だけ')
 NOT_ANSWER_READ = re.compile(r'答え(?:では|じゃ)(?:な|あり)')
+# The owner turning down the agent's reading that the words were not an answer: the guess stays, to be confirmed as an answer
+DENIES_READ = re.compile(r'^[\s「]*(?:いや|いえ|いいえ|ちが[うっい]|違[うっい]|そう(?:じゃ|では)な|答え(?:だ|です|の(?:つもり|こと)))')
 # The agent's reading ("…と読みました"); "<question> のメールを読みました" is a report, not a reading
 READ_LINE = re.compile(r'と読(?:みました|んだ|んでいます)')
 # The plain confirming line ("〈何の件か〉 を、 進めてよいですか (H12)"): it asks back, the label comes at the end
@@ -1655,7 +1657,7 @@ EXCEPT_RE = re.compile(rf'[0-9①-⑳]{EXCEPT_TAIL}')
 # circled digits as "1." before NFKC makes them bare digits ("①それでいい ②送って" would read "1それでいい 2送って")
 CIRCLED_RE = re.compile(r'[①-⑳]')
 _ORD, _DOT = r'[0-9]{1,2}(?![0-9])', r'(?:\s*[.)](?![0-9]))?'
-_UNIT = r'\s*(?:つ(?!目)|通|か所|箇所|点|件|本|個|人|回|日|時|分|月|年|週|枚|頁|行|章|節|円|万|%|限|号|階|歳|種|版|倍|割|名|部|曲|位|段|か月|ヶ月|カ月|[/:]|[.][0-9])'
+_UNIT = r'\s*(?:つ(?!目)|通|か所|箇所|点|件|本|個|人|回|日|時|分|秒|月|年|週|枚|頁|ページ|行|章|節|円|万|%|限|号|階|歳|種|版|倍|割|名|部|曲|位|段|か月|ヶ月|カ月|[/:]|[.][0-9])'
 # "1 と 3 は送って", "1 も 2 も OK": the positions listed at the head of a line
 ORD_LIST_RE = re.compile(rf'^\s*{_ORD}{_DOT}(?:\s*(?:と|や|も|、|,|・|&|および)\s*{_ORD}(?!{_UNIT}){_DOT}|\s+{_ORD}(?!{_UNIT}){_DOT})+')
 # "1 は送らず 2 を送って": another position with words of its own later in the line (not "図 2 を", "3 月は")
@@ -1663,6 +1665,28 @@ ORD_LATER_RE = re.compile(rf'(?<![0-9A-Za-z/:.〜~‐–—−-])(?<![図表式�
                           rf'[0-9]{{1,2}}(?![0-9])(?:\s*(?:番目?|つ目)?\s*(?:は|を|も|だけ|が|いい|よい|ok|だめ|なし|やめ|待)'
                           rf'|(?<=[\s、。][0-9])(?!{_UNIT})(?=[ぁ-んァ-ヶ一-龥])|(?<=[\s、。][0-9])\s*[.)](?![0-9]))', re.I)
 RANGE_RE = re.compile(r'^\s*([0-9]{1,2})\s*([〜~‐–—−-])\s*([0-9]{1,2})(?![0-9])')
+
+
+# A count at the head of a line is not a position: a unit comes right after it, or it has three digits or more (measured: the
+# first two digits of a three-digit count were read as a position no question had, so the message became a guess, and
+# every sending stopped until the owner's next short yes). The unit is read first: with three questions shown, a count
+# whose digits are all positions ("213本") would otherwise be confirmed, and "3,000円" or "2ページ" would bind silently to
+# question 3 or 2. One character that also begins a word (名前, 部品, 段落) is a unit only when no other kanji follows.
+_COUNT_UNIT = _UNIT.replace('|名|部|曲|位|段|', '|(?:名|部|曲|位|段|版|種|割)(?![一-龥々])|').replace('|種|版|倍|割|', '|倍|')
+COUNT_RE = re.compile(r'^\s*([0-9]+(?:,[0-9]{3})*)')
+
+
+def _is_count(line, n):
+    """The number at the head of the (NFKC) line counts something. Digits without a unit that are each a different position
+    within the n shown ("123 全部") stay an answer to confirm."""
+    m = COUNT_RE.match(line)
+    if not m:
+        return False
+    if re.match(_COUNT_UNIT, line[m.end():]):
+        return True
+    digits = m.group(1)
+    return len(digits.replace(',', '')) >= 3 and not (
+        digits.isdigit() and len(set(digits)) == len(digits) and all(1 <= int(x) <= n for x in digits))
 
 
 def _ordinals(text, n):
@@ -1673,7 +1697,7 @@ def _ordinals(text, n):
     nums = []
     for line in text.splitlines():
         m = ORDINAL_RE.match(line)
-        if not m or NOT_ORDINAL_AFTER.match(line.strip()) or QTY_RE.match(line):
+        if not m or NOT_ORDINAL_AFTER.match(line.strip()) or QTY_RE.match(line) or _is_count(line, n):
             continue
         if EXCEPT_RE.search(line):
             nums.append(n + 1)   # an answer to the others, or to a part (found in review: it was bound to the ones named)
@@ -2700,7 +2724,8 @@ def _settle(g, res, prompt, w0, open_labels):
     reading line names none), `dismissed` (the guessed words were not an answer), or bind()'s own result (an answer by
     label or order, a new guess, or nothing); why = what to tell the agent when the words settle nothing ('' when
     there is nothing to say); drop = the owner answered otherwise (by label or order): the guess is dropped on the
-    record before that answer is recorded, and the agent is told."""
+    record before that answer is recorded, and the agent is told. `moved` = the agent's line read the guessed words as not an
+    answer and the owner went on without turning that down: the guess is dropped and binds nothing."""
     original = g.get('candidates') or []
     cands = [lb for lb in original if lb in open_labels]
     t = unicodedata.normalize('NFKC', prompt or '').strip()
@@ -2720,6 +2745,13 @@ def _settle(g, res, prompt, w0, open_labels):
     if not is_confirm(t):
         if answered:
             return res, '', True
+        line, named = _confirm_line(w0, original)
+        one = (len(named) == 1 and named[0] in cands) or (not named and len(original) == len(cands) == 1 and bool(line))
+        if one and NOT_ANSWER_READ.search(unquoted(line)):
+            if DENIES_READ.search(first):
+                return ({'binding': 'none', 'labels': [], 'candidates': [], 'defer': False},
+                        '本人は、 答えではないという読みを断った。 今度は答えと読んで確かめる。', False)
+            return res, '', 'moved'
         if res['binding'] == 'guess':
             return dict(res, earlier=(g.get('earlier') or []) + [g.get('quote') or '']), '', False
         return res, '本人の今の発言は、 確かめへの答え (短い肯定か、 答えではないという語) に読めなかった。', False
@@ -2804,14 +2836,20 @@ def _bind_prompt(root, session, prompt, transcript, path, before):
             how = ('返事の 1 行目で、 ' + CONFIRM_HOW + SETTLE_HOW if n < RETRY_MAX else f'本人の発言 {n} 回で解けていない。 ' + RETRY_HOW)
             return (f'🔒 board-asks: 本人の答え「{(g.get("quote") or "")[:60]}」 の推定はまだ解けていない (候補 {c})。 {why}'
                     ' 送る・決定を記録する・別の session に頼む・session を起こす・畳む操作は止まったまま。 ' + how)
-    if res['binding'] == 'none' or (res['binding'] == 'guess' and not res['candidates']):
+    settles_nothing = res['binding'] == 'none' or (res['binding'] == 'guess' and not res['candidates'])
+    if settles_nothing and not drop:
         return None
     dropped = ''
     if drop:
         answer(root, [], g.get('quote') or '', 'dismissed', session=session, path=p, from_hook=True, confirm=prompt,
                candidates=[lb for lb in (g.get('candidates') or []) if lb in open_labels], earlier=g.get('earlier'),
-               reading='本人が中身の名指しで別に答えた' if res['binding'] == 'content' else '本人が印か並びで別に答えた')
-        dropped = (f'推定「{(g.get("quote") or "")[:60]}」 は、 本人が別に答えたので捨てた (その候補の問いは開いたまま)。 ')
+               reading='答えではないと読み、 本人が話を進めた' if drop == 'moved' else
+               '本人が中身の名指しで別に答えた' if res['binding'] == 'content' else '本人が印か並びで別に答えた')
+        why = '答えではないと読み、 本人が話を進めた' if drop == 'moved' else '本人が別に答えた'
+        dropped = (f'推定「{(g.get("quote") or "")[:60]}」 は、 {why}ので捨てた (その候補の問いは開いたまま)。 ')
+    if settles_nothing:
+        return (f'board-asks: {dropped}止めを解いた。 本人の今の発言は、 どの問いにも結んでいない = 問いへの答えなら、 いつもどおり'
+                ' answer で記録する')
     try:
         pending = answer(root, res['labels'], quote, res['binding'], session=session, candidates=res['candidates'],
                          path=p, from_hook=True, defer=res.get('defer', False), confirm=confirm, earlier=earlier,
@@ -2833,7 +2871,7 @@ def _bind_prompt(root, session, prompt, transcript, path, before):
         else:
             line = ''
             how = CONFIRM_HOW + SETTLE_HOW
-        return (f'🔒 board-asks: 本人の答えの結び先が決まらない (候補: {heads}).{extra}'
+        return (f'🔒 board-asks: {dropped}本人の答えの結び先が決まらない (候補: {heads}).{extra}'
                 ' 送る・決定を記録する・別の session に頼む・session を起こす・畳む操作は止まる。 返事の 1 行目で、 '
                 + how + ' 読む・調べる・下書きは止めない' + (f'\n{line}' if line else ''))
     heads = '; '.join(f"{st[lb]['text'][:40]} ({lb})" for lb in res['labels'])
@@ -3524,6 +3562,67 @@ def _group_selftest(check):
         msg('assistant', '\n'.join(blocks[2:]))
         prompt('全部')
         check(guess() and not (guess().get('group') or {}).get('versions'), '別々に見せた並びを「全部」で合わせない')
+
+
+def _count_selftest(check):
+    """Plan 1 and 2 of the measured stop: a count read as a position, and a guess kept after the agent read it as no answer."""
+    for text, n, want in (
+            ('250本を私が運ぶのは無理。 業者に頼んで', 1, []), ('213本は取ってよい', 3, []), ('3,000円でいい', 3, []),
+            ('2ページを直して', 3, []), ('30秒でいい', 3, []), ('12万円までなら出す', 2, []), ('4015の部屋は広いの', 2, []),
+            ('123 全部当てて', 3, [12]), ('123 全部当てて', 2, []), ('2 と 3 は送って', 3, [2, 3]), ('12 ok', 3, [1, 2]),
+            ('4は要らない', 3, [4]), ('1はい', 3, [1]), ('2 部品の表を直して', 3, [2]), ('3 名前を替えて', 3, [3]), ('3名で行く', 3, [])):
+        got = _ordinals(unicodedata.normalize('NFKC', text), n)
+        check(got == want, f'数の読み: 「{text}」 (問い {n} つ) → {want} {got if got != want else ""}'.rstrip())
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        ask_rec = dict(type='ask', label='Q1', ground='outbound', about='倉庫の箱', text='空の箱を片づけてよいですか', recommend='片づける')
+        no_line = '「前の語」 は、 空の箱を片づけるか (Q1) への答えではなく、 別の箱の頼みと読みました。 よいですか'
+
+        def fixture(name, guess='上の箱は業者に頼んで', line=no_line, more=()):
+            path = root / name
+            path.mkdir()
+            ledger, transcript = path / 'asks.jsonl', path / 'turns.jsonl'
+            os.environ['BOARD_ASKS_STATE_DIR'] = str(path / 'state')
+            _append(ledger, [dict(ask_rec, session=name)] + [dict(r, session=name) for r in more])
+            args = {'session_id': name, 'transcript_path': str(transcript)}
+
+            def message(role, words):
+                _append(transcript, [{'type': role, 'message': {'role': role, 'content': words}}])
+
+            def prompt(text):
+                out = hook_prompt(path, dict(args, prompt=text), path=ledger)
+                message('user', text)
+                return out or ''
+            message('user', '問いを見せて')
+            message('assistant', format_block([dict(r, status='made') for r in (ask_rec, *more)]))
+            message('user', guess)
+            answer(None, [], guess, 'guess', session=name, candidates=['Q1'] + [r['label'] for r in more], path=ledger, from_hook=True)
+            message('assistant', line)
+            return (prompt, message, lambda: hook_pretool(path, dict(args, tool_name='SendMessage', tool_input={}), path=ledger),
+                    lambda: [r for r in load(ledger) if r.get('type') == 'answer'], lambda: state(load(ledger))['Q1']['status'])
+        prompt, _, deny, answers, status = fixture('moved')
+        check(bool(deny()), '答えではないと読んだ直後は、 まだ止めている')
+        out = prompt('空のを残す理由が無い')
+        check('捨てた' in out and '止めを解いた' in out and not deny() and answers()[-1]['binding'] == 'dismissed' and status() == 'open',
+              f'答えではないと読んだ推定は、 本人が話を進めたら捨てる (問いは開いたまま) {out}')
+        check(len(answers()) == 2 and not answers()[-1]['labels'], '話を進めた発言は、 どの問いにも結ばない')
+        for i, words in enumerate(('違う、 それが答え', 'いや、 片づけていい', 'いいえ', '答えのつもり')):
+            prompt, _, deny, answers, _ = fixture(f'denied{i}')
+            out = prompt(words)
+            check('読みを断った' in out and deny() and answers()[-1]['binding'] == 'guess', f'「{words}」 = 読みを断る返事では捨てず、 確かめ直す {out[:60]}')
+        prompt, _, deny, answers, _ = fixture('read-as-answer', line='空の箱を片づけるか (Q1) への答えと読みました。 よいですか')
+        prompt('ほかの棚も見ておいて')
+        check(deny() and answers()[-1]['binding'] == 'guess', '答えと読んだ推定は、 本人が話を進めても残す')
+        prompt, _, deny, answers, _ = fixture('no-line', line='棚を見ています。')
+        prompt('ほかの棚も見ておいて')
+        check(deny() and answers()[-1]['binding'] == 'guess', '確かめの行が無ければ、 推定を残す')
+        two = (dict(type='ask', label='Q2', ground='outbound', about='棚の札', text='札を貼り替えてよいですか', recommend='貼り替える'),)
+        prompt, _, deny, answers, _ = fixture('two', line='空の箱を片づけるか (Q1) と札を貼り替えるか (Q2) への答えではなく、 別の頼みと読みました。 よいですか', more=two)
+        prompt('ほかの棚も見ておいて')
+        check(deny() and answers()[-1]['binding'] == 'guess', '確かめの行が候補を 2 つ名指せば、 推定を残す')
+        prompt, _, deny, answers, status = fixture('answer-next')
+        out = prompt('Q1 は片づけて')
+        check('結んだ' in out and not deny() and status() == 'answered', f'続きが問いを名指した答えなら、 推定を捨てて結ぶ {out[:80]}')
 
 
 def _deadlock_selftest(check):
@@ -5122,6 +5221,7 @@ def selftest():
                 print('skip: 隣の claude-config に向きの部品が無い = 既定の部品の試験を回していない')
         _group_selftest(check)
         _approval_selftest(check)
+        _count_selftest(check)
         _deadlock_selftest(check)
         _reword_selftest(check, ask)
         _send_word_selftest(check, ask)

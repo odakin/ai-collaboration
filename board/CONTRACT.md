@@ -1550,7 +1550,10 @@ python3 board_asks.py digest --root <board> --session S
   minutes before the ask was shown again made "送って" a guess whose only candidate was that ask). A quantity ("2件",
   "1つだけ") is not a position, nor are two numbers with a hyphen that cannot be a range of the questions shown, when no
   answer word follows (a form's number or a date, "5-2の裏面も", measured: read as an answer, it stopped every sending
-  until the owner's next short yes). A range within the questions shown is all of them when an answer word follows or it
+  until the owner's next short yes). Nor is a number with a unit right after it ("30秒", "2ページ", "12万円") or one of three
+  digits or more, thousands separators counted (measured: the first two digits of a count became a position no question
+  had, and the message that named it stopped every sending); digits without a unit that are each a position shown ("123
+  全部") are still confirmed. A range within the questions shown is all of them when an answer word follows or it
   stands alone ("1〜3 は送って"); any other range with a hyphen, or within the questions, is a guess to confirm, and so
   is a number, a range or a label that the next words take out or take a part of ("1〜3 以外は送って", "1 じゃなくて 2",
   found in review: the answer was bound to the ones named). Positions listed at the head of a line are all of them ("1 と 3
@@ -1597,7 +1600,11 @@ python3 board_asks.py digest --root <board> --session S
   confirmation words count only here, not as an answer to an ask) then binds the candidate the reading named
   (`confirmed`; a single candidate binds only when a reading line exists), or drops the guess when the reading said
   the words were not an answer (`dismissed`). The owner saying the words were not an answer (答えではない・答えじゃない・
-  質問しただけ・聞いただけ, outside a question) drops it too. A dropped guess records no answer and leaves its asks
+  質問しただけ・聞いただけ, outside a question) drops it too, and so does
+  the owner going on to anything else after a line that read the words as not an answer: nothing is bound, and an answer
+  in that message is recorded as usual (measured: the right reading stood, the owner answered the question in other
+  words, and the stop stayed on for three messages). A message that turns the reading down (いや・違う・いいえ・答えです)
+  keeps the guess, to be confirmed as an answer. A dropped guess records no answer and leaves its asks
   open. A confirmed guess records the guessed words as the answer and keeps the confirmation beside them (`confirm`),
   and the hook names the answer words to the agent, so the ledger, the digest and the decision record carry what the
   owner answered, not "はい" (measured: a confirmation was recorded as the answer, and the real answer had to be added
