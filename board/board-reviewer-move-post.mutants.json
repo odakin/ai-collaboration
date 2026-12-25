@@ -1,0 +1,33 @@
+{
+  "_comment": "CONTRACT.md#requester-handover: who may post a requester's move, and the reason it needs. Each version with one check removed must fail the named test (test_board_requester_handover.py).",
+  "target": "board.py",
+  "run": "python3 -B -m unittest -v test_board_requester_handover.StaysRefusedElsewhere.test_not_by_another_window test_board_requester_handover.StaysRefusedElsewhere.test_not_without_a_reason_or_the_separate_mark",
+  "fail_marker": "FAIL: ",
+  "pass_marker": "test_",
+  "mutants": [
+    {
+      "name": "ほかの窓でもよい",
+      "pairs": [
+        [
+          "    if not self_review(native,req): return None\n    now=view.now_utc()\n    rev=",
+          "    native=_native8(req['actor'])\n    now=view.now_utc()\n    rev="
+        ]
+      ],
+      "expect_fail": [
+        "test_not_by_another_window"
+      ]
+    },
+    {
+      "name": "理由が無くてもよい",
+      "pairs": [
+        [
+          "    if len(' '.join((a.summary or '').split()))<reviewer_move.MIN_REASON:",
+          "    if False:"
+        ]
+      ],
+      "expect_fail": [
+        "test_not_without_a_reason_or_the_separate_mark"
+      ]
+    }
+  ]
+}

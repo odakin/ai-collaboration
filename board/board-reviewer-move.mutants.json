@@ -1,0 +1,189 @@
+{
+  "_comment": "CONTRACT.md#requester-handover: the rule a requesting window is held to when it moves its reviewer role. Each version with one check removed must fail the named test (test_board_requester_handover.py).",
+  "target": "board_reviewer_move.py",
+  "run": "python3 -B -m unittest -v test_board_requester_handover.StaysRefused.test_not_to_the_requester test_board_requester_handover.StaysRefusedOnceBegun.test_not_after_the_reviewer_or_the_owner_moved_it test_board_requester_handover.StaysRefused.test_not_to_a_desk_the_workers_window_holds test_board_requester_handover.StaysRefusedOnceBegun.test_not_once_the_reviewer_wrote test_board_requester_handover.StaysRefused.test_not_to_the_worker test_board_requester_handover.StaysRefused.test_not_to_a_role_that_is_no_reviewer_desk_of_this_window test_board_requester_handover.StaysRefusedOnceBegun.test_not_after_a_return test_board_requester_handover.StaysRefusedElsewhere.test_not_from_a_window_as_the_reviewer test_board_requester_handover.StaysRefusedElsewhere.test_not_without_a_reason_or_the_separate_mark test_board_requester_handover.Moves.test_a_review_that_begins_in_between",
+  "fail_marker": "FAIL: ",
+  "pass_marker": "test_",
+  "mutants": [
+    {
+      "name": "移す先が役でなくても自分でもよい",
+      "pairs": [
+        [
+          "    if not is_role((target or {}).get('session_id')) or same_session(target, identity(req)):",
+          "    if False:"
+        ]
+      ],
+      "expect_fail": [
+        "test_not_to_the_requester"
+      ]
+    },
+    {
+      "name": "検収役や本人が移した引き継ぎを始まりに数えない",
+      "pairs": [
+        [
+          "                continue\n            return e\n",
+          "                continue\n            continue\n"
+        ]
+      ],
+      "expect_fail": [
+        "test_not_after_the_reviewer_or_the_owner_moved_it"
+      ]
+    },
+    {
+      "name": "担当の窓が持つ検収所でもよい",
+      "pairs": [
+        [
+          "        if window in workers or None in workers:",
+          "        if False:"
+        ]
+      ],
+      "expect_fail": [
+        "test_not_to_a_desk_the_workers_window_holds"
+      ]
+    },
+    {
+      "name": "窓の名の無い担当を、 別の窓と読む",
+      "pairs": [
+        [
+          " or None in workers:",
+          ":"
+        ]
+      ],
+      "expect_fail": [
+        "test_not_to_a_desk_the_workers_window_holds"
+      ]
+    },
+    {
+      "name": "まだ引き受けていない担当の窓を見ない",
+      "pairs": [
+        [
+          "        if e.get('kind') == 'claim' and same_session(identity(e), worker) and",
+          "        if False and"
+        ]
+      ],
+      "expect_fail": [
+        "test_not_to_a_desk_the_workers_window_holds"
+      ]
+    },
+    {
+      "name": "依頼元が検収役の名で書いた note を始まりに数えない",
+      "pairs": [
+        [
+          "        if (as_reviewer or not (ours or theirs)) and",
+          "        if not (ours or theirs) and"
+        ]
+      ],
+      "expect_fail": [
+        "test_not_once_the_reviewer_wrote"
+      ]
+    },
+    {
+      "name": "役を持つ窓が依頼元でもよい",
+      "pairs": [
+        [
+          " or window == asker:",
+          ":"
+        ]
+      ],
+      "expect_fail": [
+        "test_not_to_the_requester"
+      ]
+    },
+    {
+      "name": "担当の役でもよい",
+      "pairs": [
+        [
+          "    if same_session(target, state.get('assigned_to')):",
+          "    if False:"
+        ]
+      ],
+      "expect_fail": [
+        "test_not_to_the_worker"
+      ]
+    },
+    {
+      "name": "検収所でない常駐の係でもよい",
+      "pairs": [
+        [
+          "not {STANDING_LINE, REVIEW_DESK_LINE} <= set(lines(req))",
+          "not {STANDING_LINE} <= set(lines(req))"
+        ]
+      ],
+      "expect_fail": [
+        "test_not_to_a_role_that_is_no_reviewer_desk_of_this_window"
+      ]
+    },
+    {
+      "name": "ほかの指揮所の検収所でもよい",
+      "pairs": [
+        [
+          " or (native_of(req['actor']) or '')[:8] != asker):\n            continue",
+          "):\n            continue"
+        ]
+      ],
+      "expect_fail": [
+        "test_not_to_a_role_that_is_no_reviewer_desk_of_this_window"
+      ]
+    },
+    {
+      "name": "窓の居ない検収所でもよい",
+      "pairs": [
+        [
+          "        if claim is None or timestamp(claim['lease_until']) <= now:",
+          "        if claim is None: return ''\n        if False:"
+        ]
+      ],
+      "expect_fail": [
+        "test_not_to_a_role_that_is_no_reviewer_desk_of_this_window"
+      ]
+    },
+    {
+      "name": "検収役の名の差し戻しを、 書いた窓で外す",
+      "pairs": [
+        [
+          "        as_reviewer = any(",
+          "        as_reviewer = kind != 'revise' and any("
+        ]
+      ],
+      "expect_fail": [
+        "test_not_after_a_return"
+      ]
+    },
+    {
+      "name": "今の検収役が窓の id でもよい",
+      "pairs": [
+        [
+          "    if not is_role((state.get('reviewer') or {}).get('session_id')):",
+          "    if False:"
+        ]
+      ],
+      "expect_fail": [
+        "test_not_from_a_window_as_the_reviewer"
+      ]
+    },
+    {
+      "name": "受け取らない印の無い依頼でもよい",
+      "pairs": [
+        [
+          "    if SEPARATE_REVIEWER_LINE not in lines(req):",
+          "    if False:"
+        ]
+      ],
+      "expect_fail": [
+        "test_not_without_a_reason_or_the_separate_mark"
+      ]
+    },
+    {
+      "name": "投稿の直前に確かめ直さない",
+      "pairs": [
+        [
+          "    asker = requester_handover_native(event)\n    if not asker:",
+          "    asker = ''\n    if not asker:"
+        ]
+      ],
+      "expect_fail": [
+        "test_a_review_that_begins_in_between"
+      ]
+    }
+  ]
+}

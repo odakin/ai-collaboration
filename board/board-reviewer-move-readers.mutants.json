@@ -1,0 +1,117 @@
+{
+  "_comment": "CONTRACT.md#requester-handover: what every reader checks of a requester's move, and which marks say only that a request arrived. Each version with one check removed must fail the named test (test_board_requester_handover.py).",
+  "target": "board_workflow.py",
+  "run": "python3 -B -m unittest -v test_board_requester_handover.Moves.test_moves_after_the_mark_was_given_back test_board_requester_handover.StaysRefusedOnceBegun.test_not_after_the_reviewer_or_the_owner_moved_it test_board_requester_handover.Moves.test_marks_under_the_role_id test_board_requester_handover.StaysRefusedOnceBegun.test_not_once_the_reviewer_wrote test_board_requester_handover.Moves.test_readers_see_a_return_the_requester_made_as_its_own_reviewer test_board_requester_handover.StaysRefusedOnceBegun.test_a_received_mark_then_a_real_start test_board_requester_handover.Moves.test_moves_a_submission_that_only_arrived test_board_requester_handover.Moves.test_readers test_board_requester_handover.Moves.test_moves_before_the_submission_and_back",
+  "fail_marker": "FAIL: ",
+  "pass_marker": "test_",
+  "mutants": [
+    {
+      "name": "手放した印を始まりに数える",
+      "pairs": [
+        [
+          "    return text.startswith(PICKUP_RELEASE) or (",
+          "    return ("
+        ]
+      ],
+      "expect_fail": [
+        "test_moves_after_the_mark_was_given_back"
+      ]
+    },
+    {
+      "name": "読み手が、 検収役や本人が移した引き継ぎを見ない",
+      "pairs": [
+        [
+          " or s['passed_on'] or _who(old)",
+          " or _who(old)"
+        ]
+      ],
+      "expect_fail": [
+        "test_not_after_the_reviewer_or_the_owner_moved_it"
+      ]
+    },
+    {
+      "name": "読み手だけが、 届いただけの印を始まりに数える",
+      "pairs": [
+        [
+          "                if not only_arrived(e, waited):",
+          "                if True:"
+        ]
+      ],
+      "expect_fail": [
+        "test_marks_under_the_role_id"
+      ]
+    },
+    {
+      "name": "検収所の note を始まりに数えない",
+      "pairs": [
+        [
+          "    if e.get('kind') != 'note':\n        return False\n",
+          "    if e.get('kind') != 'note':\n        return False\n    if not text.startswith(PICKUP):\n        return True\n"
+        ]
+      ],
+      "expect_fail": [
+        "test_not_once_the_reviewer_wrote"
+      ]
+    },
+    {
+      "name": "読み手が、 依頼元が自分の検収で出した差し戻しを見ない",
+      "pairs": [
+        [
+          "    if s['review'] is not None or ",
+          "    if "
+        ]
+      ],
+      "expect_fail": [
+        "test_readers_see_a_return_the_requester_made_as_its_own_reviewer"
+      ]
+    },
+    {
+      "name": "印の無い引き受けを受け取りだけと読む",
+      "pairs": [
+        [
+          "(not waited or RECEIVED_LINE in (e.get('details') or '').splitlines())",
+          "True"
+        ]
+      ],
+      "expect_fail": [
+        "test_a_received_mark_then_a_real_start"
+      ]
+    },
+    {
+      "name": "受け取りの印も始まりに数える",
+      "pairs": [
+        [
+          "(not waited or RECEIVED_LINE in (e.get('details') or '').splitlines())",
+          "not waited"
+        ]
+      ],
+      "expect_fail": [
+        "test_moves_a_submission_that_only_arrived"
+      ]
+    },
+    {
+      "name": "読み手が確かめない",
+      "pairs": [
+        [
+          "        if requester_handover_native(e):\n            why",
+          "        if False:\n            why"
+        ]
+      ],
+      "expect_fail": [
+        "test_readers"
+      ]
+    },
+    {
+      "name": "印の付いた引き継ぎを検収役の書き込みに数える",
+      "pairs": [
+        [
+          " and not requester_handover_native(e):",
+          ":"
+        ]
+      ],
+      "expect_fail": [
+        "test_moves_before_the_submission_and_back"
+      ]
+    }
+  ]
+}

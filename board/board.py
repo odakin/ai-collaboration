@@ -16,7 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from board_workflow import KINDS, COARSE, LABELS, reduce_workflow, same_session, is_role, address_label, timestamp, TAKEOVER_NOTICE_PREFIX
+from board_workflow import KINDS, COARSE, LABELS, reduce_workflow, same_session, is_role, address_label, timestamp, TAKEOVER_NOTICE_PREFIX, REQUESTER_HANDOVER_PREFIX
 import board_config as bc
 import board_review_routes as routes
 import board_decisions as decisions
@@ -25,6 +25,7 @@ import board_receipts as receipts
 import board_same_file as same_file
 import board_release_ended as closed_windows
 import board_transport as bt
+import board_reviewer_move as reviewer_move
 
 ENGINE=Path(__file__).resolve().parent
 SCHEMA_PATH=ENGINE/'schema/event.schema.json'
@@ -41,6 +42,8 @@ SEPARATE_REVIEWER_LINE='review-separate: yes'          # written into such a req
 STANDING_LINE='standing-request: yes'                   # request --standing: a request desk's standing request, whose closing submission its requesting window receives; CONTRACT.md#standing-request
 STANDING_RECEIPT_PREFIX='review-standing-requester: '   # accept / revise of a standing request by its requesting window: that window's native 8 characters
 REQUESTER_WITHDRAW_PREFIX='withdraw-by-requester: '     # abandoned by the window that made the request, while nothing waits on the reviewer: that window's native 8 characters (CONTRACT.md#requester-withdraw)
+REVIEW_DESK_LINE='standing-review-desk: yes'            # request --standing --review-desk: the standing request of a reviewer desk, to which its requesting window may move a review (CONTRACT.md#requester-handover)
+RECEIVED_LINE='pickup-kind: received'                  # pickup --received: a watcher's mark that a request arrived, before its window has read anything
 REQUESTER_WITHDRAW_MIN_REASON=12                         # characters of --summary such a withdrawal needs (where the work went, or why it stops)
 DIALOGUE_DESK_ENV='AGENT_BOARD_DIALOGUE_DESK'           # request --dialogue on an owner board: the role id of the requester's resident copy-and-typeset desk (set by the board's request desk); the dialogue window hands its decided items there (CONTRACT.md#dialogue-desk)
 DIALOGUE_DESK_PREFIX='dialogue-desk: '                  # the request's details line that carries that role id, so `launch --request` on any machine names the same desk
@@ -1145,6 +1148,8 @@ def _validate_post(dest, event, cfg, ack_receipt=None):
     for field in ('assignee','target','initial_reviewer'):
         validate_native_address((event.get(field) or {}).get('session_id'))
     routes.validate_receiver_handover(cfg,events,same,event,view.now_utc(),closed=retired_window_closed)
+    moved=reviewer_move.recheck(events,event,holder_native,reduce_workflow,view.now_utc())   # again on every attempt: a review may have begun
+    if moved: raise ValueError(f'依頼元の窓からは検収役を移せない: {moved} (CONTRACT.md#requester-handover)')
     receipts.validate_post(cfg, events, same, event, view.now_utc())
     if event['kind'] == 'accept':
         decisions.require_answers(events, same, event)
@@ -2307,6 +2312,34 @@ def requester_withdraw_address(a, events):
     return sid,(a.session_name or '').strip() or native[:8],native[:8]
 
 
+def requester_handover_address(a, events):
+    """A `handover --role reviewer` posted by the window that made the request, under that window's own address, while
+    the reviewer is another session (CONTRACT.md#requester-handover): (session id, session name, native 8 characters)
+    to post under instead = the request's current reviewer role id, with the requesting window's native heading the
+    session name, so the handover passes the reviewer check on every reader, old ones too. Refused (ValueError) with the
+    reason board_reviewer_move.problem gives: the review has begun, the target is not another reviewer desk this window
+    raised, or --summary does not say why. None when anything else holds: another command or role, another address or
+    window, a requester that is itself the reviewer (the ordinary path). Measured: a conductor that raised a second
+    reviewer desk could not send it the two requests it had just posted, and had to ask the first desk."""
+    if (a.command!='handover' or a.role!='reviewer' or a.policy!='ordinary' or getattr(a,'takeover_notice',None)
+            or a.agent=='human' or not getattr(a,'request',None)): return None
+    same=[e for e in events if e.get('request_id')==a.request]
+    req=next((e for e in same if e['kind']=='request'),None)
+    me={'agent':a.agent,'session_id':a.session}
+    if req is None or not same_session(me,req['actor']): return None
+    native=accepting_native(a) or a.session
+    if not self_review(native,req): return None
+    now=view.now_utc()
+    rev=reduce_workflow(same,now).get('reviewer') or {}
+    if same_session(me,rev): return None
+    where='CONTRACT.md#requester-handover'
+    why=reviewer_move.problem(events,a.request,{'agent':a.to,'session_id':a.to_session},native[:8],holder_native,reduce_workflow,now)
+    if why: raise ValueError(f'依頼元の窓からは検収役を移せない: {why} ({where})')
+    if len(' '.join((a.summary or '').split()))<reviewer_move.MIN_REASON:
+        raise ValueError(f'依頼元が検収役を移すときは --summary に理由を書く ({reviewer_move.MIN_REASON} 字以上。 {where})')
+    return str(rev.get('session_id') or ''),(a.session_name or '').strip() or native[:8],native[:8]
+
+
 def review_form(a, events, cfg, ev):
     """The accept gate of a board whose board.json sets `accept_review_form` (CONTRACT.md#accept-review-form). Before
     an acceptance is posted: (1) the posts elsewhere that build on this request are printed and written into the
@@ -3050,7 +3083,7 @@ def event_from(a, events, *, ack_receipt=None):
             if policy_stage_details(a):
                 ev['details']='\n'.join(x for x in (ev.get('details'),policy_stage_details(a)) if x)
             if getattr(a,'standing',False):   # its requesting window receives its closing submission (CONTRACT.md#standing-request)
-                ev['details']='\n'.join(x for x in (ev.get('details'),STANDING_LINE) if x)
+                ev['details']='\n'.join(x for x in (ev.get('details'),STANDING_LINE,REVIEW_DESK_LINE if getattr(a,'review_desk',False) else '') if x)
             elif separate_reviewer():
                 ev['details']='\n'.join(x for x in (ev.get('details'),SEPARATE_REVIEWER_LINE) if x)
             if getattr(a,'dialogue',False):
@@ -4749,7 +4782,8 @@ def cmd_pickup(a):
                               details='\n'.join(x for x in ('release-basis: owner','owner-quote: '+quote,
                                                             'owner-session: '+sess if sess else '') if x))
         if (bc.load(a.root) or {}).get('audience')=='owner': mark_review_desk(a,a.root,review_desk_role(a,events))
-        post_request_note(a,a.request,f"{PICKUP} {(a.summary or '').strip() or '受け持つ'}",label='引き受けの印')
+        post_request_note(a,a.request,f"{PICKUP} {(a.summary or '').strip() or '受け持つ'}",label='引き受けの印',
+                          details=RECEIVED_LINE if getattr(a,'received',False) else None)
     except PickupTaken as ex:
         print(ex); raise SystemExit(2)
 
@@ -5633,6 +5667,10 @@ def main():
                     ' (a reviewer or scribe that serves until the requesting window closes; its closing submission is received'
                     ' by the requesting window under its own --session, with a review-standing-requester line). Only the desk\'s'
                     f' tools post it (ordinary, {REQUEST_DESK_ENV}=0); written into the details (CONTRACT.md#standing-request)')
+    ap.add_argument('--review-desk',action='store_true',help='request --standing: the standing request of a reviewer desk'
+                    ' (its requesting window may move a review that has not begun to the desk\'s role; CONTRACT.md#requester-handover)')
+    ap.add_argument('--received',action='store_true',help='pickup: a watcher\'s mark that the request arrived; its window has'
+                    ' read nothing yet, so the review does not count as begun (CONTRACT.md#requester-handover)')
     ap.add_argument('--not-blind',action='store_true',help='request: reads like a review, but the receiver may read the '
                     'repository and its records (claude-config multi-session-coordination.md#review-handoff)')
     ap.add_argument('--stage',choices=POLICY_STAGES,help='request: the policy stage (claude-config'
@@ -6063,6 +6101,9 @@ def main():
         # request desk write it: their posts carry REQUEST_DESK_ENV=0 (CONTRACT.md#standing-request).
         raise ValueError('--standing は owner の掲示板の窓口 (request_desk) の道具が立てる常駐の依頼だけに付く'
                          f' (ordinary の request で {REQUEST_DESK_ENV}=0 の呼び出し。 CONTRACT.md#standing-request)')
+    if getattr(a,'review_desk',False) and not getattr(a,'standing',False):
+        raise ValueError('--review-desk は --standing の依頼 (検収所の常駐の依頼) だけに付く (CONTRACT.md#requester-handover)')
+    if getattr(a,'received',False) and a.command!='pickup': raise ValueError('--received は pickup だけに付く')
     bg=background_delivery(a,cfg)
     if bg and os.environ.get(DELIVER_SPAWN_ENV,'').strip()!='0':
         # One deliverer for this command's queue, started when it exits: after this request is saved, and also when it
@@ -6137,7 +6178,7 @@ def main():
         return
     labels={}
     if not a.session_name and a.policy!='encrypted-metadata-only': a.session_name=own_window_name(a)
-    own_address=(a.session,a.session_name); standing_receipt=None; withdraw_by=None
+    own_address=(a.session,a.session_name); standing_receipt=None; withdraw_by=None; moved_by=None
     for attempt in range(2):
       # A post's own read is optimistic (no fetch when this machine fetched or pushed within OPTIMISTIC_S); an event
       # that cannot be built against that read (a request not there yet) is rebuilt after a fresh fetch.
@@ -6161,9 +6202,12 @@ def main():
             if standing_receipt: a.session,a.session_name=standing_receipt
             withdraw_by=requester_withdraw_address(a,events)
             if withdraw_by: a.session,a.session_name=withdraw_by[:2]
+            moved_by=requester_handover_address(a,events)
+            if moved_by: a.session,a.session_name=moved_by[:2]
             ack_receipt={}
             ev=event_from(a,events,ack_receipt=ack_receipt)
             if withdraw_by: ev['details']='\n'.join(x for x in (ev.get('details'),REQUESTER_WITHDRAW_PREFIX+withdraw_by[2]) if x)[:4000]
+            if moved_by: ev['details']='\n'.join(x for x in (REQUESTER_HANDOVER_PREFIX+moved_by[2],ev.get('details')) if x)[:4000]
             if a.decision_for:
                 parent, submission, question = a.decision_for
                 ev['decision'] = dict(parent=parent, submission=submission, question=question)
@@ -6222,6 +6266,9 @@ def main():
     if withdraw_by:
         print(f'ℹ️ 依頼元の窓 {withdraw_by[2]} が自分の依頼を取り下げる = 検収役の id {withdraw_by[0]} で投稿し、'
               f' 印 {REQUESTER_WITHDRAW_PREFIX.strip()} を残す (CONTRACT.md#requester-withdraw)',file=sys.stderr)
+    if moved_by:
+        print(f'ℹ️ 依頼元の窓 {moved_by[2]} が、 検収の始まる前に検収役を {moved_by[0]} から {a.to_session} へ移す = 前の検収役の id で'
+              f' 投稿し、 印 {REQUESTER_HANDOVER_PREFIX.strip()} を残す (CONTRACT.md#requester-handover)',file=sys.stderr)
     spec_hint=[]
     if ev['kind']=='submit' and a.policy=='ordinary':
         # The spec and the files it links, changed after the request was posted (CONTRACT.md#submit-spec-changes): a

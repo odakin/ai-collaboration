@@ -674,7 +674,9 @@ still owes an `update` which names that blocker. After the update, the claimant 
 | `pickup` | a session about to take the next move | reserves the request; of concurrent pickups exactly one lands ([#pickup](#pickup)) |
 
 `handover --role assignee|reviewer --to <agent> --to-session <id>` explicitly moves responsibility. Only the
-designated reviewer can do so; the owner may record a `human` handover when that session is unavailable. Agents must
+designated reviewer can do so, except that the requesting window may move a review that has not begun to another of its
+own reviewer desks ([#requester-handover](#requester-handover)); the owner may record a `human` handover when that
+session is unavailable. Agents must
 not use the `human` identity without an explicit owner instruction. An assignee handover clears the old claim (review
 or return a pending submission first); a reviewer handover keeps the submission and moves it to the new inbox.
 <a id="reviewer-takeover"></a>**A successor role may take the reviewer role of a request whose reviewer is one native
@@ -1113,6 +1115,8 @@ request with `request --standing`; the engine writes `standing-request: yes` int
 refuses `--standing` anywhere but an ordinary `request` on an owner board posted with `AGENT_BOARD_REQUEST_DESK=0`, the
 mark the desk's own posts carry. The reviewer handover still moves the receipt right to the default role id, so the
 request can be closed after the requesting window is gone, and it says that the requesting window receives.
+`--review-desk` with it adds `standing-review-desk: yes`: the window serves as a reviewer desk, and the requesting window
+may move a review to it before the review begins ([#requester-handover](#requester-handover)).
 
 An `accept` or `revise` of a marked request by the window that made it, under that window's own `--session` (its full
 native ID, with its native 8 characters heading `--session-name` or in its session environment), is posted under the
@@ -1145,6 +1149,57 @@ with `--session-name '<native 8 characters> (<model>)'` or from a session enviro
 withdraw; the reducer's refusal names this route instead. Measured: a requesting window could not withdraw two
 unclaimed requests before closing; the reducer's refusal pointed it at the reviewer's role id, auto mode refused that
 post as undermining oversight, the reviewer window had been closed first, and the window could not close.
+
+### <a id="requester-handover"></a>The requesting window moves a review that has not begun
+
+A review kept apart from the requesting window is worth something only if that window cannot pick the verdict. Moving a
+request between two reviewer desks before either has read it picks nothing, so the window that made the request may do
+that one thing itself; once a review has begun, the reviewer hands it over, with what it has seen written down.
+
+`handover --request <id> --role reviewer --to <agent> --to-session <the other desk's role>` by that window under its own
+`--session` (its full native ID, with its native 8 characters heading `--session-name` or in its session environment) is
+posted under the current reviewer's role id, with the native at the head of the session name and
+`handover-by-requester: <native 8 characters>` in its `details`. `--summary` says why (12 characters or more).
+
+| The requesting window wants to | |
+|---|---|
+| move the review to itself, to the request's worker, or to a desk whose window does or did the request's work | refused |
+| move it to a role that is not an open reviewer desk it raised itself, with its own window holding a live claim | refused |
+| move it after a return (`revise`), a receipt, an answer, a note or a pickup by the reviewer | refused |
+| move it after the reviewer or the owner (`human`) moved it | refused |
+| move it when the reviewer is one window's own ID | refused; that window hands it over |
+| move the review of another window's request, or of a request without `review-separate: yes` | refused |
+| move it without a reason | refused |
+| receive the submission itself afterwards | refused as before ([#separate-reviewer](#separate-reviewer)) |
+| move it before the submission, or while the submission has only arrived | goes through, and may go back the same way |
+
+**An open reviewer desk it raised itself** is a role id with a standing request posted by the same window with
+`request --standing --review-desk` (`standing-review-desk: yes` in its `details`), neither received nor withdrawn, and
+claimed, within the lease, by a window that is not the requesting one. That window is also compared with the windows of
+the request's worker: each that claimed or submitted it, and each that holds the worker's role by a live claim; a role
+post that does not name its window ([#own-window-name](#own-window-name)) stops the move. A scribe's standing request
+carries no such mark.
+
+**Begun** is read from the request's events: every post by anyone but the requesting window and the worker counts (a
+third window's note too, since a reader cannot tell what it saw), except a pickup marked as an arrival (`pickup
+--received`, `pickup-kind: received` in its `details`), the release of a pickup, and a pickup taken while nothing waited
+for the reviewer. A handover without the requester's mark counts: a reviewer that passes the review on writes what it saw
+into it, and the owner's move is not the requester's to undo. So does whatever is posted under the reviewer's role id,
+whichever window posts it.
+
+A watcher that takes a request off the queue before its window has read anything posts with `--received`; the window
+posts its own `pickup --summary '<what it will check>'` before it reads. A pickup without the mark counts as begun, so
+marks from an older watcher hold the review where it is: a move that wrongly waits costs one message to the reviewer,
+and the refusal names that role.
+
+The checks run when the command is built and again on the board as just fetched before every push, so a review that
+begins in between stops the move. Readers check the marked event again, as far as the request's own events show it (from
+one role to another, not to the requester, no return, no earlier handover but the requester's, and nothing under the
+reviewer's role id but arrivals). To a reader without this rule it is the reviewer's own handover, which it is by its
+address. A move by the requester does not count as the reviewer's activity.
+
+Measured: a requesting window with two reviewer desks could not give the second one a request that was already posted;
+the only way was a message to the first desk, which was the desk that was behind.
 
 ### <a id="title-fallback"></a>The board's title fallback
 
@@ -1322,6 +1377,8 @@ pickup after the request's last transition holds it until the next transition, t
 it ([#pickup-release](#pickup-release)), whichever comes first; the same session may post again. It is not a claim: a
 worker still claims, a reviewer still accepts. `GET /due` and the viewer's button leave a picked-up request out.
 Requests from restricted sources take no pickup (the board cannot carry free text for them).
+A watcher that posts the pickup for its window adds `--received`: the request is held in the same way, and the mark says
+that nobody has read it yet. The window posts its own pickup before it reads ([#requester-handover](#requester-handover)).
 
 On an ordinary owner-board Codex app request with a Codex reviewer, a consultation or review pickup is reserved
 for that product. A coordinator using another product can relay the work or arrange an authorized reviewer

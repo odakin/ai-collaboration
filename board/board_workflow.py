@@ -101,6 +101,45 @@ def takeover_problem(s, e, at):
         return f'the reviewer has been quiet on this request for less than {int(TAKEOVER_SILENCE.total_seconds() // 3600)} hours'
     return ''
 
+# The requesting window moves the reviewer role of its own request (CONTRACT.md#requester-handover): posted under the
+# current reviewer's role id with this line, so readers of any age take it as that role's handover. board.py checks the
+# whole rule before it goes up (board_reviewer_move.py); every reader that knows the line checks what this thread shows.
+REQUESTER_HANDOVER_PREFIX = 'handover-by-requester: '
+PICKUP = '引き受けた:'                              # the same words board.py writes (`pickup`, `pickup --release`)
+PICKUP_RELEASE = '引き受けを手放した:'
+RECEIVED_LINE = 'pickup-kind: received'            # pickup --received: a watcher's mark that the request arrived, nothing read yet
+
+def only_arrived(e, waited):
+    """Whether a post says nothing has been read yet: a pickup marked as an arrival, the release of a pickup, or a pickup
+    taken while nothing had yet waited for the reviewer (`waited` = a submission or a question came before it)."""
+    text = e.get('summary') or ''
+    if e.get('kind') != 'note':
+        return False
+    return text.startswith(PICKUP_RELEASE) or (
+        text.startswith(PICKUP) and (not waited or RECEIVED_LINE in (e.get('details') or '').splitlines()))
+
+def requester_handover_native(e):
+    """The requesting window's native 8 characters a reviewer handover names in its details, else ''."""
+    if e.get('kind') != 'handover':
+        return ''
+    for line in (e.get('details') or '').splitlines():
+        if line.startswith(REQUESTER_HANDOVER_PREFIX):
+            return line[len(REQUESTER_HANDOVER_PREFIX):].strip()
+    return ''
+
+def requester_handover_problem(s, e):
+    """Why a handover that carries the requester's mark is dropped by a reader, or '' (what this thread alone shows)."""
+    old = s['reviewer'] or {}
+    if e.get('handover_role') != 'reviewer':
+        return 'a requester moves the reviewer role only'
+    if not is_role(old.get('session_id')) or not is_role((e.get('target') or {}).get('session_id')):
+        return 'a requester moves the review from one reviewer role to another'
+    if same_session(e.get('target'), identity(s['request'])):
+        return 'a requester does not take the review itself'
+    if s['review'] is not None or s['passed_on'] or _who(old) in s['read_by']:
+        return 'the review had begun: its reviewer hands it over'
+    return ''
+
 def request_first(events):
     """The order given, with a request moved ahead of the events written in the same second.
 
@@ -123,12 +162,13 @@ def reduce_workflow(events, now):
              'blocker':None, 'question':None, 'answer':None, 'review':None,
              'waiting_on':None, 'next_action':'', 'claim_expired':False,
              'errors':[], 'accepted_ids':[], 'assigned_to':None, 'reviewer':None, 'notes':[], 'receipt_profile':None,
-             'last_by':{}, 'reviewer_since':None, 'last_claim':None, 'last_release':None, 'withdrawal':None}
+             'last_by':{}, 'read_by':{}, 'passed_on':False, 'reviewer_since':None, 'last_claim':None, 'last_release':None, 'withdrawal':None}
     seen = set()
     # Legacy (v1) events cannot move a request, so they are errors only once a v2 request exists in the
     # thread. Before that (v1 status thread later joined by v2 notes) they stay live and inert.
     events = request_first(events)
     has_request = any(e.get('kind') == 'request' and e.get('schema_version') == 2 for e in events)
+    waited = False   # a submission or a question has come: from here on an unmarked pickup may mean its window is reading
     for e in events:
         if e.get('schema_version') != 2 and not has_request:
             seen.add(e.get('event_id')); state['accepted_ids'].append(e.get('event_id')); continue
@@ -136,10 +176,13 @@ def reduce_workflow(events, now):
             apply(state, e, seen)
             seen.add(e['event_id'])
             state['accepted_ids'].append(e['event_id'])
-            if state['request'] is not None and isinstance(e.get('actor'), dict):
+            if state['request'] is not None and isinstance(e.get('actor'), dict) and not requester_handover_native(e):
                 key, at = _who(identity(e)), e['created_at']
                 if key not in state['last_by'] or timestamp(at) > timestamp(state['last_by'][key]):
                     state['last_by'][key] = at
+                if not only_arrived(e, waited):
+                    state['read_by'][key] = at
+            waited = waited or e.get('kind') in ('submit', 'blocker')
         except (ValueError, KeyError, TypeError) as ex:
             state['errors'].append(f"{e.get('event_id', '?')}: {ex}")
     req = state['request']
@@ -202,6 +245,9 @@ def apply(s, e, seen):
         if not (reviewer or actor == 'human'):
             why = takeover_problem(s, e, at)
             need(not why, why)
+        if requester_handover_native(e):
+            why = requester_handover_problem(s, e)
+            need(not why, why)
         need(e.get('reply_to') == req['event_id'], 'handover must name the request')
         target=e['target']; role=e['handover_role']
         other=s['reviewer'] if role=='assignee' else s['assigned_to']
@@ -214,6 +260,8 @@ def apply(s, e, seen):
             need(not name or s['receipt_profile'] in (None, name), 'receipt profile differs from the existing route')
             s['reviewer']=target
             s['reviewer_since']=e['created_at']
+            # a handover that is neither the requester's nor marked as its move: the reviewer passed on what it saw, or the owner moved it
+            s['passed_on'] = s['passed_on'] or not (requester_handover_native(e) or same_session(identity(e), identity(req)))
             if name:
                 s['receipt_profile'] = name
         else: raise ValueError('unknown handover role')
