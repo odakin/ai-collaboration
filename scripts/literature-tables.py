@@ -599,6 +599,82 @@ def ask(numbers, bib, get=fetch):
     return failed
 
 
+# What journals print at the edge of a page, and what the bibliography calls them. The longer names stand first.
+PRINTED = [(re.compile(p, re.I), j) for p, j in (
+    (r"physical\s+review\s+letters", "Phys.Rev.Lett."), (r"physical\s+review\s+([A-E])\b", "Phys.Rev.{}"), (r"physical\s+review", "Phys.Rev."),
+    (r"reviews?\s+of\s+modern\s+physics|rev\.\s*mod\.\s*phys", "Rev.Mod.Phys."), (r"physics\s+letters\s*([AB])?\b|phys\.\s*lett\.\s*([AB])?", "Phys.Lett.{}"),
+    (r"nuclear\s+physics\s*([AB])\s?(?=\d|\()|nucl\.\s*phys\.\s*([AB])", "Nucl.Phys.{}"), (r"physics\s+reports|phys\.\s*rep", "Phys.Rept."),
+    (r"journal\s+of\s+mathematical\s+physics|j\.\s*math\.\s*phys", "J.Math.Phys."), (r"commun(?:ications|\.)\s*(?:in\s+)?math(?:ematical|\.)\s*phys", "Commun.Math.Phys."),
+    (r"annals\s+of\s+physics", "Annals Phys."), (r"general\s+relativity\s+and\s+gravitation|gen\.\s*rel(?:ativ)?\.\s*grav", "Gen.Rel.Grav."),
+    (r"class(?:ical|\.)\s*(?:and\s+)?quantum\s*grav", "Class.Quant.Grav."), (r"acta\s+physica\s+polonica", "Acta Phys.Polon.B"),
+    (r"prog(?:ress|\.)\s*(?:of\s+)?theor(?:etical|\.)\s*phys", "Prog.Theor.Phys."), (r"z\.\s*phys\.?\s*([ACD])\b", "Z.Phys.{}"), (r"zeitschrift\s+f.{1,3}r\s+physik|z\.\s*phys", "Z.Phys."),
+    (r"nuovo\s+cimento", "Nuovo Cim."), (r"reports\s+on\s+mathematical\s+physics", "Rept.Math.Phys."), (r"international\s+journal\s+of\s+theoretical\s+physics|int\.\s*j\.\s*theor", "Int.J.Theor.Phys."),
+    (r"int(?:ernational|\.)\s*j(?:ournal|\.)\s*(?:of\s+)?mod(?:ern|\.)\s*phys(?:ics|\.)\s*([ABDE])", "Int.J.Mod.Phys.{}"), (r"mod(?:ern|\.)\s*phys(?:ics|\.)\s*lett(?:ers|\.)\s*A", "Mod.Phys.Lett.A"),
+    (r"geometric\s+methods\s+in\s+modern\s+physics", "Int.J.Geom.Meth.Mod.Phys."), (r"journal\s+of\s+statistical\s+physics|j\.\s*stat\.\s*phys", "J.Statist.Phys."),
+    (r"foundations\s+of\s+physics", "Found.Phys."), (r"proc\.?\s*n\.\s*a\.\s*s|proceedings\s+of\s+the\s+national\s+academy", "Proc.Nat.Acad.Sci."), (r"proc(?:eedings|\.)\s*(?:of\s+the\s+)?r(?:oyal|\.)\s*soc", "Proc.Roy.Soc.Lond.A"),
+    (r"j\.\s*phys\.\s*([ABCG])\b", "J.Phys.{}"), (r"soviet\s+physics\s+jetp|sov\.\s*phys\.?.{0,3}\s*jetp", "Sov.Phys.JETP"), (r"journal\s+of\s+experimental\s+and\s+theoretical\s+physics", "J.Exp.Theor.Phys."),
+    (r"sov(?:iet|\.)\s*j(?:ournal|\.)\s*(?:of\s+)?nucl", "Sov.J.Nucl.Phys."), (r"american\s+journal\s+of\s+physics|am\.\s*j\.\s*phys", "Am.J.Phys."), (r"brazilian\s+journal\s+of\s+physics", "Braz.J.Phys."),
+    (r"astrophysical\s+journal", "Astrophys.J."), (r"annals\s+of\s+mathematics", "Annals Math."), (r"helvetica\s+physica\s+acta", "Helv.Phys.Acta"), (r"lett(?:ers|\.)\s*(?:in\s+)?math(?:ematical|\.)\s*phys", "Lett.Math.Phys."),
+    (r"living\s+rev", "Living Rev.Rel."), (r"european\s+physical\s+journal\s*C|eur\.\s*phys\.\s*j\.\s*C", "Eur.Phys.J.C"))]
+
+
+def header(f):
+    """(journal, volume, pages it can begin with) as printed at the edges of pages 1 and 2, or None."""
+    e = " ".join((f.get("edge", "") + " " + f.get("ocr_edge", "")).split())
+    if not re.search(r"(?:18|19|20)\d\d", e) or re.search(r"^\s*Citation:", e):
+        return None
+    for rx, j in PRINTED:
+        m = rx.search(e)
+        if not m:
+            continue
+        j = j.format(next((x for x in m.groups() if x), "").upper()) if "{}" in j else j
+        near = e[max(0, m.start() - 60):m.end() + 60]
+        v = re.search(r"vol(?:ume|[.,])?\s*([A-E]?)\s*(\d{1,4})\s*([AB]?)\b", near, re.I) or re.search(r"()(\d{1,4})()", e[m.end():m.end() + 12])
+        if not v:
+            continue
+        if j in ("Phys.Lett.", "Nuovo Cim.") and (v[3] or v[1]):
+            j = "Phys.Lett." + (v[3] or v[1]).upper() if j == "Phys.Lett." else "Nuovo Cim." + (v[3] or v[1]).upper()
+        n = [int(x) for x in re.findall(r"(?<![\d.])(\d{1,6})(?![\d.]*\d)", e)]
+        n = [x for x in dict.fromkeys(n) if x != int(v[2]) and not 1850 < x < 2040 or x + 1 in n]
+        first = [x for x in n if x + 1 in n and x != int(v[2])] + [x for x in n if x + 1 not in n and x > 0]
+        return j, v[2].lstrip("0"), first[:5]
+    return None
+
+
+def look_up(facts, bib, get=fetch):
+    """Records for files whose number is not known, by what is printed: journal, volume and page, or an ISBN. {path: keys of bib to try}; no title is sent."""
+    keys, todo = collections.defaultdict(list), {}
+    for f in facts:
+        h = header(f)
+        for p in h[2] if h else []:
+            todo[f"{h[0]},{h[1]},{p}"] = None
+            keys[f["path"]].append(f"j:{h[0]},{h[1]},{p}")
+        keys[f["path"]] += ["isbn:" + i for i in f["isbns"]]
+    L = [k for k in todo if "j:" + k not in bib]
+    for a in range(0, len(L), 15):
+        r = get("https://inspirehep.net/api/literature?" + urllib.parse.urlencode({"q": " or ".join("j " + k for k in L[a:a + 15]), "fields": FIELDS, "size": 40}))
+        for h in (r or {}).get("hits", {}).get("hits", []):
+            b = of_inspire(h["metadata"])
+            for p in b["pubs"]:
+                k = f"j:{p['j']},{p['v']},{p['p']}"
+                bib.setdefault(k, b)
+    for i in {i for f in facts for i in f["isbns"] if "isbn:" + i not in bib}:
+        r = get("https://api.crossref.org/works?" + urllib.parse.urlencode({"filter": "isbn:" + i, "rows": 20, "select": "DOI,title,author,editor,issued,container-title,volume,page,type,ISBN,publisher"}))
+        w = next((w for w in (r or {}).get("message", {}).get("items", []) if w.get("type") in ("book", "monograph", "edited-book", "reference-book", "textbook")), None)
+        b = of_crossref(w) if w else None
+        if not b:
+            r = get(f"https://openlibrary.org/api/books?bibkeys=ISBN:{i}&format=json&jscmd=data") or {}
+            w = next(iter(r.values()), None) if isinstance(r, dict) and "message" not in r and "hits" not in r else None
+            if w and w.get("title"):
+                b = {"inspire": "", "titles": [flat(w["title"])], "authors": [", ".join(reversed(flat(a["name"]).rsplit(" ", 1))) for a in w.get("authors", [])][:12], "more": False, "pubs": [], "year": (re.findall(r"\d{4}", w.get("publish_date", "")) or [""])[-1],
+                     "arxiv": [], "doi": [], "isbn": [i], "pages": w.get("number_of_pages") or 0, "kind": "book", "publisher": (w.get("publishers") or [{}])[0].get("name", ""), "src": "crossref"}
+        if b:
+            b["isbn"] = sorted(set(b["isbn"]) | {i})
+            b["kind"] = "book"
+        bib["isbn:" + i] = b
+    return {p: [k for k in v if bib.get(k)] for p, v in keys.items()}
+
+
 def of_ledger(cfg):
     """{number: record} of the reading ledger, for works that the bibliographies do not know or know without a title."""
     p = os.path.expanduser(cfg.d.get("ledger") or "")
@@ -1362,7 +1438,7 @@ def posted(f, b, get=fetch):
 
 # ---------------------------------------------------------------- once a day: what this machine sees
 
-RULES = 10   # raise it when judging changes: what was left undecided is then read again
+RULES = 11   # raise it when judging changes: what was left undecided is then read again
 
 
 def not_papers(cfg):
@@ -1503,6 +1579,11 @@ class Sight:
         again = recognise(cfg, [f for f in facts if not f.get("bad") and (f["text"] == "i" or judge(f, bib, hint[of[f["path"]]])[0] == "undecided")], self.say)
         lost |= ask(numbers(again), bib, get)
         better = {f["path"]: f for f in again}
+        lone = [f for f in (better.get(f["path"], f) for f in facts) if not f.get("bad") and judge(f, bib, hint[of[f["path"]]])[0] == "undecided"]
+        extra = look_up(lone, bib, get)
+        self.say(f"{sum(1 for v in extra.values() if v)} of {len(lone)} without a number are named by their journal and page, or by an ISBN")
+        for p, v in extra.items():
+            hint[of[p]] = hint[of[p]] + v
         say_no, tally = {}, collections.Counter()
         table_of = {fp: p for p, fp in t.places.get("dropbox", {}).items()}
         del table_of
@@ -2219,6 +2300,11 @@ def selftest():
         ok("a posted file without a stamp is known by its size", posted({"size": 72 * 1024 + 9}, {"arxiv": ["1"]}, oai) == "v2" and posted({"size": 73 * 1024}, {"arxiv": ["1"]}, oai) is None and posted({"size": 70 * 1024}, {"arxiv": ["1"]}, oai) is None)
         two = {"big": "Rods in a row. II. The long ones"}
         ok("the title of a correction does not stand for the paper", of_inspire({"titles": [{"title": "Author Correction: " + T1}, {"title": T1}], "publication_info": [{"journal_title": "J", "journal_volume": "9", "year": 2023}, {"journal_title": "J", "journal_volume": "3", "year": 2017}]})["titles"][0] == T1)
+        he = lambda e: header({"edge": e})  # noqa: E731
+        ok("the edge of a page gives journal, volume and page", he("PHYSICAL REVIEW D VOLUME 50, NUMBER 6 15 SEPTEMBER 1994 3874 3875")[:2] == ("Phys.Rev.D", "50") and he("PHYSICAL REVIEW D VOLUME 50, NUMBER 6 15 SEPTEMBER 1994 3874 3875")[2][0] == 3874 and he("Nuclear Physics B267 (1986) 181-202 182")[:2] == ("Nucl.Phys.B", "267") and he("Nuclear Physics B267 (1986) 181-202 182")[2][0] == 181
+           and he("Volume 111B, number 4 PHYSICS LETTERS 22 April 1982 98 99")[:2] == ("Phys.Lett.B", "111") and he("the running text of 1994") is None)
+        found = look_up([dict(F["person1961.pdf"], edge="J. MATH. PHYS. 12 (1961) 345 346")], {}, lambda u: {"hits": {"hits": [{"metadata": dict(B, publication_info=[{"journal_title": "J.Math.Phys.", "journal_volume": "12", "page_start": "345", "year": 1961}])}]}} if "J.Math.Phys.%2C12%2C345" in u else None)
+        ok("and by them the record, without sending a title", list(found.values()) == [["j:J.Math.Phys.,12,345"]])
         ok("part II is not taken for part I", another_part(two, {"titles": ["Rods in a row. 1. The short ones"]}) and not another_part(two, {"titles": ["Rods in a row. 2. The long ones"]}) and not another_part(two, {"titles": ["Rods in a row"]}))
         ok("nor is a plan by the same author that lists the paper", brief["plan"][0] == "eye")
         ok("wide pages are never entered by the machine", brief["photo talk"][0] in ("undecided", "not") and brief["dense wide"][0] == "eye")
