@@ -10,24 +10,27 @@ search took the whole query as one string. This index reads the files themselves
          -n N   --open   open the copy to read with one's own marks       --path   print the copy without marks (for an agent)
     literature-index.py --config C table --bib F --shared DIR --repo DIR      copy table for a repository shared with others
     literature-index.py --config C check --cases F     searches that must find a paper, and the balance of the counts
+    literature-index.py --config C copies              the ledger's copy lines (path, pages, sha256) against the files as last read
 
 The index is private to the machine. It is written to `state_dir` (mode 0700) and nowhere else: it lists drafts, talks and
 file names. Never put it in a repository or a synchronised folder; every machine builds its own.
 
 Private papers of other people (applications, CVs, referee correspondence) may lie in the same folders. Three rules:
 1. A file whose folder or file name matches `name_out` is not opened. Only the count is kept. If the file name itself
-   carries an arXiv number, a DOI or a publisher's number, the file is listed under that number, still unopened.
+   carries an arXiv number, a DOI or a publisher's number, or the ledger names the file, it is listed, still unopened.
+   Names do not tell everything: a file without a number of its own whose title or first lines match `page_out` is dropped
+   as soon as page 1 is read. Its path and fingerprint stay in the readings (so that it is not read again), nothing else.
 2. `sure` marks a copy that is certainly the published paper: the number is a real one of that file (an arXiv stamp with its
    version, a DOI, a publisher's item number, journal + volume + page, or the ledger's own line), the bibliographic title
    agrees with page 1 (or the file name carries the number or an author), and it is not much shorter than the other copies.
    A CV that cites one DOI and a poster that mentions an arXiv number both fail this. `table` uses sure copies only.
 3. Only numbers (arXiv, DOI, journal + volume + page) are sent out, to INSPIRE and Crossref.
 A word list has holes (measured: a word glued to the one before it, a plural, a folder called "Reply"). After changing it,
-run `scan` and read `name_out` near misses with `words --near WORD` (counts only).
+run `scan` (new `page_out` words are tried again on every file without a number) and count near misses with `words --near WORD`.
 
 Config (JSON): `roots` (folders, walked whole), `state_dir`, `ledger` (optional YAML list: bibtex_key, title, authors, year,
 journal, volume, pages, doi, arxiv_id, notes; a line `<copy_word> = ~/path.pdf` in notes binds a file to its entry by hand),
-`copy_word`, `name_out` {any, dirs, files, joined: regular expressions}, `skip_dirs` (never entered), `figure_dirs`,
+`copy_word`, `name_out` {any, dirs, files, joined: regular expressions}, `page_out` (a regular expression), `skip_dirs` (never entered), `figure_dirs`,
 `literature_dirs` (only there are the first words of page 1 kept for papers without a number), `workers`, `file_seconds`,
 `cloud_hashes` (optional JSON {path: Dropbox content_hash}: identifies files that are only in the cloud, without fetching).
 
@@ -148,6 +151,26 @@ def ident(r):
     return None
 
 
+def numbered(r):
+    """Whether the file has a number of its own (a DOI printed on page 1 may be one that the text cites)."""
+    i = ident(r)
+    return bool(i) and i[3] not in ("mention", "page1")
+
+
+def private_page(rx, text):
+    """Whether page 1 begins like a private paper. Also without the blanks that spread a heading out."""
+    return bool(rx) and bool(rx.search(nfc(text)) or rx.search(re.sub(r"\s+", "", nfc(text))))
+
+
+def bound(cfg, ledger):
+    """{path in lower case: entry} of the files that the ledger names by hand."""
+    out = {}
+    for e in ledger:
+        for m in re.finditer(re.escape(cfg.copy_word) + r"\s*=\s*(~/[^\n]*?\.(?:pdf|djvu))", nfc(str(e.get("notes") or "")), re.I):
+            out[cfg.home.lower() + m.group(1)[1:].lower()] = e
+    return out
+
+
 # ---------------------------------------------------------------- listing
 
 class Config:
@@ -160,6 +183,8 @@ class Config:
         n = d.get("name_out", {})
         self.any, self.dirs, self.files = rx(n.get("any")), rx(n.get("dirs")), rx(n.get("files"))
         self.joined = rx(n.get("joined"), 0)
+        self.page = rx(d.get("page_out"))
+        self.wall = hashlib.sha256(self.page.pattern.encode()).hexdigest()[:12] if self.page else ""
         self.skip, self.figure, self.lit = rx(d.get("skip_dirs")), rx(d.get("figure_dirs")), rx(d.get("literature_dirs"))
         self.workers, self.seconds = int(d.get("workers", 3)), int(d.get("file_seconds", 60))
         self.keep_days = int(d.get("keep_days", 7))
@@ -225,7 +250,7 @@ def big_title(page):
     return ""
 
 
-def read_one(p, known, fitz, head):
+def read_one(p, known, fitz, head, page=None):
     r = {"path": p}
     with open(p, "rb") as f:
         b = f.read()
@@ -250,6 +275,8 @@ def read_one(p, known, fitz, head):
     r["meta_doi"] = sorted({norm(x) for x in DOI.findall(" ".join(str(md.get(k) or "") for k in ("subject", "title", "keywords")) + " " + (d.get_xml_metadata() or ""))})[:3]
     r["p1_doi"] = list(dict.fromkeys(norm(x) for x in DOI.findall(one)))[:4]
     r["meta_title"], r["big"] = (md.get("title") or "")[:160], big_title(d[0]) if len(d) else ""
+    if page and not numbered(r) and private_page(page, " ".join([r["meta_title"], r["big"], one[:300]])):
+        return {"path": p, "sha": r["sha"], "hash": r["hash"], "state": "private"}
     if head:
         r["head"] = (one[:300] + " " + (md.get("author") or "")[:120]).strip()
     r["marks"] = sum(1 for i in range(min(len(d), 400)) for a in (d[i].annots() or []) if a.type[1] not in ("Link", "Widget", "Popup"))
@@ -257,7 +284,7 @@ def read_one(p, known, fitz, head):
     return r
 
 
-def child(listfile, outfile, knownfile, litre):
+def child(listfile, outfile, knownfile, litre, pagere):
     sys.path.append(site.getusersitepackages())
     import fitz
     try:
@@ -266,15 +293,16 @@ def child(listfile, outfile, knownfile, litre):
     except Exception:
         pass
     known = set(open(knownfile).read().split())
-    lit = re.compile(litre, re.I) if litre else None
+    lit, page = (re.compile(x, re.I) if x else None for x in (litre, pagere))
     with open(outfile, "a", encoding="utf-8") as o:
         for line in open(listfile, encoding="utf-8"):
             p = line.rstrip("\n")
             o.write(json.dumps({"start": p}, ensure_ascii=False) + "\n")
             o.flush()
             try:
-                r = read_one(p, known, fitz, bool(lit and lit.search(nfc(os.path.dirname(p)))))
-                known.add(r["sha"])
+                r = read_one(p, known, fitz, bool(lit and lit.search(nfc(os.path.dirname(p)))), page)
+                if r.get("state") in ("ok", "scan"):
+                    known.add(r["sha"])
             except Exception as e:
                 r = {"path": p, "state": "error", "err": type(e).__name__}
             o.write(json.dumps(r, ensure_ascii=False) + "\n")
@@ -305,7 +333,7 @@ def read_files(cfg, paths, known, say=lambda *_: None):
                 with open(lf, "w", encoding="utf-8") as f:
                     f.write("\n".join(part) + "\n")
                 open(of, "w").close()
-                q = subprocess.Popen(["nice", "-n", "15", sys.executable, "-I", os.path.abspath(__file__), "--child", lf, of, kf, cfg.lit.pattern if cfg.lit else ""],
+                q = subprocess.Popen(["nice", "-n", "15", sys.executable, "-I", os.path.abspath(__file__), "--child", lf, of, kf, cfg.lit.pattern if cfg.lit else "", cfg.page.pattern if cfg.page else ""],
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 live.append([q, part, of, time.time(), 0])
             time.sleep(0.2)
@@ -427,16 +455,15 @@ def load_ledger(cfg):
 def build(cfg, files, readings, bib, ledger, cloud=None):
     """files: listing rows that the name wall let through or that carry a number in the name (closed=True)."""
     cloud = cloud or {}
-    by_id, by_path, entry = {}, {}, {}
+    by_id, by_path, entry = {}, bound(cfg, ledger), {}
     for e in ledger:
         entry[e["bibtex_key"]] = e
         for k in ("doi", "arxiv_id"):
             if e.get(k):
                 by_id[str(e[k]).lower()] = e
-        for m in re.finditer(re.escape(cfg.copy_word) + r"\s*=\s*(~/[^\n]*?\.(?:pdf|djvu))", nfc(str(e.get("notes") or "")), re.I):
-            by_path[cfg.home.lower() + m.group(1)[1:].lower()] = e
     hash_of = {r["hash"]: r for r in readings.values() if r.get("hash") and r.get("state") in ("ok", "scan")}
     sha_of = {r["sha"]: r for r in readings.values() if r.get("sha") and r.get("state") in ("ok", "scan")}
+    shut = {r.get(k) for r in readings.values() if r.get("state") == "private" for k in ("sha", "hash")}
     works, count = {}, collections.Counter()
 
     def place(p, r, closed, only_cloud):
@@ -473,6 +500,11 @@ def build(cfg, files, readings, bib, ledger, cloud=None):
 
     for p, size, mtime, only_cloud, closed in files:
         r = readings.get(p) or {}
+        if not closed and ((r.get("sha") in shut) if r else only_cloud and cloud.get(nfc(p)) in shut):
+            if not from_name(os.path.basename(p)) and nfc(p).lower() not in by_path:
+                count["closed by page 1"] += 1
+                continue
+            r, closed = {}, True
         if r.get("same"):
             r = dict(sha_of.get(r["sha"]) or r, **{"sha": r["sha"]})
         if only_cloud and not r:
@@ -546,31 +578,34 @@ def scan(cfg, daily=False, get=fetch, say=print):
         rows = listing(cfg)
         old = load(cfg.file("readings.json"), {})
         gone = load(cfg.file("gone.json"), {})
-        files, todo, shut = [], [], 0
+        files, todo, shut, ledger = [], [], 0, load_ledger(cfg)
+        hand = bound(cfg, ledger)
         for p, size, mtime, cloud in rows:
             if cfg.out(p):
                 shut += 1
                 old.pop(p, None)
-                if from_name(os.path.basename(p)):
+                if from_name(os.path.basename(p)) or nfc(p).lower() in hand:
                     files.append((p, size, mtime, cloud, True))
                 continue
             files.append((p, size, mtime, cloud, False))
             r = old.get(p)
-            if not cloud and (r is None or r.get("size") != size or r.get("mtime") != mtime) and not (cfg.figure and cfg.figure.search(nfc(os.path.dirname(p)))):
+            again = r is not None and r.get("wall", "") != cfg.wall and (r.get("state") == "private" or r.get("state") == "ok" and not numbered(dict(r, path=p)))
+            if not cloud and (r is None or again or r.get("size") != size or r.get("mtime") != mtime) and not (cfg.figure and cfg.figure.search(nfc(os.path.dirname(p)))):
                 todo.append((size, p, mtime))
         figures = {p for p, s, m, c, x in files if not x and not c and p not in old and cfg.figure and cfg.figure.search(nfc(os.path.dirname(p)))}
         files = [f for f in files if f[0] not in figures]
         say(f"{len(rows)} files listed, {shut} kept closed by name, {len(figures)} in figure folders, {len(todo)} to read ({time.time() - t0:.0f} s)")
         meta = {p: (size, mtime) for size, p, mtime in todo}
-        known = {r["sha"] for r in old.values() if r.get("sha") and not r.get("same") and r.get("state") in ("ok", "scan")}
+        known = {r["sha"] for p, r in old.items() if p not in meta and r.get("sha") and not r.get("same") and r.get("state") in ("ok", "scan")}
         got = []
         todo = [p for _, p, _ in sorted(todo, reverse=True)]
         for a in range(0, len(todo), 1200):   # saved in stages: a stopped first run goes on where it was
             part = read_files(cfg, todo[a:a + 1200], known, say)
             for r in part:
                 r["size"], r["mtime"] = meta[r["path"]]
+                r["wall"] = cfg.wall
                 old[r["path"]] = r
-                if r.get("sha") and not r.get("same"):
+                if r.get("state") in ("ok", "scan"):
                     known.add(r["sha"])
             got += part
             save(cfg.file("readings.json"), old)
@@ -584,7 +619,6 @@ def scan(cfg, daily=False, get=fetch, say=print):
         for p in [p for p, r in old.items() if r.get("same") and r["sha"] not in full]:
             del old[p]   # the copy that held the reading is gone: read this one next time
         bib = load(cfg.file("bib.json"), {})
-        ledger = load_ledger(cfg)
         ids = {i[1] for i in (ident(dict(old.get(f[0]) or {}, path=f[0])) for f in files if not (old.get(f[0]) or {}).get("same")) if i}
         ids |= {str(e[k]).lower() for e in ledger for k in ("doi", "arxiv_id") if e.get(k)}
         asked, failed = lookup(sorted(ids), bib, get)
@@ -664,7 +698,7 @@ def search(cfg, query, n=6, opened=False, path=False):
     if age >= 2:
         print(f"⚠️ 索引は {ix['built']} のもの ({age} 日前)")
     if not hit:
-        print(f"手元の論文 0 件 ({' '.join(query)}、 索引 {ix['built'][5:].replace('-', '/')})。 名で外した {ix['count'].get('closed by name', 0)} 個は見ていない = その中に在るかもしれない")
+        print(f"手元の論文 0 件 ({' '.join(query)}、 索引 {ix['built'][5:].replace('-', '/')})。 私的な書類として外した {ix['count'].get('closed by name', 0) + ix['count'].get('closed by page 1', 0)} 個は見ていない = その中に在るかもしれない")
         return 1
     print(f"手元の論文 {len(hit)} 件 (索引 {ix['built'][5:].replace('-', '/')})")
     for w in hit[:n]:
@@ -713,10 +747,44 @@ def check(cfg, casefile):
             bad += not ok
             print(("ok   " if ok else "MISS ") + q + "  -> " + case["expect"])
     c = ix["count"]
-    parts = ("indexed", "single pages without a number (figures)", "unreadable", "in figure folders")
+    parts = ("indexed", "single pages without a number (figures)", "unreadable", "in figure folders", "closed by page 1")
     total = sum(c.get(k, 0) for k in parts) + c.get("closed by name", 0) - c.get("closed but listed by number", 0)
     print(f"listed {c.get('listed')} = " + " + ".join(f"{k} {c.get(k, 0)}" for k in parts) + f" + closed by name {c.get('closed by name', 0)} - listed by number {c.get('closed but listed by number', 0)}: " + ("ok" if total == c.get("listed") else f"OFF BY {c.get('listed', 0) - total}"))
     return 1 if bad or total != c.get("listed") else 0
+
+
+def copies(cfg):
+    """The ledger's copy lines against the last readings: nothing is opened or fetched. A copy that only gained marks is no error."""
+    rd = {nfc(p).lower(): (p, r) for p, r in load(cfg.file("readings.json"), {}).items()}
+    full = {r["sha"]: r for _, r in rd.values() if r.get("sha") and not r.get("same")}
+    at = {}
+    for p, r in rd.values():
+        at.setdefault(r.get("sha"), p)
+    n, bad = collections.Counter(), 0
+    for e in load_ledger(cfg):
+        for m in re.finditer(re.escape(cfg.copy_word) + r"\s*=\s*(~/[^\n]*?\.(?:pdf|djvu))([^\n]*)", nfc(str(e.get("notes") or "")), re.I):
+            sha, pages = (re.search(x, m.group(2)) for x in (r"sha256[ :]*([0-9a-f]{64})", r"(\d+) ?(?:頁|pages)"))
+            path = cfg.home + m.group(1)[1:]
+            r = rd.get(nfc(path).lower(), (None, {}))[1]
+            if r.get("same"):
+                r = full.get(r["sha"], {})
+            name = f"{e['bibtex_key']}  {m.group(1)}"
+            if r.get("state") not in ("ok", "scan"):
+                there, moved = os.path.lexists(path), sha and at.get(sha.group(1))
+                n["there, not read here (only in the cloud, kept closed, or outside the roots)" if there else "moved" if moved else "missing"] += 1
+                if not there:
+                    bad += 1
+                    print(("MOVED   " if moved else "MISSING ") + name + (f"\n        now {cfg.short(moved)}" if moved else ""))
+            elif not sha or r["sha"] == sha.group(1):
+                n["as recorded" if sha else "there, no fingerprint in the ledger"] += 1
+            elif pages and int(pages.group(1)) != r.get("pages"):
+                n["another file under this name"] += 1
+                bad += 1
+                print(f"OTHER   {name}: {pages.group(1)} pages recorded, {r.get('pages')} now")
+            else:
+                n["same pages, written on since"] += 1
+    print("; ".join(f"{k} {v}" for k, v in n.most_common()) or "no copy lines")
+    return 1 if bad else 0
 
 
 def near(cfg, word):
@@ -780,16 +848,21 @@ def selftest():
                 ("people/PersonCV/x.pdf", "people/CV/x.pdf", "journal/Referees/1.pdf", "journal/Reply/2.pdf", "journal/reply_to_report.pdf", "Application 2020/plan.pdf", "応募書類/a.pdf", "a/DanCV2020.pdf")]
         num = pdf("from Referee/2101.00002.pdf", [(18, T2), body])
         plain = pdf("people/dan.pdf", [(18, "Dan Person"), (10, "Curriculum of my work, with one paper: 10.1000/film.2"), body])
+        eve = pdf("people/eve.pdf", [(18, "Eve Other"), (10, "C u r r i c u l u m   V i t a e, with 10.1000/film.2"), body])
+        shutil.copy(eve, os.path.join(L, "people", "eve again.pdf"))
+        pdf("misc/photon.pdf", [(18, "The curriculum vitae of a photon"), (10, "arXiv:2101.00003v1 [quant-ph]"), body])
+        back = pdf("journal/Referees/good.pdf", [(18, "A useful old paper"), body])
         poster = pdf("talks/board.pdf", [(24, "Spin waves in a thin film: our work"), (10, "see arXiv:2101.00002"), body])
         pdf("figs/plot.pdf", [(10, "x")], pages=1)
         pdf("misc/loose plot.pdf", [(10, "axis")], pages=1)
         with open(os.path.join(L, "misc", "broken.pdf"), "wb") as f:
             f.write(b"not a pdf")
-        for p in shut + [num]:
+        for p in shut + [num, back]:
             os.chmod(p, 0)   # opening one of them would fail and be counted as unreadable
         led = os.path.join(t, "ledger.yaml")
         with open(led, "w", encoding="utf-8") as f:
             f.write(f'- bibtex_key: Author:1987\n  title: Notes on the arrival of waves\n  authors: ["Author, Cora"]\n  year: 1987\n  doi: null\n  arxiv_id: null\n  notes: "copy = {L}/refs/old paper.pdf"\n'.replace(L, "~/lib"))
+            f.write('- bibtex_key: Useful:1950\n  title: A useful old paper\n  authors: ["Useful, Fay"]\n  year: 1950\n  notes: "copy = ~/lib/journal/Referees/good.pdf"\n')
         rec = {"10.1000/walks.1": 0, "2101.00001": 0, "10.1000/film.2": 1, "2101.00002": 1}
         R = [{"id": 1, "metadata": {"titles": [{"title": T1}], "arxiv_eprints": [{"value": "2101.00001"}], "dois": [{"value": "10.1000/walks.1"}], "authors": [{"full_name": "Example, Ada"}], "publication_info": [{"journal_title": "J.Walks", "journal_volume": "3", "page_start": "14", "year": 2022}], "number_of_pages": 4}},
              {"id": 2, "metadata": {"titles": [{"title": T2}], "arxiv_eprints": [{"value": "2101.00002"}], "dois": [{"value": "10.1000/film.2"}], "authors": [{"full_name": "Person, Dan"}], "publication_info": [{"year": 2021}], "number_of_pages": 9}}]
@@ -799,7 +872,7 @@ def selftest():
             sent.append(urllib.parse.unquote_plus(url))
             return {"hits": {"hits": [R[n] for n in sorted({v for k, v in rec.items() if k in sent[-1]})]}} if "inspire" in url else {"message": {"items": []}}
 
-        cfg = Config({"roots": [L], "state_dir": os.path.join(t, "state"), "ledger": led, "copy_word": "copy", "literature_dirs": "books|refs", "figure_dirs": r"(^|/)figs(/|$)", "skip_dirs": "^never$", "file_seconds": 30,
+        cfg = Config({"roots": [L], "state_dir": os.path.join(t, "state"), "ledger": led, "copy_word": "copy", "literature_dirs": "books|refs", "figure_dirs": r"(^|/)figs(/|$)", "skip_dirs": "^never$", "file_seconds": 30, "page_out": "curriculum\\s*vitae|履歴書",
                       "name_out": {"any": "応募", "dirs": r"(?<![a-z])(cvs?|referees?|reply|applications?)(?![a-z])", "files": r"(?<![a-z])(cv|reply)(?![a-z])", "joined": r"CV(?![a-z])|Referee"}})
         cfg.home = t
         os.makedirs(os.path.join(L, "never"))
@@ -810,8 +883,12 @@ def selftest():
         W, C = ix["works"], ix["count"]
         got = lambda *q: find(W, list(q))  # noqa: E731
         everything = json.dumps(load(cfg.file("readings.json"), {}), ensure_ascii=False) + json.dumps(ix, ensure_ascii=False)
-        ok("a closed file leaves no trace but the count", C["closed by name"] == 9 and not any(os.path.relpath(p, L) in everything for p in shut))
+        ok("a closed file leaves no trace but the count", C["closed by name"] == 10 and not any(os.path.relpath(p, L) in everything for p in shut))
         ok("a closed file was not opened (they are unreadable here)", C.get("unreadable") == 1)
+        ok("a private paper with an ordinary name is dropped at page 1, and its duplicate too", C["closed by page 1"] == 2 and "Eve Other" not in everything and got("Eve") == [] and got("eve again") == [])
+        ok("a paper with a number of its own stays, whatever its title says", len(got("photon", "curriculum")) == 1)
+        ok("a heading spread out with blanks is seen", private_page(re.compile("履歴書"), "履 歴\u3000書") and not private_page(re.compile("履歴書"), "履歴現象"))
+        ok("a line in the ledger brings a closed file back, unopened", [(x["ledger"], x["copies"][0]["closed"]) for x in got("Useful", "1950")] == [("Useful:1950", True)])
         ok("a skipped folder is not even listed", "never" not in everything and C["listed"] == sum(1 for dp, _, fn in os.walk(L) for f in fn if "never" not in dp))
         w = got("curved", "walks", "Example")
         ok("one record for one paper, by title words and author in any order", len(w) == 1 and w[0]["key"] == "inspire:1")
@@ -852,8 +929,31 @@ def selftest():
         o = io.StringIO()
         with contextlib.redirect_stdout(o):
             search(cfg, ["Koopman", "1931"])
-        ok("nothing found says what was not looked at", "0 件" in o.getvalue() and "名で外した 9 個" in o.getvalue())
-        for p in shut + [num]:
+        ok("nothing found says what was not looked at", "0 件" in o.getvalue() and "外した 12 個" in o.getvalue())
+        cfg2 = Config(dict(cfg.d, page_out=cfg.d["page_out"] + "|on thin films"))
+        cfg2.home = t
+        os.utime(a2)
+        scan(cfg2, get=fake, say=log.append)
+        ix = load(cfg.file("index.json"), None)
+        W = ix["works"]
+        ok("a new word is tried again on the files read before, and only without a number", got("Writer", "films") == [] and ix["count"]["closed by page 1"] == 3 and len(got("photon", "curriculum")) == 1)
+        ok("a file with a new date and the same bytes keeps its place", any(c["path"] == a2 for x in got("curved", "walks", "Example") for c in x["copies"]) and ix["count"]["unreadable"] == 1)
+        with open(os.path.join(L, "journal", "walks clean.pdf"), "rb") as f:
+            print_of = hashlib.sha256(f.read()).hexdigest()
+
+        def lines(*rows):
+            with open(led, "w", encoding="utf-8") as f:
+                json.dump([{"bibtex_key": f"K:{i}", "notes": "copy = ~/lib/" + x} for i, x in enumerate(rows)], f)
+            o = io.StringIO()
+            with contextlib.redirect_stdout(o):
+                rc = copies(cfg2)
+            return rc, o.getvalue()
+
+        rc, told = lines(f"journal/walks clean.pdf (4 pages, sha256 {print_of})", f"journal/walks.pdf (4 pages, sha256 {'0' * 64})", "journal/Referees/good.pdf (4 pages)")
+        ok("copy lines: as recorded, written on since, kept closed", rc == 0 and "as recorded 1" in told and "written on since 1" in told and "not read here" in told)
+        rc, told = lines(f"old place/x.pdf (4 pages, sha256 {print_of})", f"journal/walks.pdf (9 pages, sha256 {'0' * 64})", "gone.pdf (4 pages)")
+        ok("copy lines: moved, another file, missing", rc == 1 and "MOVED" in told and "walks clean.pdf" in told and "OTHER" in told and "MISSING" in told)
+        for p in shut + [num, back]:
             os.chmod(p, 0o600)
     print("selftest:", f"FAIL {len(bad)}" if bad else "ALL PASS")
     return 1 if bad else 0
@@ -863,7 +963,7 @@ def main(argv):
     if argv[:1] == ["--selftest"]:
         return selftest()
     if argv[:1] == ["--child"]:
-        return child(*argv[1:5])
+        return child(*argv[1:6])
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], epilog="see the head of this file")
     ap.add_argument("--config", default=os.environ.get("LITERATURE_INDEX_CONFIG"), required=not os.environ.get("LITERATURE_INDEX_CONFIG"))
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -879,6 +979,7 @@ def main(argv):
         s.add_argument(k, required=True)
     s = sub.add_parser("check")
     s.add_argument("--cases", required=True)
+    sub.add_parser("copies")
     s = sub.add_parser("words")
     s.add_argument("--near", required=True)
     a = ap.parse_args(argv)
@@ -890,6 +991,8 @@ def main(argv):
         return search(cfg, a.query, a.n, a.open, a.path)
     if a.cmd == "check":
         return check(cfg, a.cases)
+    if a.cmd == "copies":
+        return copies(cfg)
     if a.cmd == "words":
         return near(cfg, a.near)
     rows, count = table(cfg, a.bib, a.shared, a.repo)

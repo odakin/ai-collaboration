@@ -10,7 +10,7 @@ fetch-literature.py で取った PDF (番号だけの名) を、 安全の検査
 ------
   shelve-literature.py inspect DIR            1 頁目の字・版の押印・頁数・PDF の属性の題を 1 本ずつ出す
   shelve-literature.py place --from DIR --names names.tsv --scan-log scan.txt --refs <repo の置き場>
-                             [--share <共有フォルダの中の dir> --title '<README の題>'] [--notes-root DIR] [--apply]
+                             [--share <共有フォルダの中の dir> --title '<README の題>'] [--notes-root DIR] [--index <索引の設定>] [--apply]
 
 names.tsv = 1 行 1 本、 tab で区切る: 取ったときの番号 (2101.00001v2・hep-th/0001001v1)、 置く名 (拡張子なし)、 使ったノート (--notes-root からの path。 空でもよい)。
 --apply が無ければ、 することを並べて終わる (何も置かない)。 置く前に全部を確かめ、 1 つでも合わなければ 1 本も置かない:
@@ -18,6 +18,7 @@ names.tsv = 1 行 1 本、 tab で区切る: 取ったときの番号 (2101.0000
   - --scan-log (downloaded-file-scan.py の出力、 何本でも) に、 その sha256 の「判定 = 要確認なし」 の行がある
   - 置く先に同じ名があれば中身が同じ (違えば止まる。 同じなら置き直さない)
   - --notes-root を付けたら、 使ったノートがそこに在り、 その論文の番号 (版を除く) が書いてある
+--index を付けると、 置いた後に手元の論文の索引 (literature-index.py) を数え直す = 置いた物がその場で引ける (環境変数 LITERATURE_INDEX_CONFIG でも渡せる)。
 共有フォルダの README.md は、 無ければ作り、 この道具が作った形 (表と「取り込みの検査の記録」 の節) なら行を足す。 別の形なら足さずに止まる。
 
 ⚠️ 確かめるのは人か agent = inspect の題と著者を、 頼んだ論文と照らす。 PDF の属性の題 (meta) は当てにしない: 原稿の雛形に残った
@@ -29,9 +30,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import pathlib
 import re
 import shutil
+import subprocess
 import sys
 
 HEAD = "| file basename | 番号と版 | 頁数 | 使ったノート | 出典 | sha256 の頭 |\n|---|---|---|---|---|---|\n"
@@ -155,6 +158,16 @@ def inspect(target):
             print("   " + " | ".join(lines[:9])[:330])
 
 
+def reindex(config, engine=None):
+    """Let the machine's paper index read what was just placed. A failure is told, never raised: the files are in place."""
+    engine = engine or pathlib.Path(__file__).resolve().with_name("literature-index.py")
+    r = subprocess.run([sys.executable, str(engine), "--config", str(config), "scan"], capture_output=True, text=True)
+    line = ((r.stdout if r.returncode == 0 else r.stderr).strip().splitlines() or ["(出力なし)"])[-1]
+    ok = r.returncode == 0 and "another scan" not in line
+    print(("索引に載せた: " if ok else "⚠️ 索引にまだ載っていない (次の数え直しで載る): ") + line)
+    return ok
+
+
 def selftest():
     import tempfile
     ok = True
@@ -203,6 +216,8 @@ def selftest():
         check("取った後に変わった file は止まる", any("中身と違う" in b for b in plan(src, two, scan, refs)[1]))
         check("記録に無い番号は止まる", any("記録が無い" in b for b in plan(src, [("2101.99999v1", "x", "")], scan, refs)[1]))
         check("別の形の README には足さない", readme_text("# 手で書いた一覧\n", "題", jobs) is None)
+        (t / "engine.py").write_text("import sys; print(' '.join(sys.argv[1:])); sys.exit(sys.argv[2] == 'bad')", encoding="utf-8")
+        check("置いた後に索引を数え直し、 失敗しても落ちない", reindex("c.json", t / "engine.py") and not reindex("bad", t / "engine.py"))
     for text, want in (("x\narXiv:2101.00001v2  [hep-th]  1 Jan 2021\ny", True), ("arXiv:hep-th/0001001v4  1 May 1999", True),
                        ("see arXiv:2101.00001 and the 12 papers", False), ("arXiv:hep-th/0001001 (published 1999)", False)):
         check(f"版の押印を読む・本文の番号は押印と読まない: {text.strip()[:36]!r}", bool(STAMP.search(text)) == want)
@@ -224,6 +239,7 @@ def main(argv=None):
     a2.add_argument("--share")
     a2.add_argument("--title", default="文献の写し")
     a2.add_argument("--notes-root")
+    a2.add_argument("--index", default=os.environ.get("LITERATURE_INDEX_CONFIG"))
     a2.add_argument("--apply", action="store_true")
     a = ap.parse_args(argv)
     if a.selftest:
@@ -250,6 +266,8 @@ def main(argv=None):
         return 0
     done = place(jobs, a.refs, a.share, a.title)
     print(f"置いた: {a.refs} に {done['refs']} 本" + (f"、 {a.share} に {done['share']} 本" if a.share else "") + f" (もう在ったものは数えない、 全部で {len(jobs)} 本)")
+    if a.index:
+        reindex(a.index)
     return 0
 
 
