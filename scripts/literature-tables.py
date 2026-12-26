@@ -300,8 +300,16 @@ def read_facts(path, page, letter):
     r["wide"] = all(x.width > x.height * 1.05 for x in box)
     r["thin"] = sum(len(d[i].get_text()) for i in range(min(len(d), 12))) / min(len(d), 12) < 1500
     some = range(min(len(d), 12))   # slides printed on upright pages: hardly any words on them, and no page-wide image as in a scan
-    r["sparse"] = len(d) >= 4 and sum(len("".join(d[i].get_text().split())) for i in some) < 800 * len(some) and 2 * sum(any(fitz.Rect(x["bbox"]).get_area() > 0.6 * d[i].rect.get_area() for x in d[i].get_image_info()) for i in some) < len(some)
+    r["sparse"] = len(d) >= 4 and sum(len("".join(d[i].get_text().split())) for i in some) < 800 * len(some) and 2 * sum(any((x["bbox"][2] - x["bbox"][0]) * (x["bbox"][3] - x["bbox"][1]) > 0.6 * d[i].rect.width * d[i].rect.height for x in d[i].get_image_info()) for i in some) < len(some)
     r["margin"] = " ".join("".join(x["text"] for x in l["spans"]) for b in d[0].get_text("dict")["blocks"] for l in b.get("lines", []) if abs(l["dir"][1]) > 0.9) if "arxiv" in raw[0].lower().replace(" ", "") else ""
+    spans = [(round(x["size"], 1), x["text"]) for i in range(min(2, len(d))) for b in d[i].get_text("dict")["blocks"] for l in b.get("lines", []) for x in l["spans"] if x["text"].strip()]
+    n, half, body = sum(len(t) for _, t in spans), 0, 0
+    for size, t in sorted(spans):
+        half += len(t)
+        if half * 2 >= n:
+            body = size
+            break
+    r["big"] = " ".join(t for size, t in spans if size > 1.1 * body)[:4000]
     r["edge"] = " ".join(w[4] for i in range(min(2, len(d))) for w in d[i].get_text("words") if not d[i].rect.height * 0.09 < (w[1] + w[3]) / 2 - d[i].rect.y0 < d[i].rect.height * 0.92)
     return derive(r, page, letter)
 
@@ -344,7 +352,7 @@ import Vision
 import CoreGraphics
 while let line = readLine() {
     let p = line.components(separatedBy: "\t")
-    var text = "", edge = ""
+    var text = "", edge = "", big = ""
     if p.count == 2, let n = Int(p[1]), let d = CGPDFDocument(URL(fileURLWithPath: p[0]) as CFURL), let g = d.page(at: n) {
         let b = g.getBoxRect(.cropBox), turn = abs(g.rotationAngle) % 180 == 90
         let w0 = turn ? b.height : b.width, h0 = turn ? b.width : b.height
@@ -362,10 +370,12 @@ while let line = readLine() {
                 try? VNImageRequestHandler(cgImage: i, options: [:]).perform([q])
                 text = (q.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
                 edge = (q.results ?? []).filter { $0.boundingBox.midY > 0.91 || $0.boundingBox.midY < 0.08 }.compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+                let tall = (q.results ?? []).map { $0.boundingBox.height }.sorted()
+                if !tall.isEmpty { big = (q.results ?? []).filter { $0.boundingBox.height > 1.2 * tall[tall.count / 2] }.compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ") }
             }
         }
     }
-    let o = try! JSONSerialization.data(withJSONObject: ["path": p[0], "page": p.count == 2 ? p[1] : "", "text": text, "edge": edge])
+    let o = try! JSONSerialization.data(withJSONObject: ["path": p[0], "page": p.count == 2 ? p[1] : "", "text": text, "edge": edge, "big": big])
     print(String(data: o, encoding: .utf8)!); fflush(stdout)
 }
 """
@@ -411,6 +421,7 @@ def recognise(cfg, facts, say=lambda *_: None):
             if n <= 2:
                 f["ocr"][n - 1] = r["text"]
                 f["ocr_edge"] = f.get("ocr_edge", "") + " " + r["edge"]
+                f["ocr_big"] = f.get("ocr_big", "") + " " + r["big"]
             if n == f["pages"]:
                 f["ocr_end"] = r["text"]
     say(f"{len(paths)} files read as images, {time.time() - t0:.0f} s")
@@ -625,7 +636,7 @@ def length(b):
     return b["pages"], False
 
 
-def short_of(f, b, stamp=False):
+def short_of(f, b, stamp=False):   # tells a piece from a whole
     """Only a piece of the work. A database often counts the pages of another version, so without a printed range the bar is low."""
     n, sure = length(b)
     return bool(n) and (f["pages"] * 2 < n if sure and not stamp else f["pages"] * 8 < n or f["pages"] == 1 and n > 2)
@@ -637,6 +648,12 @@ def own_header(f, b):
     if any(squash(i) in e for i in b["doi"]):
         return True
     return any(p["j"] and p["v"].lstrip("0") in d and re.search("[a-z]*?".join(re.escape(x) for x in re.findall(r"[a-z]{2,}", fold(p["j"]))) or "-", e) for p in b["pubs"])
+
+
+def is_about(f, b):
+    """The file is that work and does not only name it: the title stands in larger letters than the text, or the edge of the page names the work."""
+    big = squash(f.get("big", "") + " " + f.get("ocr_big", ""))
+    return own_header(f, b) or any(on_page(t, big) >= 0.6 for t in b["titles"])
 
 
 def nearly(f, b):
@@ -652,11 +669,11 @@ def printed(p, b, digits):
     return bool(v and n and y.isdigit()) and (v in digits or garbled) and (n in digits or p["p"].isdigit() and str(int(n) + 1) in digits) and any(str(int(y) + k) in digits for k in (0, -1, 1))
 
 
-def judge(f, bib, hints=(), strict=False):
+def judge(f, bib, hints=()):
     """("work", record, version, how) | ("not", kind) | ("eye", why) | ("undecided", why)."""
     if f.get("bad"):
         return "undecided", f["bad"]
-    got = None
+    got, named = None, False
     if f["stamp"]:
         b = bib.get(f["stamp"][0])
         if b and matches(f, b, True):
@@ -665,6 +682,9 @@ def judge(f, bib, hints=(), strict=False):
         for i in f["dois"]:
             b = bib.get(i)
             if b and matches(f, b, any(printed(p, b, set(f["digits"])) for p in b["pubs"])):
+                if not is_about(f, b):
+                    named = True
+                    continue
                 if f["pages"] <= 2 and not length(b)[0] or f["tall"] > 1300:
                     return "eye", "a DOI on one or two pages, or a poster"
                 got = ("work", b, "part" if short_of(f, b) else "published", "doi")
@@ -674,6 +694,9 @@ def judge(f, bib, hints=(), strict=False):
         for i in hints:
             b = bib.get(i)
             if b and (matches(f, b) or nearly(f, b)) and any(printed(p, b, d) for p in b["pubs"]):
+                if not is_about(f, b):
+                    named = True
+                    continue
                 got = ("work", b, "part" if short_of(f, b) else "published", "jref")
                 break
     if not got:
@@ -686,16 +709,16 @@ def judge(f, bib, hints=(), strict=False):
         return "eye", "a page or two that name a paper, without the paper's own header"
     if got and got[3] in ("doi", "jref") and f.get("sparse"):
         return "eye", "a mark, but hardly any words on the pages"
-    if strict and got and got[3] == "jref" and not own_header(f, got[1]):
-        return "eye", "volume, page and year stand in the text, not in a header"
     if f["form"] == "wide":
-        return ("eye", "wide pages, with a mark") if got else ("undecided", "wide pages")
+        return ("eye", "wide pages, with a mark") if got or named else ("undecided", "wide pages")
     if f["form"]:
-        return ("eye", "the form of a letter, slides or a figure, with a mark") if got else ("not", f["form"])
+        return ("eye", "the form of a letter, slides or a figure, with a mark") if got or named else ("not", f["form"])
     if got and got[3] != "stamp" and (f["under_review"] or f["lines"]):
         return "eye", "a printed mark, but the pages of a manuscript under review"
     if got:
         return got
+    if named:
+        return "eye", "names a work, but neither in larger letters nor at the edge of the page"
     return "undecided", "no mark on the pages" if f["text"] == "t" else "no text layer"
 
 
@@ -1301,7 +1324,7 @@ def from_name(name):
 
 # ---------------------------------------------------------------- once a day: what this machine sees
 
-RULES = 5   # raise it when judging changes: what was left undecided is then read again
+RULES = 6   # raise it when judging changes: what was left undecided is then read again
 
 
 def not_papers(cfg):
@@ -1350,7 +1373,7 @@ class Sight:
     def __init__(self, cfg, day, say=lambda *_: None, call=None, listing=None):
         self.cfg, self.day, self.say, self.listing = cfg, day, say, listing
         self.box, self.prints, self.stores, self.own, self.open = Box(cfg, call), Prints(cfg), {}, {}, []
-        self.found, self.fixes, self.silent = [], {}, False
+        self.found, self.fixes, self.silent, self.faults = [], {}, False, collections.Counter()
 
     def look(self, again=False):
         """Ask Dropbox and origin. Asked again after a push that came too late: an old answer could undo what another machine wrote."""
@@ -1450,7 +1473,10 @@ class Sight:
             if not f.get("bad") and f["fp"] != fp:   # changed since it was listed: tomorrow
                 tally["changed meanwhile"] += 1
                 continue
-            v = judge(f, bib, hint[fp], strict=True)
+            if f.get("bad") in ("AttributeError", "TypeError", "KeyError", "NameError", "IndexError"):   # this tool's own fault, not the file's
+                self.faults[f["bad"]] += 1
+                continue
+            v = judge(f, bib, hint[fp])
             tally[v[0]] += 1
             if v[0] == "work":
                 self.found.append((v[1], f, v[2], v[3]))
@@ -1666,7 +1692,7 @@ def update(cfg, day, places=False, daily=False, cloud=30, say=print, call=None, 
             else:
                 s.near()
                 s.read(t, cloud, get)
-            trouble = publish(cfg, s, say)
+            trouble = publish(cfg, s, say) + [f"the tool itself failed on {n} files ({k})" for k, n in s.faults.items()]
         except OSError as e:
             trouble = [str(e) or type(e).__name__]
         if not trouble or not trouble[0].startswith("not "):
@@ -2043,6 +2069,7 @@ def selftest():
             "jref": pdf("a/person1961.pdf", [(9, "J. FILMS  VOLUME 12, NUMBER 3  MARCH 1961"), (16, T2), (10, "Dan Person"), (9, "345")]),
             "part": pdf("a/first page.pdf", [(9, "J. WALKS 3, 14 (2022)"), (16, T1), (10, "X. AuthorA"), (9, "doi: 10.1000/walks.1, one page of the six")], 2),
             "list": pdf("a/reading.pdf", [(16, "To read"), (10, "on walks:"), (9, "."), (9, "X. AuthorA, " + T1), (9, "J. Walks 3, 14 (2022), doi: 10.1000/walks.1")], 1),
+            "plan": pdf("a/what next.pdf", [(16, "What to do next?"), (10, "X. AuthorA"), (9, "Recent work: " + T1), (9, "J. Walks 3, 14 (2022), doi: 10.1000/walks.1")], 8),
             "report": pdf("a/notes on it.pdf", [(16, "Reading: " + T1), (10, "X. AuthorA wrote arXiv:2101.00001v2, and this explains it")], 20),
             "photo talk": pdf("a/evening talk.pdf", [(1, " ")], 30, wide=True, dense=False),
             "upright talk": pdf("a/slides printed upright.pdf", [(24, T3), (12, "Ivo Rod"), (12, "J. Rods 7 (1955) 88")], 20, dense=False),
@@ -2075,6 +2102,7 @@ def selftest():
         ok("the stamp, a printed DOI, and journal + volume + page + year each let a file in", brief["stamp"] == ("work", "arXiv v2", "stamp") and brief["doi"] == ("work", "published", "doi") and brief["jref"] == ("work", "published", "jref"))
         ok("a piece of a paper is called a piece", brief["part"] == ("work", "part", "doi"))
         ok("a page that lists a paper is not a piece of it; a text that cites arXiv's number has no stamp", brief["list"][0] == "eye" and brief["report"][0] == "undecided")
+        ok("nor is a plan by the same author that lists the paper", brief["plan"][0] == "eye")
         ok("wide pages are never entered by the machine", brief["photo talk"][0] in ("undecided", "not") and brief["dense wide"][0] == "eye")
         ok("nor pages with hardly any words, unless they are stamped", brief["upright talk"][0] == "eye")
         ok("a letter and slides that carry the paper's DOI are left to an eye", brief["letter"][0] == brief["slides"][0] == "eye")
@@ -2090,11 +2118,11 @@ def selftest():
         if recogniser(cfg):
             d = fitz.open(files["jref"])
             g = fitz.open()
-            for n in range(2):
+            for n in range(5):
                 g.new_page().insert_image(g[n].rect, pixmap=d[n].get_pixmap(dpi=200))
             g.save(os.path.join(t, "scan.pdf"))
             f = read_all(cfg, [os.path.join(t, "scan.pdf")])
-            ok("a scan without a text layer is read as an image", judge(f[0], bib, ["10.1000/film.2"])[0] == "undecided" and judge(recognise(cfg, f)[0], bib, ["10.1000/film.2"])[0] == "work")
+            ok("a scan without a text layer is read as an image", not f[0].get("bad") and not f[0]["sparse"] and judge(f[0], bib, ["10.1000/film.2"])[0] == "undecided" and judge(recognise(cfg, f)[0], bib, ["10.1000/film.2"])[0] == "work")
         ok("a figure is a figure, and a file that only cites a number is not that paper", brief["figure"] == ("not", "fig") and brief["mention"][0] == "undecided")
         ok("only numbers were sent out", sent and not re.search("Walks|Person|Rod,|lattice|film(?!\\.2)", " ".join(re.sub(r"10\.1000/\S+", "", s) for s in sent)))
         os.makedirs(os.path.join(t, "down"))
@@ -2112,8 +2140,8 @@ def selftest():
         n = tb.write()
         ok("the tables pass their own rules", n > 5 and problems(Tables(cfg.library), cfg) == [])
         ok("one line for one work, whatever number led to it", [r["key"] for r in table(os.path.join(cfg.library, "works.tsv"))] == ["arXiv:2101.00001", "arXiv:2202.00002", "doi:10.1000/film.2", "doi:10.1000/rods.7"])
-        ok("the counts say how many wait, and what the name closed", [int(tb.counts["dropbox"][k]) for k in COLUMNS["counts"][1:]] == [26, 11, 0, 14, 0, 1])
-        ok("what waits stands in the queue without a name, those without any copy first", [q[0] for q in queue] == sorted(q[0] for q in queue) and len(queue) == 14 and all(re.fullmatch("[0-9a-f]{16}", q[2]) for q in queue))
+        ok("the counts say how many wait, and what the name closed", [int(tb.counts["dropbox"][k]) for k in COLUMNS["counts"][1:]] == [27, 11, 0, 15, 0, 1])
+        ok("what waits stands in the queue without a name, those without any copy first", [q[0] for q in queue] == sorted(q[0] for q in queue) and len(queue) == 15 and all(re.fullmatch("[0-9a-f]{16}", q[2]) for q in queue))
         every = "".join(open(p, encoding="utf-8").read() for p in glob.glob(os.path.join(cfg.library, "**", "*"), recursive=True) if os.path.isfile(p) and not p.endswith("search.py"))
         ok("nothing that is not a work is named in the tables", not re.search("draft|one.pdf|talk|plot|other.pdf|ms.pdf|応募|Quill|Something else", every))
         again = Tables(cfg.library)
@@ -2133,7 +2161,7 @@ def selftest():
         ok("found by the twelfth author and a year one off, the published copy first", "手元の論文 1 件" in a and a.index("出版版") < a.index("arXiv v2") and "この機械に実体" in a)
         ok("found by number and by words of the title", "J.Films 12 345" in asked("10.1000/film.2") and "J.Films 12 345" in asked("magnetic", "film"))
         ok("a place that only one machine has is named with the machine", "First の down/x.pdf" in asked("Person", "1961"))
-        ok("nothing found is not 'not here'", "とは言えない" in asked("Koopman", "1931") and "未判定 14 個" in asked("Koopman", "1931"))
+        ok("nothing found is not 'not here'", "とは言えない" in asked("Koopman", "1931") and "未判定 15 個" in asked("Koopman", "1931"))
         ok("search.py answers alone, with the standard library", asked("magnetic", "film", script=True) == asked("magnetic", "film"))
         first = mirror(cfg, queue)
         ok("the copy in Dropbox has the same files and answers the same", first > 5 and same_as_mirror(cfg)[0] == 0 and mirror(cfg, queue) == 0 and subprocess.run([sys.executable, "-I", os.path.join(cfg.mirror, "search.py"), "magnetic", "film"], capture_output=True, text=True, check=False, env={"HOME": t, "PATH": os.environ["PATH"]}).stdout == asked("magnetic", "film"))
