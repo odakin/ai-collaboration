@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""paper-library.py — Tables of the published papers and books that are on one's machines: what each is, which file is a copy of it, and where the files are. Every machine and repository asks the same tables. --selftest.
+"""literature-tables.py — Tables of the published papers and books that are on one's machines: what each is, which file is a copy of it, and where the files are. Every machine and repository asks the same tables. --selftest.
 
 Why: an index inside one machine answers nothing elsewhere, and a list of files to keep out always has holes. Here a file
 enters only if a mark of publication is in the file itself (arXiv's stamp; a printed DOI; journal, volume, page and year; an
 ISBN) and the work that this mark names has the title and an author that page 1 shows. So the tables can sit in a repository.
 
-    paper-library.py --config C judge FILE ...          what the tool sees in a file (nothing is written)
-    paper-library.py --config C seed --list F ...       first filling from a list of files (path, tab, number to try)
-    paper-library.py --config C search WORD ...         every word, any order; a year matches one year either side; --open, --path
-    paper-library.py --config C verify                  the rules that hold before every commit
+    literature-tables.py --config C judge FILE ...          what the tool sees in a file (nothing is written)
+    literature-tables.py --config C update [--daily]        look at Dropbox, the repositories and this machine, read what is new, push
+    literature-tables.py --config C look; settle FILE   pages that wait for an eye; what the eye or the owner decided
+    literature-tables.py --config C seed --list F ...       first filling from a list of files (path, tab, number to try)
+    literature-tables.py --config C search WORD ...         every word, any order; a year matches one year either side; --open, --path
+    literature-tables.py --config C verify                  the rules that hold before every commit
 
 Tables (tab-separated, sorted by key, one line per fact; `-` is an empty field):
     works.tsv    key ids year authors title venue kind src     one line per work; key = arXiv:, doi:, isbn:, inspire:, else x:
@@ -30,18 +32,22 @@ from __future__ import annotations
 import argparse
 import collections
 import datetime as dt
+import fcntl
 import glob
 import hashlib
 import html
 import json
 import os
+import random
 import re
+import shutil
 import site
 import subprocess
 import sys
 import tempfile
 import time
 import unicodedata
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -72,8 +78,8 @@ def table(path):
 
 def machine_id():
     """The same machine always gives the same id, and it is computed each time: a home folder copied to a new machine does not carry it."""
-    if os.environ.get("PAPER_LIBRARY_MACHINE"):
-        return os.environ["PAPER_LIBRARY_MACHINE"]
+    if os.environ.get("LITERATURE_TABLES_MACHINE"):
+        return os.environ["LITERATURE_TABLES_MACHINE"]
     try:
         t = subprocess.run(["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"], capture_output=True, text=True, check=False).stdout
         t = re.search(r'"IOPlatformUUID" = "([^"]+)"', t).group(1)
@@ -211,7 +217,7 @@ class Config:
         self.home = os.path.expanduser("~")
         p = lambda k, v="": os.path.expanduser(d.get(k) or v) or None  # noqa: E731
         self.library, self.mirror = p("library"), p("library_mirror")
-        self.state = p("library_state", "~/.local/share/paper-library")
+        self.state = p("library_state", "~/.local/share/literature-tables")
         rx = lambda v, f=re.I: re.compile(v, f) if v else None  # noqa: E731
         n = d.get("name_out", {})
         self.any, self.dirs, self.files, self.joined = rx(n.get("any")), rx(n.get("dirs")), rx(n.get("files")), rx(n.get("joined"), 0)
@@ -237,11 +243,11 @@ class Config:
 
 OLD = r"(?:hep-(?:th|ph|ex|lat)|gr-qc|astro-ph|quant-ph|cond-mat|math-ph|math|nucl-(?:th|ex)|physics|nlin|q-alg|alg-geom|solv-int|patt-sol|chao-dyn|dg-ga|funct-an|cs|stat|q-bio|q-fin)"
 STAMP = re.compile(r"arXiv:\s*(\d{4}\.\d{4,5}|" + OLD + r"(?:\.[A-Za-z]{2})?/\d{7})\s*(v\d+)", re.I)
+DATED = re.compile(STAMP.pattern + r"\s*(?:\[[^\]]{2,20}\]\s*)?\d{1,2}\s+[A-Z][a-z]{2}\s+\d{4}", re.I)
 DOI = re.compile(r"10\.\d{4,9}/[^\s\"<>|,;]+", re.I)
 PII = re.compile(r"(S?\d{4}-\d{3}[\dX]\(\d{2}\)\d{5}-[\dA-Z])(?![A-Za-z\d])", re.I)
 ISBN = re.compile(r"ISBN(?:-1[03])?:?\s*((?:97[89][- ]?)?\d[\d\- ]{8,14}[\dX])", re.I)
 ASTRO = re.compile(r"Astronomy\s*(?:&|and)\s*Astrophysics|A\s*&\s*A|will be inserted by hand later", re.I)
-FULL = re.compile(r"arXiv:\s*\S+?\s*v\d+\s*\[[\w.\-]+\]\s*\d+\s+\w{3}\s+\d{4}")
 NO_WORK = re.compile(r"(?:editorial board|(?:front|back) ?matter|(?:table of )?contents|(?:author|subject|cumulative|list of).{0,12}index|(?:front |back |inside )*cover|masthead|title page|announcements?|calendar|instructions .*|list of reviewers|publisher.s note)\W*", re.I)
 ACCENT = re.compile(r"\\[`'^\"~=.uvHcdbkr]\s*\{?\\?([A-Za-z])\}?")
 
@@ -293,6 +299,10 @@ def read_facts(path, page, letter):
     r["marks"] = sum(1 for i in range(min(len(d), 400)) for a in (d[i].annots() or []) if a.type[1] not in ("Link", "Widget", "Popup"))
     r["wide"] = all(x.width > x.height * 1.05 for x in box)
     r["thin"] = sum(len(d[i].get_text()) for i in range(min(len(d), 12))) / min(len(d), 12) < 1500
+    some = range(min(len(d), 12))   # slides printed on upright pages: hardly any words on them, and no page-wide image as in a scan
+    r["sparse"] = len(d) >= 4 and sum(len("".join(d[i].get_text().split())) for i in some) < 800 * len(some) and 2 * sum(any(fitz.Rect(x["bbox"]).get_area() > 0.6 * d[i].rect.get_area() for x in d[i].get_image_info()) for i in some) < len(some)
+    r["margin"] = " ".join("".join(x["text"] for x in l["spans"]) for b in d[0].get_text("dict")["blocks"] for l in b.get("lines", []) if abs(l["dir"][1]) > 0.9) if "arxiv" in raw[0].lower().replace(" ", "") else ""
+    r["edge"] = " ".join(w[4] for i in range(min(2, len(d))) for w in d[i].get_text("words") if not d[i].rect.height * 0.09 < (w[1] + w[3]) / 2 - d[i].rect.y0 < d[i].rect.height * 0.92)
     return derive(r, page, letter)
 
 
@@ -300,7 +310,7 @@ def derive(r, page, letter):
     """What the text of pages 1-3, of the last page and of the front matter says."""
     raw, end, front = [x + "\n" + y for x, y in zip(r["raw"][:-2], (r.get("ocr") or []) + [""] * 3)], r["raw"][-2] + "\n" + (r.get("ocr_end") or ""), r["raw"][-1]
     one, two = " ".join(raw[0].split()), " ".join(raw[:2])
-    form, m = "", STAMP.search(one)
+    form, m = "", STAMP.search(r.get("margin", "")) or DATED.search(one)   # a number without a date in the running text is a citation
     if letter and letter.search(nfc(raw[0])):
         form = "private"
     elif page:
@@ -310,8 +320,8 @@ def derive(r, page, letter):
             form = "private"
             break
     read = r["text"] == "t" or len("".join("".join(raw).split())) > 200
-    if not form and r["wide"] and r["thin"] and read:
-        form = "slide"
+    if not form and r["wide"]:   # a book copied two pages at a time is wide as well: an eye tells them apart
+        form = "slide" if r["thin"] and read else "wide"
     if not form and r["pages"] == 1 and read and sum(1 for x in raw[0].split("\n") if len(re.findall(r"[A-Za-z]{2,}", x)) >= 5) < 3 and not re.search(r"[\u3040-\u9fff]{20}", one):
         form = "fig"
     nums, run = [int(x) for x in re.findall(r"(?m)^\s*(\d{1,3})\s*$", raw[0])], 0
@@ -319,7 +329,7 @@ def derive(r, page, letter):
         run += x == run + 1
     clean = lambda x: x.rstrip(").]}'’”*").lower()  # noqa: E731
     dois = [clean(x) for x in DOI.findall(" ".join(two.split()))] + ["10.1016/" + x.lower() for x in PII.findall(two)]
-    r.update(form=form, stamp=(m.group(1).lower(), m.group(2).lower()) if m else None, full=bool(FULL.search(one)), dois=list(dict.fromkeys(dois))[:6],
+    r.update(form=form, stamp=(m.group(1).lower(), m.group(2).lower()) if m else None, dois=list(dict.fromkeys(dois))[:6],
              isbns=list(dict.fromkeys(re.sub(r"[^\dX]", "", x.upper()) for x in ISBN.findall(" ".join(raw) + " " + front + " " + end)))[:4],
              squash=squash(" ".join(raw))[:30000], digits=sorted({x.lstrip("0") for x in re.findall(r"\d+", two)})[:4000], lines=run >= 25,
              under_review=bool(re.search(r"under (?:peer )?review\b|for peer review|submitted for review|uncorrected proof", one[:600], re.I) or re.search(r"(?m)^\s*for (?:peer )?review\s*$", raw[0], re.I)))
@@ -334,7 +344,7 @@ import Vision
 import CoreGraphics
 while let line = readLine() {
     let p = line.components(separatedBy: "\t")
-    var text = ""
+    var text = "", edge = ""
     if p.count == 2, let n = Int(p[1]), let d = CGPDFDocument(URL(fileURLWithPath: p[0]) as CFURL), let g = d.page(at: n) {
         let b = g.getBoxRect(.cropBox), turn = abs(g.rotationAngle) % 180 == 90
         let w0 = turn ? b.height : b.width, h0 = turn ? b.width : b.height
@@ -351,10 +361,11 @@ while let line = readLine() {
                 q.recognitionLanguages = ["en-US", "ja-JP", "de-DE", "fr-FR"]
                 try? VNImageRequestHandler(cgImage: i, options: [:]).perform([q])
                 text = (q.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+                edge = (q.results ?? []).filter { $0.boundingBox.midY > 0.91 || $0.boundingBox.midY < 0.08 }.compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
             }
         }
     }
-    let o = try! JSONSerialization.data(withJSONObject: ["path": p[0], "page": p.count == 2 ? p[1] : "", "text": text])
+    let o = try! JSONSerialization.data(withJSONObject: ["path": p[0], "page": p.count == 2 ? p[1] : "", "text": text, "edge": edge])
     print(String(data: o, encoding: .utf8)!); fflush(stdout)
 }
 """
@@ -399,6 +410,7 @@ def recognise(cfg, facts, say=lambda *_: None):
             f.setdefault("ocr", ["", "", ""])
             if n <= 2:
                 f["ocr"][n - 1] = r["text"]
+                f["ocr_edge"] = f.get("ocr_edge", "") + " " + r["edge"]
             if n == f["pages"]:
                 f["ocr_end"] = r["text"]
     say(f"{len(paths)} files read as images, {time.time() - t0:.0f} s")
@@ -487,7 +499,7 @@ KIND = {"book": "book", "thesis": "thesis", "proceedings": "proceedings", "notes
 def fetch(url):
     for k in range(4):
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "paper-library"}), timeout=60) as r:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "literature-tables"}), timeout=60) as r:
                 b = r.read().decode("utf-8", "replace")
                 return b if b.lstrip().startswith("<") else json.loads(b)
         except Exception:
@@ -619,6 +631,14 @@ def short_of(f, b, stamp=False):
     return bool(n) and (f["pages"] * 2 < n if sure and not stamp else f["pages"] * 8 < n or f["pages"] == 1 and n > 2)
 
 
+def own_header(f, b):
+    """The top or the bottom edge of the page names this very work: its DOI, or its journal and volume."""
+    e, d = squash(f.get("edge", "") + " " + f.get("ocr_edge", "")), set(re.findall(r"\d+", f.get("edge", "") + " " + f.get("ocr_edge", "")))
+    if any(squash(i) in e for i in b["doi"]):
+        return True
+    return any(p["j"] and p["v"].lstrip("0") in d and re.search("[a-z]*?".join(re.escape(x) for x in re.findall(r"[a-z]{2,}", fold(p["j"]))) or "-", e) for p in b["pubs"])
+
+
 def nearly(f, b):
     """Half of the title and every author: enough beside a printed volume, page and year (symbols and old type are lost in the text)."""
     who = [a for a in (surname(x) for x in b["authors"]) if len(a) > 2]
@@ -632,14 +652,14 @@ def printed(p, b, digits):
     return bool(v and n and y.isdigit()) and (v in digits or garbled) and (n in digits or p["p"].isdigit() and str(int(n) + 1) in digits) and any(str(int(y) + k) in digits for k in (0, -1, 1))
 
 
-def judge(f, bib, hints=()):
+def judge(f, bib, hints=(), strict=False):
     """("work", record, version, how) | ("not", kind) | ("eye", why) | ("undecided", why)."""
     if f.get("bad"):
         return "undecided", f["bad"]
     got = None
     if f["stamp"]:
         b = bib.get(f["stamp"][0])
-        if b and matches(f, b, f["full"]):
+        if b and matches(f, b, True):
             got = ("work", b, "part" if short_of(f, b, True) else "arXiv " + f["stamp"][1], "stamp")
     if not got:
         for i in f["dois"]:
@@ -662,6 +682,14 @@ def judge(f, bib, hints=()):
             if b and matches(f, b) and set(b["isbn"]) & set(f["isbns"]):
                 got = ("work", b, "published", "isbn")
                 break
+    if got and got[2] == "part" and got[3] != "stamp" and not own_header(f, got[1]):
+        return "eye", "a page or two that name a paper, without the paper's own header"
+    if got and got[3] in ("doi", "jref") and f.get("sparse"):
+        return "eye", "a mark, but hardly any words on the pages"
+    if strict and got and got[3] == "jref" and not own_header(f, got[1]):
+        return "eye", "volume, page and year stand in the text, not in a header"
+    if f["form"] == "wide":
+        return ("eye", "wide pages, with a mark") if got else ("undecided", "wide pages")
     if f["form"]:
         return ("eye", "the form of a letter, slides or a figure, with a mark") if got else ("not", f["form"])
     if got and got[3] != "stamp" and (f["under_review"] or f["lines"]):
@@ -774,7 +802,7 @@ def search_script():
     with open(os.path.abspath(__file__), encoding="utf-8") as f:
         t = f.read()
     a, b = t.index("# >>> search"), t.index("# <<< search")
-    return ('#!/usr/bin/env python3\n"""Search the tables beside this file: python3 search.py WORD ... (every word, any order; --open, --path, -n N). Written by paper-library.py; do not edit."""\n'
+    return ('#!/usr/bin/env python3\n"""Search the tables beside this file: python3 search.py WORD ... (every word, any order; --open, --path, -n N). Written by literature-tables.py; do not edit."""\n'
             "import argparse\nimport glob\nimport hashlib\nimport os\nimport re\nimport subprocess\nimport sys\nimport unicodedata\n\n" + t[a:b] + '\n\nif __name__ == "__main__":\n    raise SystemExit(search_main(sys.argv[1:], os.path.dirname(os.path.abspath(__file__))))\n')
 
 
@@ -872,6 +900,12 @@ def tracked(folder):
     return [p for p in git(folder, "ls-tree", "-r", "-z", "--name-only", head).split("\0") if is_paper_file(p)]
 
 
+def blobs(folder):
+    """[(blob, path)] of the papers that the default branch of origin holds."""
+    head = git(folder, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").strip() or "origin/main"
+    return [(m[2], p) for m, p in ((x.split("\t")[0].split(), x.split("\t", 1)[1]) for x in git(folder, "ls-tree", "-r", "-z", head).split("\0") if "\t" in x) if is_paper_file(p)]
+
+
 def github_of(cfg):
     memo = {}
 
@@ -903,6 +937,24 @@ class Prints:
             with open(path, "rb") as f:
                 self.d[k] = [s.st_size, int(s.st_mtime), content_hash(f.read())[:16]]
         return self.d[k][2]
+
+    def blob(self, folder, sha, path):
+        """Of a file in a repository, from what git holds; of an encrypted one, from the open file beside it; None where that is locked."""
+        k = "git:" + sha[:24]
+        if k not in self.d:
+            b = subprocess.run(["git", "-C", folder, "cat-file", "blob", sha], capture_output=True, check=False).stdout
+            if b.startswith(b"\0GITCRYPT"):
+                try:
+                    with open(os.path.join(folder, path), "rb") as f:
+                        b = f.read()
+                except OSError:
+                    return None
+                if b.startswith(b"\0GITCRYPT"):
+                    return None
+            if not b:
+                return None
+            self.d[k] = content_hash(b)[:16]
+        return self.d[k]
 
     def save(self):
         os.makedirs(os.path.dirname(self.file), mode=0o700, exist_ok=True)
@@ -985,6 +1037,7 @@ def seed(cfg, listfile, listing, bibfile, day, say=print, get=fetch):
     with open(bibfile, "w", encoding="utf-8") as f:
         json.dump(bib, f, ensure_ascii=False)
     t, tally, queue = Tables(cfg.library), collections.Counter(), []
+    say_no, seen = {}, load(os.path.join(cfg.state, "read.json"), {})
     for f in facts:
         k = hints[key_of[f["path"]]]
         v = judge(f, bib, k)
@@ -993,6 +1046,15 @@ def seed(cfg, listfile, listing, bibfile, day, say=print, get=fetch):
             t.add(v[1], f, v[2], v[3], day)
         else:
             queue.append([f.get("fp", ""), v[1], k])
+        if v[0] == "not":
+            say_no[f["fp"]] = (v[1], "rule:" + v[1], day)
+        elif v[0] != "work" and f.get("fp"):
+            seen[f["fp"]] = {"v": RULES, "why": v[1], "hint": k, "pages": f.get("pages", 0), "marks": f.get("marks", 0), "text": f.get("text", "")}
+        if v[0] in ("work", "not"):
+            seen.pop(f.get("fp"), None)
+    store(os.path.join(cfg.state, "read.json"), seen)
+    if cfg.mirror and os.path.isdir(os.path.dirname(cfg.mirror)):
+        note_not_papers(cfg, say_no)
     held = {i.split(":", 1)[1] for w in t.works.values() for i in w["ids"].split()}
     queue += [[fp or "", "only in the cloud", [n]] for fp, n in cloud]
     rows = sorted({(1 if not any(n in held for n in k) else 2, why, fp) for fp, why, k in queue if fp and not any(c == fp for c, _ in t.copies)})
@@ -1042,7 +1104,855 @@ def verify(cfg, before=None):
     return 1 if bad else 0
 
 
+# ---------------------------------------------------------------- Dropbox: what is where, without opening anything
+
+class Box:
+    """The listing of the Dropbox folders, kept up with the change list of the API. The state on this machine holds hashes of
+    paths, fingerprints and cursors: no names. A folder that must not be looked into is left out by its name at the top."""
+
+    def __init__(self, cfg, call=None):
+        self.cfg, self.file = cfg, os.path.join(cfg.state, "dropbox.json")
+        self.s = load(self.file, {})
+        self.token, self.call = None, call or self.ask
+        self.seen = {}   # {path as printed: fingerprint} of what the API named in this run
+
+    def ask(self, what, body):
+        for k in range(5):
+            try:
+                if not self.token:
+                    with open(os.path.expanduser(self.cfg.d["dropbox_key"]), encoding="utf-8") as f:
+                        key = json.load(f)
+                    q = urllib.parse.urlencode({"grant_type": "refresh_token", "refresh_token": key["refresh_token"], "client_id": key["app_key"]}).encode()
+                    with urllib.request.urlopen(urllib.request.Request("https://api.dropboxapi.com/oauth2/token", data=q), timeout=30) as r:  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
+                        self.token = json.load(r)["access_token"]
+                    who = self.ask("users/get_current_account", None)["account_id"]
+                    if who != key.get("account_id"):
+                        raise SystemExit("the Dropbox key belongs to another account than the one on record: nothing is written")
+                q = urllib.request.Request("https://api.dropboxapi.com/2/" + what, data=json.dumps(body).encode(), headers={"Authorization": "Bearer " + self.token, "Content-Type": "application/json"})
+                with urllib.request.urlopen(q, timeout=120) as r:  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
+                    return json.load(r)
+            except urllib.error.HTTPError as e:
+                if e.code == 409:
+                    return {"error": e.read().decode("utf-8", "replace")}
+                if e.code == 401:
+                    self.token = None
+                time.sleep(int(e.headers.get("Retry-After") or 0) or 2 ** k)
+            except OSError:
+                time.sleep(2 ** k)
+        raise OSError("the Dropbox API does not answer")
+
+    @staticmethod
+    def name(path):
+        return hashlib.sha256(nfc(path).lower().strip("/").encode()).hexdigest()[:20]
+
+    def kind(self, path):
+        """x closed by its name, l in a folder of literature, n elsewhere with a number in its name, o other."""
+        p = path.strip("/")
+        return "x" if self.cfg.out(p) else "l" if self.cfg.lit and self.cfg.lit.search(os.path.dirname(p)) else "n" if from_name(os.path.basename(p)) else "o"
+
+    def take(self, entries):
+        F, D = self.s["files"], self.s["dirs"]
+        for e in entries:
+            p = e.get("path_display") or e["path_lower"]
+            h = self.name(e["path_lower"])
+            if e[".tag"] == "deleted":   # a folder goes with everything below it
+                F.pop(h, None)
+                self.seen.pop(nfc(p.strip("/")), None)
+                gone, more = {h}, {h}
+                while more:
+                    more = {d for d, up in D.items() if up in more} - gone
+                    gone |= more
+                for k in [k for k, v in F.items() if v[2] in gone]:
+                    del F[k]
+                for d in gone:
+                    D.pop(d, None)
+            elif e[".tag"] == "file" and is_paper_file(e["name"]) and e.get("content_hash"):
+                up = e["path_lower"].rpartition("/")[0]
+                F[h] = [e["content_hash"][:16], self.kind(p), self.name(up)]
+                self.seen[nfc(p.strip("/"))] = F[h][0]
+                while up and self.name(up) not in D:
+                    D[self.name(up)] = self.name(up.rpartition("/")[0])
+                    up = up.rpartition("/")[0]
+            elif F.pop(h, None):   # the path now holds something else
+                self.seen.pop(nfc(p.strip("/")), None)
+
+    def pages(self, root, r):
+        while True:
+            if "error" in r:
+                return False
+            self.take(r["entries"])
+            self.s["cursor"][root] = r["cursor"]
+            if not r["has_more"]:
+                return True
+            r = self.call("files/list_folder/continue", {"cursor": r["cursor"]})
+
+    def update(self, day, say=lambda *_: None):
+        """Bring the listing up to now. A full listing the first time, once a month, and for a folder whose cursor is void."""
+        s = self.s
+        if not s.get("files") or (dt.date.fromisoformat(day) - dt.date.fromisoformat(s.get("full", "2000-01-01"))).days >= 30:
+            s.clear()
+            s.update(files={}, dirs={}, cursor={}, full=day)
+        r = self.call("files/list_folder", {"path": "", "recursive": False, "limit": 2000})
+        top = list(r["entries"])
+        while r["has_more"]:
+            r = self.call("files/list_folder/continue", {"cursor": r["cursor"]})
+            top += r["entries"]
+        roots = {self.name(e["path_lower"]): e for e in top if e[".tag"] == "folder" and not (self.cfg.skip and self.cfg.skip.search(nfc(e["name"])))}
+        for h in [h for h in s["cursor"] if h not in roots]:   # a folder at the top is gone, or is no longer looked into
+            del s["cursor"][h]
+            self.drop(h)
+        t0 = time.time()
+        for h, e in sorted(roots.items()):
+            if h in s["cursor"] and self.pages(h, self.call("files/list_folder/continue", {"cursor": s["cursor"][h]})):
+                continue
+            self.drop(h)
+            if not self.pages(h, self.call("files/list_folder", {"path": e["path_lower"], "recursive": True, "limit": 2000})):
+                raise OSError("a folder of Dropbox cannot be listed")
+        say(f"Dropbox: {len(s['files'])} papers and pictures in {len(roots)} folders, {time.time() - t0:.0f} s")
+
+    def drop(self, h):
+        """Forget a folder at the top and everything below it."""
+        F, D = self.s["files"], self.s["dirs"]
+        gone, more = {h}, {h}
+        while more:
+            more = {d for d, up in D.items() if up in more} - gone
+            gone |= more
+        for k in [k for k, v in F.items() if v[2] in gone]:
+            del F[k]
+        for d in gone:
+            D.pop(d, None)
+
+    def save(self):
+        store(self.file, self.s)
+
+
+def load(path, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def store(path, data):
+    """A file of this machine only."""
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    with os.fdopen(os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    os.replace(path + ".new", path)
+
+
+F_NEW = re.compile(r"(?<!\d)(\d{4}\.\d{4,5})(v\d+)?(?!\d)")
+F_OLD = re.compile(r"(?<![A-Za-z])(" + OLD + r")[-_ /.]?(\d{7})(v\d+)?(?!\d)", re.I)
+F_APS = re.compile(r"(PhysRev(?:Lett|STAB|Research|X|[A-E])?|RevModPhys)[._](\d+)[._](\d+)", re.I)
+F_PII = re.compile(r"1-s2\.0-(S?[0-9X]{15}[0-9A-Z])", re.I)
+F_JHEP = re.compile(r"(?<![A-Za-z])JHEP ?_?(\d\d)[_ ]?\((20[12]\d)\)[_ ]?(\d{3})(?!\d)", re.I)
+F_OWN = [(re.compile(x, re.I), y) for x, y in (
+    (r"(?<![\dA-Za-z])(s\d{5}-\d{3}-\d{4}-[\dx])(?![\dA-Za-z])", "10.1007/{0}"), (r"(?<![A-Za-z])(BF\d{8})(?!\d)", "10.1007/{0}"),
+    (r"^(1\.\d{6,7})(?=$|[ _(])", "10.1063/{0}"), (r"^(rsp[abl]\.\d{4}\.\d{4})(?!\d)", "10.1098/{0}"),
+    (r"(?<!\d)(\d{4}-\d{3}[\dX])[_/](\d{1,3})[_/](\d{1,2})[_/]([A-Z]?\d{1,6})(?!\d)", "10.1088/{0}/{1}/{2}/{3}"))]
+
+
+def from_name(name):
+    """Identifiers a file name carries. {'arxiv'|'doi': value}."""
+    b = nfc(name)
+    m = F_OLD.search(b)
+    if m:
+        return {"arxiv": m.group(1).lower() + "/" + m.group(2)}
+    m = F_NEW.search(b)
+    if m and 1 <= int(m.group(1)[2:4]) <= 12:
+        return {"arxiv": m.group(1)}
+    m = F_APS.search(b)
+    if m:
+        return {"doi": f"10.1103/{m.group(1).lower()}.{m.group(2)}.{m.group(3)}"}
+    plain = urllib.parse.unquote(urllib.parse.unquote(b)) if "%" in b else b
+    m = PII.search(plain)
+    if m:
+        return {"doi": "10.1016/" + m.group(1).lower()}
+    m = F_PII.search(b)
+    if m:
+        s = m.group(1).upper()
+        s, head = (s[1:], "s") if s.startswith("S") else (s, "")
+        if len(s) == 16:   # item number without its punctuation: 0370157388900191 -> 0370-1573(88)90019-1
+            return {"doi": f"10.1016/{head}{s[:4]}-{s[4:8]}({s[8:10]}){s[10:15]}-{s[15]}".lower()}
+    m = F_JHEP.search(plain)
+    if m:
+        return {"doi": f"10.1007/jhep{m.group(1)}({m.group(2)}){m.group(3)}"}
+    for rx, form in F_OWN:
+        m = rx.search(re.sub(r"\.(pdf|djvu)$", "", plain, flags=re.I))
+        if m:
+            return {"doi": form.format(*m.groups()).lower()}
+    return {}
+
+
+# ---------------------------------------------------------------- once a day: what this machine sees
+
+RULES = 5   # raise it when judging changes: what was left undecided is then read again
+
+
+def not_papers(cfg):
+    """{fp: kind} from the notes of all machines in the Dropbox copy (fingerprints and kinds, no names); None if no note is
+    visible: a machine whose Dropbox is not there yet judges nothing, or everything looked at before would come up again."""
+    d, rows = os.path.join(cfg.mirror or "-", "控え"), []
+    try:
+        names = [n for n in os.listdir(d) if nfc(n).startswith("not-papers.") and n.endswith(".tsv")]
+        for n in names:
+            rows += table(os.path.join(d, n))
+    except OSError:
+        return None
+    best = {}
+    for r in rows:
+        k = (RANK.get(r["how"], 0), r["when"])
+        if r["fp"] not in best or k > best[r["fp"]][0]:
+            best[r["fp"]] = (k, r)
+    undone = {r["fp"][5:] for r in rows if r["kind"] == "undo" and r["fp"].startswith("rule:")}
+    return {fp: r["kind"] for fp, (_, r) in best.items() if r["kind"] != "undo" and not (r["how"].startswith("rule:") and r["how"][5:] in undone)} if names else None
+
+
+def note_not_papers(cfg, new):
+    """Add {fp: (kind, how, day)} to the note of this machine. Only this machine writes its file."""
+    if not new:
+        return
+    p = os.path.join(cfg.mirror, "控え", f"not-papers.{machine_id()}.tsv")
+    rows = {r["fp"]: r for r in (table(p) if os.path.exists(p) else [])}
+    for fp, (kind, how, day) in new.items():
+        if fp not in rows or RANK.get(how, 0) >= RANK.get(rows[fp]["how"], 0):
+            rows[fp] = {"fp": fp, "kind": kind, "how": how, "when": day}
+    put(p, "fp\tkind\thow\twhen\n" + "".join("\t".join(field(rows[k][c]) for c in ("fp", "kind", "how", "when")) + "\n" for k in sorted(rows)))
+
+
+def walk(top, skip):
+    """The papers below a folder; folders to stay out of are not entered."""
+    for d, ds, fs in os.walk(top):
+        ds[:] = sorted(x for x in ds if not x.startswith(".") and not (skip and skip.search(nfc(x))))
+        for f in sorted(fs):
+            if is_paper_file(f) and not f.startswith("."):
+                yield os.path.join(d, f)
+
+
+class Sight:
+    """What this machine sees now: the listing of Dropbox, the repositories at origin, the files only it has, and the files it can open."""
+
+    def __init__(self, cfg, day, say=lambda *_: None, call=None):
+        self.cfg, self.day, self.say = cfg, day, say
+        self.box, self.prints, self.stores, self.own, self.open = Box(cfg, call), Prints(cfg), {}, {}, []
+        self.found, self.fixes, self.silent = [], {}, False
+
+    def look(self, again=False):
+        """Ask Dropbox and origin. Asked again after a push that came too late: an old answer could undo what another machine wrote."""
+        try:
+            self.box.update(self.day, self.say)
+            self.silent = False
+        except (OSError, KeyError) as e:
+            self.silent = True
+            self.say(f"Dropbox does not answer ({type(e).__name__}): places are only added today")
+        if again:
+            return
+        self.stores = {}
+        for name, folder in repos(self.cfg).items():
+            lit = [(sha, p) for sha, p in blobs(folder) if self.cfg.lit and self.cfg.lit.search(os.path.dirname(p))]
+            if lit:
+                self.stores["repo." + name] = [(nfc(p), self.prints.blob(folder, sha, p)) for sha, p in lit]
+
+    def near(self):
+        """The files that can be opened here: all below the folders of literature, elsewhere those with a number in the name."""
+        cfg, D, self.open, self.own = self.cfg, os.path.join(self.cfg.home, "Dropbox"), [], {}
+        F, inside = self.box.s.get("files", {}), [nfc(r) for r in cfg.roots]
+        tops = [os.path.join(D, x) for x in sorted(os.listdir(D)) if not (cfg.skip and cfg.skip.search(nfc(x))) and not x.startswith(".")] if os.path.isdir(D) else []
+        for top in tops:
+            if not os.path.isdir(top):
+                continue
+            for p in walk(top, cfg.skip):
+                r = nfc(os.path.relpath(p, D))
+                e = F.get(Box.name(r))
+                if e:
+                    self.box.seen[r] = e[0]
+                    if not cfg.out(r) and (any(nfc(p).lower().startswith(i.lower() + os.sep) for i in inside) or from_name(os.path.basename(p))):
+                        self.open.append((p, e[0]))
+        held = {nfc(os.path.join(f, p)) for n, f in repos(cfg).items() for _, p in blobs(f)}
+        mirror_root = os.path.abspath(cfg.mirror) + os.sep if cfg.mirror else None
+        for root, every in [(r, True) for r in cfg.roots] + [(r, False) for r in cfg.numbered]:
+            if nfc(root).startswith(nfc(D) + os.sep) or not os.path.isdir(root):
+                continue
+            for p in walk(root, cfg.skip):
+                r = nfc(os.path.relpath(p, cfg.home))
+                if nfc(p) in held or cfg.out(r) or not (every or from_name(os.path.basename(p))) or (mirror_root and p.startswith(mirror_root)) or on_disk(p) != "disk":
+                    continue
+                self.own[r] = self.prints.of(p)
+                self.open.append((p, self.own[r]))
+        for name, folder in repos(cfg).items():
+            self.open += [(os.path.join(folder, p), fp) for p, fp in self.stores.get("repo." + name, []) if fp and not cfg.out(p) and on_disk(os.path.join(folder, p)) == "disk"]
+
+    def read(self, t, cloud=30, get=fetch, bib=None, most=None):
+        """Open the contents that no table and no note knows, and judge them."""
+        cfg, notes = self.cfg, not_papers(self.cfg)
+        if notes is None:
+            self.say("the notes in Dropbox are not visible: nothing is judged")
+            return
+        known, file = {fp for fp, _ in t.copies}, os.path.join(cfg.state, "read.json")
+        seen, todo, far = load(file, {}), {}, {}
+        for p, fp in self.open:
+            if fp in known or fp in notes or seen.get(fp, {}).get("v") == RULES:
+                continue
+            where = on_disk(p)
+            if where == "disk":
+                todo.setdefault(fp, p)
+            elif where == "cloud":
+                far.setdefault(fp, p)
+        first = sorted((fp for fp in far if fp not in todo), key=lambda fp: (not seen.get(fp, {}).get("hint"), not (cfg.lit and cfg.lit.search(os.path.dirname(far[fp]))), fp))
+        n = 0
+        for fp in first[:cloud]:
+            try:   # reading a file brings it down
+                n += subprocess.run(["cat", far[fp]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300, check=False).returncode == 0
+                todo[fp] = far[fp]
+            except subprocess.TimeoutExpired:
+                self.say("a file does not come down from Dropbox: the rest waits")
+                break
+        todo = dict(sorted(todo.items())[:most])
+        self.say(f"{len(todo)} contents to read ({n} of them brought down; {len(first) - n} wait in the cloud)")
+        if not todo:
+            return
+        of, bib = {p: fp for fp, p in todo.items()}, {} if bib is None else bib
+        hint = {fp: list(dict.fromkeys(seen.get(fp, {}).get("hint", []) + list(from_name(os.path.basename(p)).values()))) for fp, p in todo.items()}
+        facts = read_all(cfg, sorted(of), say=self.say)
+        numbers = lambda fs: [i for f in fs if not f.get("bad") for i in ([f["stamp"][0]] if f["stamp"] else []) + f["dois"]]  # noqa: E731
+        lost = ask(numbers(facts) + [i for h in hint.values() for i in h], bib, get)
+        for k, r in of_ledger(cfg).items():
+            if not bib.get(k):
+                bib[k] = r
+        again = recognise(cfg, [f for f in facts if not f.get("bad") and (f["text"] == "i" or judge(f, bib, hint[of[f["path"]]])[0] == "undecided")], self.say)
+        lost |= ask(numbers(again), bib, get)
+        better = {f["path"]: f for f in again}
+        say_no, tally = {}, collections.Counter()
+        table_of = {fp: p for p, fp in t.places.get("dropbox", {}).items()}
+        del table_of
+        for f in facts:
+            f, fp = better.get(f["path"], f), of[f["path"]]
+            if not f.get("bad") and f["fp"] != fp:   # changed since it was listed: tomorrow
+                tally["changed meanwhile"] += 1
+                continue
+            v = judge(f, bib, hint[fp], strict=True)
+            tally[v[0]] += 1
+            if v[0] == "work":
+                self.found.append((v[1], f, v[2], v[3]))
+                seen.pop(fp, None)
+            elif v[0] == "not":
+                say_no[fp] = (v[1], "rule:" + v[1], self.day)
+                seen.pop(fp, None)
+            elif not (lost & set(numbers([f]) + hint[fp])):   # a number without an answer is asked again tomorrow
+                seen[fp] = {"v": RULES, "why": v[1], "hint": hint[fp], "pages": f.get("pages", 0), "marks": f.get("marks", 0), "text": f.get("text", "")}
+        note_not_papers(cfg, say_no)
+        store(file, seen)
+        self.say("read: " + ", ".join(f"{k} {n}" for k, n in tally.most_common()))
+
+    def save(self):
+        self.box.save()
+        self.prints.save()
+
+
+def apply(t, s, first=False):
+    """Put what a machine saw into the freshest tables, line by line. The same sight gives the same tables, however often and in whatever order machines do it."""
+    cfg, day, late = s.cfg, s.day, []
+    lines = lambda: {(name, p): fp for name, m in [*t.places.items(), *((i, x[1]) for i, x in t.machines.items())] for p, fp in m.items()}  # noqa: E731
+    before, left = lines(), set()
+    for fp, (how, b, f, ver) in s.fixes.items():   # an eye corrects the machine and an eye; the owner corrects all
+        rows = [k for k in t.copies if k[0] == fp]
+        if any(RANK[t.copies[k]["how"]] > RANK[how] for k in rows):
+            late.append("a line of the owner's stays as it is")
+            continue
+        for k in rows:
+            del t.copies[k]
+            left.add(k[1])
+        if b:
+            t.add(b, f, ver, how, day)
+    for w in left - {w for _, w in t.copies}:   # it was never a copy of that work
+        t.works.pop(w, None)
+        t.gone.pop(w, None)
+    if left and hasattr(t, "by"):
+        del t.by
+    for b, f, ver, how in s.found:
+        t.add(b, f, ver, how, day)
+    known, F = {fp for fp, _ in t.copies}, s.box.s.get("files", {})
+    seen_file = load(os.path.join(cfg.state, "read.json"), {})
+
+    def heir(old, new):
+        """A file that was written into: the same work, if the number of pages is the same."""
+        f = seen_file.get(new)
+        rows = [r for (fp, _), r in t.copies.items() if fp == old]
+        if f and f.get("pages") and rows and all(str(f["pages"]) == str(r["pages"]) for r in rows):
+            for r in rows:
+                t.copies[(new, r["work"])] = dict(r, fp=new, how="path", when=day, marks=f.get("marks") or "", text=f.get("text") or r["text"])
+            known.add(new)
+            return True
+        return False
+    # Dropbox
+    old, new, lost = t.places.get("dropbox", {}), {}, {}
+    for p, fp in old.items():
+        now = F.get(Box.name(p), [None])[0]
+        if cfg.out(p) or fp not in known:
+            continue
+        if s.silent or now == fp:
+            new[p] = fp
+        elif now is None:
+            lost[p] = fp
+        elif now in known or heir(fp, now):
+            new[p] = now
+        elif now in seen_file:   # read, and it is not that work any more
+            continue
+        else:
+            new[p] = fp   # nobody has read the new content yet
+    have = {p.lower() for p in new}
+    for p, fp in s.box.seen.items():
+        if fp in known and p.lower() not in have and not cfg.out(p):
+            new[p] = fp
+            have.add(p.lower())
+    moved = set(new.values())
+    truly = {p: fp for p, fp in lost.items() if fp not in moved}
+    state = os.path.join(cfg.state, "held.json")
+    held = load(state, {})
+    if len(truly) > 200:
+        mark = hashlib.sha256("\n".join(sorted(truly)).encode()).hexdigest()[:16]
+        if held.get("mark") != mark:
+            held = {"mark": mark, "since": day, "n": len(truly)}
+            store(state, held)
+        if (dt.date.fromisoformat(day) - dt.date.fromisoformat(held["since"])).days < 7:
+            late.append(f"{len(truly)} places would go at once: held back since {held['since']}")
+            new.update(truly)
+    elif held:
+        store(state, {})
+    if new or old:
+        t.places["dropbox"] = new
+    # repositories: only those that are here
+    for name, rows in s.stores.items():
+        o = t.places.get(name, {})
+        m = {p: fp or o.get(p) for p, fp in rows if not cfg.out(p)}
+        m = {p: fp for p, fp in m.items() if fp in known}
+        if m or name in t.places:
+            t.places[name] = m
+    # this machine
+    me, own = machine_id(), {p: fp for p, fp in s.own.items() if fp in known}
+    sees = ",".join(["dropbox"] * os.path.isdir(os.path.join(cfg.home, "Dropbox")) + sorted(x for x in s.stores if x in t.places))
+    head = lambda d: f"# id={me}\tname={cfg.name}\trepos={os.path.relpath(os.path.dirname(os.path.abspath(cfg.library)), cfg.home)}\tsees={sees}\tseen={d}"  # noqa: E731
+    was = t.machines.get(me)
+    since = (re.search(r"seen=(\d{4}-\d\d-\d\d)", was[0]) or [None, None])[1] if was else None
+    if was and s.own is not None and was[1] == own and since and was[0] == head(since) and (dt.date.fromisoformat(day) - dt.date.fromisoformat(since)).days < 7:
+        pass
+    else:
+        t.machines[me] = [head(day), own]
+    # the balance, where the notes can be read
+    notes = not_papers(cfg)
+    if notes is not None and F and not s.silent:
+        kept = {Box.name(p) for p, fp in t.places["dropbox"].items() if F.get(Box.name(p), [fp])[0] != fp}
+        n = collections.Counter()
+        for h, (fp, kind, _) in F.items():
+            n["listed"] += 1
+            n["closed-by-name" if kind == "x" else "bound" if fp in known or h in kept else "not-paper" if fp in notes else "undecided-lit" if kind == "l" else "undecided-other"] += 1
+        t.counts["dropbox"] = dict({k: n[k] for k in COLUMNS["counts"][1:]}, store="dropbox")
+        if n["bound"] > len(t.places["dropbox"]) and not first:
+            s.box.s["full"] = "2000-01-01"   # a place whose name this machine has not heard: list everything next time
+        for name, rows in s.stores.items():
+            if name in t.places:
+                n = collections.Counter("closed-by-name" if cfg.out(p) else "bound" if p in t.places[name] else "not-paper" if fp in notes else "undecided-lit" for p, fp in rows)
+                t.counts[name] = dict({k: n[k] for k in COLUMNS["counts"][1:]}, store=name, listed=len(rows))
+    # works whose last copy went, and works that are back
+    after = lines()
+    work_of = collections.defaultdict(set)
+    for fp, w in t.copies:
+        work_of[fp].add(w)
+    here = {w for fp in after.values() for w in work_of[fp]}
+    for (name, p), fp in sorted(before.items()):
+        for w in work_of[fp]:
+            if w not in here and w not in t.gone:
+                t.gone[w] = {"work": w, "fp": fp, "place": f"{name}:{p}", "when": day}
+    for w in [w for w in t.gone if w in here]:
+        del t.gone[w]
+    return late
+
+
+# ---------------------------------------------------------------- writing together with other machines
+
+def align(cfg, say):
+    """The working tree as origin has it. Only this tool works in it: whatever else is there is set aside on this machine first, never lost."""
+    d = cfg.library
+    if not os.path.isdir(os.path.join(d, ".git")):
+        if not cfg.d.get("library_url") or subprocess.run(["git", "clone", "-q", cfg.d["library_url"], d], check=False).returncode:
+            raise OSError("the repository of the tables cannot be fetched")
+    if subprocess.run(["git", "-C", d, "fetch", "-q", "origin"], capture_output=True, check=False).returncode:
+        raise OSError("origin does not answer")
+    head = git(d, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").strip() or "origin/main"
+    dirty = [x[3:] for x in git(d, "status", "--porcelain", "-z", "--untracked-files=all").split("\0") if len(x) > 3]
+    ahead = git(d, "rev-list", head + "..HEAD").split()
+    if dirty or ahead:
+        aside = os.path.join(cfg.state, "aside", dt.datetime.now().strftime("%Y%m%d-%H%M%S"))
+        for p in dirty:
+            if os.path.isfile(os.path.join(d, p)):
+                os.makedirs(os.path.dirname(os.path.join(aside, p)), mode=0o700, exist_ok=True)
+                shutil.copy2(os.path.join(d, p), os.path.join(aside, p))
+        if ahead:
+            os.makedirs(aside, mode=0o700, exist_ok=True)
+            git(d, "format-patch", "-q", "-o", aside, head)
+        say(f"{len(dirty)} files and {len(ahead)} commits that were not at origin are set aside")
+        git(d, "clean", "-fdq")
+    git(d, "reset", "-q", "--hard", head)
+    return head
+
+
+def publish(cfg, s, say, tries=40, wait=1.0, by=""):
+    """Take the freshest tables, apply what was seen, write, check, commit, push; from the top again if another machine was faster.
+    Nothing changed: no commit."""
+    for k in range(tries):
+        head = align(cfg, say)
+        if k:
+            s.look(again=True)
+        before, t = Tables(cfg.library), Tables(cfg.library)
+        late = apply(t, s)
+        bad = problems(t, cfg, before if before.works else None)
+        if bad:
+            return ["not written: " + "; ".join(bad)] + late
+        n = t.write(github_of(cfg))
+        git(cfg.library, "add", "-A")
+        if not n or not git(cfg.library, "status", "--porcelain").strip():
+            say("nothing changed")
+            return late
+        a, b, c = len(t.works) - len(before.works), len(t.copies) - len(before.copies), sum(map(len, t.places.values()))
+        subprocess.run(["git", "-C", cfg.library, "commit", "-q", "-m", f"{len(t.works)} works ({a:+d}), {len(t.copies)} contents ({b:+d}), {c} places [{machine_id()}{by}]"], capture_output=True, check=False)
+        r = subprocess.run(["git", "-C", cfg.library, "push", "-q", "origin", "HEAD:" + head.split("/", 1)[1]], capture_output=True, text=True, check=False)
+        if r.returncode == 0:
+            say(f"pushed: {len(t.works)} works ({a:+d}), {len(t.copies)} contents ({b:+d}), {c} places" + (f", at attempt {k + 1}" if k else ""))
+            return late
+        git(cfg.library, "reset", "-q", "--hard", head)   # my commit goes; what I saw is applied to the newer tables
+        time.sleep(wait * min(60, 2 ** min(k, 6)) * random.uniform(0.3, 1.0))
+    return [f"not pushed after {tries} attempts"]
+
+
+def update(cfg, day, places=False, daily=False, cloud=30, say=print, call=None, get=fetch):
+    """Once a day, or after a file was put somewhere. places = only where things are (for a job in the background that cannot open Dropbox)."""
+    os.makedirs(cfg.state, mode=0o700, exist_ok=True)
+    last = os.path.join(cfg.state, "last.json")
+    if daily and load(last, {}).get("places" if places else "all") == day:
+        return 0
+    with open(os.path.join(cfg.state, "lock"), "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            say("another run is at work")
+            return 0
+        s = Sight(cfg, day, say, call)
+        try:
+            align(cfg, say)
+            s.look()
+            t = Tables(cfg.library)
+            if places:
+                s.own = dict(t.machines.get(machine_id(), ["", {}])[1])
+            else:
+                s.near()
+                s.read(t, cloud, get)
+            trouble = publish(cfg, s, say)
+        except OSError as e:
+            trouble = [str(e) or type(e).__name__]
+        if not trouble or not trouble[0].startswith("not "):
+            s.save()
+            if not places:
+                mirror(cfg, queue_of(cfg))
+            store(last, dict(load(last, {}), **{"places" if places else "all": day}, **({} if places else {"places": day})))
+        store(os.path.join(cfg.state, "trouble.json"), {"day": day, "lines": trouble})
+        for x in trouble:
+            say("⚠️ " + x)
+        return 1 if trouble else 0
+
+
+def sheets(cfg, fps, folder, bib, per=6, which=(0,), get=fetch):
+    """Pages of undecided contents side by side, for an eye: {number on the sheet: fingerprint}, and what the number of the file is said to be. No name of a file is shown."""
+    sys.path.append(site.getusersitepackages())
+    import fitz
+    s = Sight(cfg, dt.date.today().isoformat())
+    s.look()
+    s.near()
+    at, seen = {}, load(os.path.join(cfg.state, "read.json"), {})
+    for p, fp in s.open:
+        if fp in fps and on_disk(p) == "disk":
+            at.setdefault(fp, p)
+    ask([i for fp in fps for i in seen.get(fp, {}).get("hint", [])], bib, get)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    cells, out = [(fp, n) for fp in fps if fp in at for n in which], []
+    W, H, across = 560, 740, 3
+    for a in range(0, len(cells), per):
+        part = cells[a:a + per]
+        sheet = fitz.open()
+        g = sheet.new_page(width=across * W, height=(len(part) + across - 1) // across * (H + 14))
+        for k, (fp, n) in enumerate(part):
+            x, y = k % across * W, k // across * (H + 14)
+            try:
+                d = fitz.open(at[fp])
+                g.insert_image(fitz.Rect(x + 3, y + 14, x + W - 3, y + H + 12), pixmap=d[min(n, len(d) - 1) if n >= 0 else len(d) - 1].get_pixmap(dpi=100), keep_proportion=True)
+            except Exception:
+                pass
+            r = seen.get(fp, {})
+            b = next((bib[i] for i in r.get("hint", []) if bib.get(i)), None)
+            say = f"{a + k + 1}  {fp}  {r.get('pages', '?')} p. ({b['pages'] if b else '-'})  {' '.join(r.get('hint', []))[:44]}"
+            g.insert_text((x + 6, y + 11), say, fontsize=10, color=(1, 0, 0))
+            out.append(say + "  |  " + (f"{b['year']} {(b['authors'] or [''])[0][:22]}: {b['titles'][0][:80]} [{' '.join(b['pubs'][0][q] for q in 'jvp') if b['pubs'] else ''}]" if b else "no record") + f"  |  {r.get('why', '')}")
+        g.get_pixmap(dpi=72).save(os.path.join(folder, f"sheet{a // per + 1:03d}.png"))
+    return out
+
+
+def settle(cfg, lines, how, by, day, say=print, call=None, get=fetch):
+    """Take over what an eye (or the owner) decided. A line: fingerprint, tab, work | not | unsure, tab, the number of the work, or a
+    record copied from the page as JSON, or the kind of what is not a work; tab, the version (published if left out)."""
+    s, bib, seen_file = Sight(cfg, day, say, call), {}, os.path.join(cfg.state, "read.json")
+    rows = [(x + ["", "", ""])[:4] for x in (l.rstrip("\n").split("\t") for l in lines) if len(x) >= 2 and re.fullmatch("[0-9a-f]{16}", x[0])]
+    with open(os.path.join(cfg.state, "lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        s.look()
+        s.near()
+        at, seen, no = {}, load(seen_file, {}), {}
+        for p, fp in s.open:
+            if on_disk(p) == "disk":
+                at.setdefault(fp, p)
+        facts = {f["path"]: f for f in read_all(cfg, sorted({at[r[0]] for r in rows if r[1] == "work" and r[0] in at}))}
+        ask([r[2].lower() for r in rows if r[1] == "work" and not r[2].startswith("{")], bib, get)
+        bib = dict({k: v for k, v in of_ledger(cfg).items() if not bib.get(k)}, **{k: v for k, v in bib.items() if v})
+        for fp, what, value, ver in rows:
+            if what == "not":
+                s.fixes[fp] = (how, None, None, "")
+                no[fp] = (value or "draft", how, day)
+                seen.pop(fp, None)
+            elif what == "unsure":
+                seen.setdefault(fp, {"v": RULES, "why": "", "hint": []})["eye"] = day
+            elif what == "work":
+                b = dict({"inspire": "", "titles": [], "authors": [], "more": False, "pubs": [], "year": "", "arxiv": [], "doi": [], "isbn": [], "pages": 0, "kind": "article", "src": "page"}, **json.loads(value)) if value.startswith("{") else bib.get(value.lower())
+                f = facts.get(at.get(fp))
+                if not b or not f or f.get("bad") or f["fp"] != fp:
+                    say(f"{fp}: " + ("no bibliography knows this number" if not b else "the file cannot be read here"))
+                    continue
+                s.fixes[fp] = (how, b, f, ver or "published")
+                seen.pop(fp, None)
+        s.own = {**dict(Tables(cfg.library).machines.get(machine_id(), ["", {}])[1]), **s.own}
+        trouble = publish(cfg, s, say, by=" " + how + (" " + by if by else ""))
+        if not any(x.startswith("not ") for x in trouble):
+            note_not_papers(cfg, no)
+            store(seen_file, seen)
+            s.save()
+            mirror(cfg, queue_of(cfg))
+        for x in trouble:
+            say("⚠️ " + x)
+        return 1 if trouble else 0
+
+
+def queue_of(cfg):
+    """What waits for an eye: first the works whose number is known and that have no confirmed copy, then the rest of what stands in a folder of literature."""
+    t = Tables(cfg.library)
+    held, known = {i.split(":", 1)[1] for w in t.works.values() for i in w["ids"].split()}, {fp for fp, _ in t.copies}
+    lit = {v[0] for v in load(os.path.join(cfg.state, "dropbox.json"), {}).get("files", {}).values() if v[1] == "l"}
+    rows = []
+    for fp, r in load(os.path.join(cfg.state, "read.json"), {}).items():
+        if fp not in known and r.get("eye"):
+            rows.append((9, "an eye could not tell", fp))
+        elif fp not in known and (r["hint"] or fp in lit):
+            rows.append(((1 if not any(n in held for n in r["hint"]) else 2) if r["hint"] else 3, r["why"], fp))
+    return sorted(rows)
+
+
 # ---------------------------------------------------------------- selftest
+
+class Fake:
+    """The change list of Dropbox, played over a folder on this disk."""
+
+    def __init__(self, root):
+        self.root, self.log, self.state, self.asked, self.void, self.dead = root, [], {}, [], False, False
+        self.sync()
+
+    def sync(self):
+        """Compare the folder with the last look; a folder that went is named alone, as the API does."""
+        now, dirs = {}, set()
+        for d, ds, fs in os.walk(self.root):
+            r = "" if d == self.root else "/" + os.path.relpath(d, self.root)
+            dirs.add(r)
+            for f in fs:
+                with open(os.path.join(d, f), "rb") as h:
+                    now[r + "/" + f] = content_hash(h.read())
+        told = set()
+        for p in sorted(set(self.state) - set(now)):
+            q = p
+            while os.path.dirname(q) not in dirs and os.path.dirname(q) != "/":
+                q = os.path.dirname(q)
+            if q not in told:
+                self.log.append({".tag": "deleted", "name": os.path.basename(q), "path_lower": q.lower(), "path_display": q})
+                told.add(q)
+        self.log += [self.entry(p, h) for p, h in sorted(now.items()) if self.state.get(p) != h]
+        self.state = now
+
+    @staticmethod
+    def entry(p, h):
+        return {".tag": "file", "name": os.path.basename(p), "path_lower": p.lower(), "path_display": p, "content_hash": h}
+
+    def call(self, what, body):
+        self.asked.append(body.get("path", ""))
+        if self.dead:
+            raise OSError("no answer")
+        if what.endswith("continue"):
+            top, _, n = body["cursor"].rpartition("|")
+            if self.void:
+                self.void = False
+                return {"error": '{"error_summary": "reset/"}'}
+            return {"entries": [e for e in self.log[int(n):] if (e["path_lower"] + "/").startswith(top + "/")], "cursor": f"{top}|{len(self.log)}", "has_more": False}
+        if not body["recursive"]:
+            return {"entries": [{".tag": "folder", "name": x, "path_lower": "/" + x.lower(), "path_display": "/" + x} for x in sorted(os.listdir(self.root)) if os.path.isdir(os.path.join(self.root, x))], "cursor": "", "has_more": False}
+        return {"entries": [self.entry(p, h) for p, h in self.state.items() if p.lower().startswith(body["path"] + "/")], "cursor": f"{body['path']}|{len(self.log)}", "has_more": False}
+
+
+def one_machine(make, box, origin, m, rounds):
+    """One of several machines that write at the same time: in each round a new work, and a place that only this machine has."""
+    os.environ["LITERATURE_TABLES_MACHINE"] = f"m-{m}"
+    cfg = make(f"at once {m}")
+    for r in range(rounds):
+        fp = hashlib.sha256(f"{m} {r}".encode()).hexdigest()[:16]
+        s = Sight(cfg, "2026-01-09", call=box.call)
+        align(cfg, s.say)
+        s.look()
+        s.own = dict(Tables(cfg.library).machines.get(f"m-{m}", ["", {}])[1], **{f"down/{r}.pdf": fp})
+        both = r % 3 == 0   # sometimes all machines find the same work, each in its own file
+        rec = {"inspire": "", "titles": [f"Work {r} of {'all' if both else m}"], "authors": ["Test, A."], "more": False, "pubs": [], "year": "2020", "arxiv": [], "doi": [f"10.1000/{'all' if both else m}.{r}"], "isbn": [], "kind": "article", "src": "crossref"}
+        s.found = [(rec, {"fp": fp, "pages": 3, "text": "t", "marks": 0}, "published", "doi")]
+        if publish(cfg, s, s.say, wait=0.05):
+            os._exit(1)
+        s.save()
+    os._exit(0)
+
+
+def daily_test(t, ok, files, fake, rounds):
+    """update: Dropbox, repositories, the machine's own files, and several machines at once."""
+    os.environ.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.org", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.org")
+    cloud, origin, first = os.path.join(t, "cloud"), os.path.join(t, "origin.git"), os.path.join(t, "first")
+    for d in ("Texts", "Private things", "Else"):
+        os.makedirs(os.path.join(cloud, d))
+    for cmd in (["init", "-q", "--bare", "-b", "main", origin], ["clone", "-q", origin, first]):
+        subprocess.run(["git", *cmd], capture_output=True, check=True)
+    with open(os.path.join(first, "README.md"), "w", encoding="utf-8") as f:
+        f.write("tables\n")
+    for cmd in (["add", "."], ["commit", "-q", "-m", "start"], ["push", "-q", "origin", "HEAD:main"]):
+        subprocess.run(["git", "-C", first, *cmd], capture_output=True, check=True)
+
+    def make(name):
+        home = os.path.join(t, name)
+        os.makedirs(os.path.join(home, "Claude"), exist_ok=True)
+        os.makedirs(os.path.join(home, "down"), exist_ok=True)
+        if not os.path.exists(os.path.join(home, "Dropbox")):
+            os.symlink(cloud, os.path.join(home, "Dropbox"))
+        c = Config({"library": os.path.join(home, "Claude", "tables"), "library_url": origin, "library_state": os.path.join(home, "state"), "library_mirror": os.path.join(home, "Dropbox", "copy"), "machine_name": name, "literature_dirs": "texts|refs",
+                    "roots": [os.path.join(home, "Dropbox", "Texts")], "numbered_roots": [os.path.join(home, "down")], "skip_dirs": "^private", "page_out": r"manuscript (?:number|id|no\.)", "letter_out": r"^\s*dear\s+\S", "name_out": {"any": "応募"}, "workers": 1})
+        c.home = home
+        return c
+    put_ = lambda k, to: (os.makedirs(os.path.dirname(os.path.join(cloud, to)), exist_ok=True), shutil.copy(files[k], os.path.join(cloud, to)))  # noqa: E731
+    for k, to in {"stamp": "Texts/2101.00001v2.pdf", "doi": "Texts/walks.pdf", "slides": "Texts/talk 2101.00001.pdf", "figure": "Texts/plot.pdf", "draft": "Texts/draft.pdf", "contents": "Else/some.pdf", "elsewhere": "Else/2202.00002.pdf", "jref": "Private things/2101.00001.pdf"}.items():
+        put_(k, to)
+    shutil.copy(files["doi"], os.path.join(cloud, "Texts", "応募 walks.pdf"))
+    os.environ["LITERATURE_TABLES_MACHINE"] = "m-1"
+    box, one, quiet = Fake(cloud), make("one"), lambda *_: None
+    os.makedirs(os.path.join(one.mirror, "控え"))
+    put(os.path.join(one.mirror, "控え", "not-papers.m-0.tsv"), "fp\tkind\thow\twhen\n")
+    shutil.copy(files["springer"], os.path.join(one.home, "down", "2101.00001v3.pdf"))
+    shutil.copy(files["contents"], os.path.join(one.home, "down", "bill.pdf"))
+    commits = lambda: int(git(origin, "rev-list", "--count", "main"))  # noqa: E731
+    run = lambda c, day, **k: update(c, day, say=k.pop("say", quiet), call=box.call, get=fake, **k)  # noqa: E731
+    said = []
+    r = run(one, "2026-01-01", say=said.append)
+    x = Tables(one.library)
+    ok("the first day: what is confirmed gets its place, elsewhere only files with a number in the name are opened", r == 0 and sorted(x.places["dropbox"]) == ["Else/2202.00002.pdf", "Texts/2101.00001v2.pdf", "Texts/walks.pdf"] and list(x.machines["m-1"][1]) == ["down/2101.00001v3.pdf"])
+    note = table(os.path.join(one.mirror, "控え", "not-papers.m-1.tsv"))
+    ok("the balance holds, and a figure is noted by its fingerprint only", [int(x.counts["dropbox"][k]) for k in COLUMNS["counts"][1:]] == [8, 3, 1, 2, 1, 1] and len(note) == 1 and all(re.fullmatch("[0-9a-f]{16}", r["fp"]) for r in note))
+    ok("a folder to stay out of is never listed", not any("private" in p.lower() for p in box.asked))
+    state = "".join(open(os.path.join(one.state, f), encoding="utf-8").read() for f in os.listdir(one.state) if f.endswith(".json"))
+    ok("what this machine keeps has no names", not re.search("walks|draft|talk|plot|bill|Else", state))
+    n = commits()
+    ok("pushed once; a second look the same day and the next day makes no commit", n == 2 and run(one, "2026-01-01") == 0 and run(one, "2026-01-02") == 0 and commits() == n)
+    os.makedirs(os.path.join(cloud, "Else", "new"))
+    shutil.move(os.path.join(cloud, "Texts", "walks.pdf"), os.path.join(cloud, "Else", "new", "w.pdf"))
+    box.sync()
+    run(one, "2026-01-03")
+    x = Tables(one.library)
+    ok("a file that moved out of the folders keeps its place in the tables", "Else/new/w.pdf" in x.places["dropbox"] and "Texts/walks.pdf" not in x.places["dropbox"] and not x.gone)
+    import fitz
+    p = os.path.join(cloud, "Texts", "2101.00001v2.pdf")
+    d = fitz.open(p)
+    for g in d:
+        for a in g.search_for("arXiv:2101"):
+            g.add_redact_annot(a + (-50, -5, 400, 5))
+        g.apply_redactions()
+    d.save(p + "x")
+    os.replace(p + "x", p)
+    box.sync()
+    run(one, "2026-01-04")
+    x = Tables(one.library)
+    fp = x.places["dropbox"]["Texts/2101.00001v2.pdf"]
+    ok("a file that was written into stays the same work", any(k[0] == fp and r["how"] == "path" and r["ver"] == "arXiv v2" for k, r in x.copies.items()))
+    os.unlink(os.path.join(cloud, "Else", "2202.00002.pdf"))
+    box.sync()
+    run(one, "2026-01-05")
+    a = Tables(one.library).gone
+    put_("elsewhere", "Texts/back.pdf")
+    box.sync()
+    run(one, "2026-01-06")
+    ok("the last copy of a work that goes is noted, and the note goes when it is back", list(a) == ["arXiv:2202.00002"] and a["arXiv:2202.00002"]["place"] == "dropbox:Else/2202.00002.pdf" and not Tables(one.library).gone)
+    for k in range(205):
+        put_("old title", f"Texts/many/{k}.pdf")
+    box.sync()
+    run(one, "2026-01-07")
+    many = len(Tables(one.library).places["dropbox"])
+    shutil.rmtree(os.path.join(cloud, "Texts", "many"))
+    box.sync()
+    run(one, "2026-01-08", say=said.append)
+    kept, told = len(Tables(one.library).places["dropbox"]), any("held back" in str(l) for l in said)
+    run(one, "2026-01-15")
+    ok("a folder that goes with more than 200 places is held back for a week, then believed", many > 205 and kept == many and told and len(Tables(one.library).places["dropbox"]) == many - 205)
+    x = Tables(one.library)
+    wrong, draft = x.places["dropbox"]["Texts/back.pdf"], content_hash(open(files["draft"], "rb").read())[:16]
+    settle(one, [f"{wrong}\tnot\tdraft\n", f"{draft}\twork\t10.1000/rods.7\n"], "eye", "window", "2026-01-15", quiet, box.call, fake)
+    y = Tables(one.library)
+    ok("an eye takes out what the machine let in, and lets in what it could not", "arXiv:2202.00002" in x.works and "arXiv:2202.00002" not in y.works and wrong not in y.places["dropbox"].values() and y.copies[(draft, "doi:10.1000/rods.7")]["how"] == "eye" and y.places["dropbox"]["Texts/draft.pdf"] == draft and problems(y, one) == [])
+    run(one, "2026-01-15")
+    ok("and the machine does not bring it back", "arXiv:2202.00002" not in Tables(one.library).works)
+    settle(one, [f"{wrong}\twork\t2202.00002\tarXiv v1\n"], "owner", "", "2026-01-15", quiet, box.call, fake)
+    settle(one, [f"{wrong}\tnot\tdraft\n"], "eye", "", "2026-01-15", quiet, box.call, fake)
+    ok("the owner's word stands over the eye's", next(r["how"] for (f, _), r in Tables(one.library).copies.items() if f == wrong) == "owner")
+    box.dead = True
+    b = Tables(one.library).places["dropbox"]
+    said.clear()
+    run(one, "2026-01-16", say=said.append)
+    ok("a day without an answer from Dropbox takes nothing away", Tables(one.library).places["dropbox"] == b and any("does not answer" in str(l) for l in said))
+    box.dead, box.void = False, True
+    run(one, "2026-01-17")
+    ok("a void cursor means a full listing", Tables(one.library).places["dropbox"] == b)
+    with open(os.path.join(one.library, "works.tsv"), "a", encoding="utf-8") as f:
+        f.write("half written")
+    with open(os.path.join(one.library, "note.md"), "w", encoding="utf-8") as f:
+        f.write("mine")
+    r = run(one, "2026-01-18")
+    ok("a working tree that somebody left dirty is set aside, not lost, and does not stop the day", r == 0 and problems(Tables(one.library), one) == [] and any(x == "note.md" for _, _, fs in os.walk(os.path.join(one.state, "aside")) for x in fs))
+    os.environ["LITERATURE_TABLES_MACHINE"] = "m-2"
+    two, n = make("two"), commits()
+    box.dead = True
+    run(two, "2026-01-17")
+    ok("nor on the first day of a new machine", Tables(two.library).places == Tables(one.library).places and not Tables(two.library).gone)
+    box.dead, n = False, commits() - 1
+    run(two, "2026-01-18")
+    y = Tables(two.library)
+    ok("a second machine finds the same tables and adds only its own line", y.works == Tables(one.library).works and y.places == Tables(one.library).places and sorted(y.machines) == ["m-1", "m-2"] and commits() == n + 1)
+    import multiprocessing
+    ps = [multiprocessing.get_context("fork").Process(target=one_machine, args=(make, box, origin, m, rounds)) for m in "abc"]
+    before = commits()
+    for q in ps:
+        q.start()
+    for q in ps:
+        q.join()
+    end = os.path.join(t, "end")
+    subprocess.run(["git", "clone", "-q", origin, end], capture_output=True, check=True)
+    z, same = Tables(end), (rounds + 2) // 3
+    empty = sum(1 for c in git(end, "rev-list", "HEAD").split() if not git(end, "diff-tree", "--root", "--name-only", "-r", "--no-commit-id", c).strip())
+    made = [r for r in z.works.values() if "10.1000/" in r["ids"] and r["title"].startswith("Work ")]
+    ok(f"three machines at once, {rounds} rounds each: no line lost, no rule broken, no empty commit", [q.exitcode for q in ps] == [0, 0, 0] and len(made) == same + 3 * (rounds - same) and all(len(z.machines[f"m-{m}"][1]) == rounds for m in "abc") and problems(z, one) == [] and empty == 0 and 0 < commits() - before <= 3 * rounds)
+    del os.environ["LITERATURE_TABLES_MACHINE"]
+
 
 def selftest():
     sys.path.append(site.getusersitepackages())
@@ -1068,8 +1978,8 @@ def selftest():
                 for k, (size, s) in enumerate(lines if n == 0 else []):
                     g.insert_text((40, 50 + 22 * k), s, fontsize=size)
                 if dense:
-                    for k in range(12):
-                        g.insert_text((40, 330 + 18 * k), f"line {k} of page {n + 1}, which has the running words of a text about nothing", fontsize=9)
+                    for k in range(24):
+                        g.insert_text((40, 330 + (10 if wide else 18) * k), f"line {k} of page {n + 1}, which has the running words of a text about nothing", fontsize=9)
             p = os.path.join(L, name)
             os.makedirs(os.path.dirname(p), exist_ok=True)
             d.save(p)
@@ -1091,7 +2001,12 @@ def selftest():
             "stamp": pdf("a/2101.00001v2.pdf", [(16, T1), (10, "X. AuthorA and others"), (10, "arXiv:2101.00001v2 [quant-ph] 3 Feb 2021")], 20),
             "doi": pdf("a/walks.pdf", [(16, T1), (10, "X. AuthorA"), (9, "doi: 10.1000/walks.1")]),
             "jref": pdf("a/person1961.pdf", [(9, "J. FILMS  VOLUME 12, NUMBER 3  MARCH 1961"), (16, T2), (10, "Dan Person"), (9, "345")]),
-            "part": pdf("a/first page.pdf", [(16, T1), (10, "X. AuthorA"), (9, "doi: 10.1000/walks.1, one page of the six")], 2),
+            "part": pdf("a/first page.pdf", [(9, "J. WALKS 3, 14 (2022)"), (16, T1), (10, "X. AuthorA"), (9, "doi: 10.1000/walks.1, one page of the six")], 2),
+            "list": pdf("a/reading.pdf", [(16, "To read"), (10, "on walks:"), (9, "."), (9, "X. AuthorA, " + T1), (9, "J. Walks 3, 14 (2022), doi: 10.1000/walks.1")], 1),
+            "report": pdf("a/notes on it.pdf", [(16, "Reading: " + T1), (10, "X. AuthorA wrote arXiv:2101.00001v2, and this explains it")], 20),
+            "photo talk": pdf("a/evening talk.pdf", [(1, " ")], 30, wide=True, dense=False),
+            "upright talk": pdf("a/slides printed upright.pdf", [(24, T3), (12, "Ivo Rod"), (12, "J. Rods 7 (1955) 88")], 20, dense=False),
+            "dense wide": pdf("a/two pages at once.pdf", [(9, "J. RODS  VOLUME 7  1955, 88"), (16, T3), (10, "Ivo Rod")], 3, wide=True),
             "letter": pdf("a/one.pdf", [(9, "THE JOURNAL OF WALKS, EDITORIAL OFFICE, a long letterhead with an address")] * 6 + [(10, "Dear Dr. Quill,"), (10, T1), (10, "X. AuthorA, 10.1000/walks.1")]),
             "slides": pdf("a/talk.pdf", [(24, T1), (12, "X. AuthorA, 10.1000/walks.1")], 20, wide=True, dense=False),
             "draft": pdf("a/draft.pdf", [(16, T3), (10, "Ivo Rod")]),
@@ -1119,6 +2034,9 @@ def selftest():
         brief = {k: (v[0], *v[2:]) if v[0] == "work" else v[:2] for k, v in J.items()}
         ok("the stamp, a printed DOI, and journal + volume + page + year each let a file in", brief["stamp"] == ("work", "arXiv v2", "stamp") and brief["doi"] == ("work", "published", "doi") and brief["jref"] == ("work", "published", "jref"))
         ok("a piece of a paper is called a piece", brief["part"] == ("work", "part", "doi"))
+        ok("a page that lists a paper is not a piece of it; a text that cites arXiv's number has no stamp", brief["list"][0] == "eye" and brief["report"][0] == "undecided")
+        ok("wide pages are never entered by the machine", brief["photo talk"][0] in ("undecided", "not") and brief["dense wide"][0] == "eye")
+        ok("nor pages with hardly any words, unless they are stamped", brief["upright talk"][0] == "eye")
         ok("a letter and slides that carry the paper's DOI are left to an eye", brief["letter"][0] == brief["slides"][0] == "eye")
         ok("a manuscript without a mark is undecided, one sent for review is not a work", brief["draft"][0] == "undecided" and brief["review"] == ("not", "private"))
         ok("a word that an astronomy journal prints does not count there", brief["astro"] == ("work", "arXiv v1", "stamp"))
@@ -1140,7 +2058,6 @@ def selftest():
         ok("a figure is a figure, and a file that only cites a number is not that paper", brief["figure"] == ("not", "fig") and brief["mention"][0] == "undecided")
         ok("only numbers were sent out", sent and not re.search("Walks|Person|Rod,|lattice|film(?!\\.2)", " ".join(re.sub(r"10\.1000/\S+", "", s) for s in sent)))
         os.makedirs(os.path.join(t, "down"))
-        import shutil
         own = shutil.copy(files["jref"], os.path.join(t, "down", "x.pdf"))
         shutil.copy(files["doi"], os.path.join(L, "応募 walks.pdf"))
         listing = [{"p": nfc(os.path.join(dp, f)[len(t) + len("/Dropbox"):]), "h": content_hash(open(os.path.join(dp, f), "rb").read())} for dp, _, fn in os.walk(L) for f in fn]
@@ -1155,8 +2072,8 @@ def selftest():
         n = tb.write()
         ok("the tables pass their own rules", n > 5 and problems(Tables(cfg.library), cfg) == [])
         ok("one line for one work, whatever number led to it", [r["key"] for r in table(os.path.join(cfg.library, "works.tsv"))] == ["arXiv:2101.00001", "arXiv:2202.00002", "doi:10.1000/film.2", "doi:10.1000/rods.7"])
-        ok("the counts say how many wait, and what the name closed", [int(tb.counts["dropbox"][k]) for k in COLUMNS["counts"][1:]] == [21, 11, 0, 9, 0, 1])
-        ok("what waits stands in the queue without a name, those without any copy first", [q[0] for q in queue] == sorted(q[0] for q in queue) and len(queue) == 9 and all(re.fullmatch("[0-9a-f]{16}", q[2]) for q in queue))
+        ok("the counts say how many wait, and what the name closed", [int(tb.counts["dropbox"][k]) for k in COLUMNS["counts"][1:]] == [26, 11, 0, 14, 0, 1])
+        ok("what waits stands in the queue without a name, those without any copy first", [q[0] for q in queue] == sorted(q[0] for q in queue) and len(queue) == 14 and all(re.fullmatch("[0-9a-f]{16}", q[2]) for q in queue))
         every = "".join(open(p, encoding="utf-8").read() for p in glob.glob(os.path.join(cfg.library, "**", "*"), recursive=True) if os.path.isfile(p) and not p.endswith("search.py"))
         ok("nothing that is not a work is named in the tables", not re.search("draft|one.pdf|talk|plot|other.pdf|ms.pdf|応募|Quill|Something else", every))
         again = Tables(cfg.library)
@@ -1176,22 +2093,23 @@ def selftest():
         ok("found by the twelfth author and a year one off, the published copy first", "手元の論文 1 件" in a and a.index("出版版") < a.index("arXiv v2") and "この機械に実体" in a)
         ok("found by number and by words of the title", "J.Films 12 345" in asked("10.1000/film.2") and "J.Films 12 345" in asked("magnetic", "film"))
         ok("a place that only one machine has is named with the machine", "First の down/x.pdf" in asked("Person", "1961"))
-        ok("nothing found is not 'not here'", "とは言えない" in asked("Koopman", "1931") and "未判定 9 個" in asked("Koopman", "1931"))
+        ok("nothing found is not 'not here'", "とは言えない" in asked("Koopman", "1931") and "未判定 14 個" in asked("Koopman", "1931"))
         ok("search.py answers alone, with the standard library", asked("magnetic", "film", script=True) == asked("magnetic", "film"))
         first = mirror(cfg, queue)
         ok("the copy in Dropbox has the same files and answers the same", first > 5 and same_as_mirror(cfg)[0] == 0 and mirror(cfg, queue) == 0 and subprocess.run([sys.executable, "-I", os.path.join(cfg.mirror, "search.py"), "magnetic", "film"], capture_output=True, text=True, check=False, env={"HOME": t, "PATH": os.environ["PATH"]}).stdout == asked("magnetic", "film"))
         with open(os.path.join(cfg.mirror, "works.tsv"), "a", encoding="utf-8") as f:
             f.write("changed by hand\n")
         ok("a copy that somebody changed is noticed, and put right one way", same_as_mirror(cfg)[0] == 1 and mirror(cfg) == 1 and same_as_mirror(cfg)[0] == 0)
-        os.environ["PAPER_LIBRARY_MACHINE"] = "m-other"
+        os.environ["LITERATURE_TABLES_MACHINE"] = "m-other"
         ok("another machine sees that the file is on the first one", "(01/01 に見た)" in asked("Person", "1961") and "この機械からは開けない" in asked("Person", "1961"))
-        del os.environ["PAPER_LIBRARY_MACHINE"]
+        del os.environ["LITERATURE_TABLES_MACHINE"]
         ok("the catalogue has a link that opens each copy", "?preview=walks.pdf" in open(os.path.join(cfg.library, "目録", "2022.md"), encoding="utf-8").read())
         x = Tables(cfg.library)
         x.places["dropbox"]["lib/応募/z.pdf"] = next(iter(x.copies))[0]
         x.works["doi:10.1/x"] = dict(next(iter(x.works.values())), key="doi:10.1/x")
         ok("the rules catch a word of the wall, a work without a copy, a number used twice", all(any(k in b for b in problems(x, cfg)) for k in ("wall", "no copy", "two works", "balance") if k != "balance"))
         ok("and a table that shrinks", any("2%" in b for b in problems(type("E", (), {"works": {}, "copies": {}, "gone": {}, "places": {}, "machines": {}, "counts": {}})(), cfg, again)))
+        daily_test(os.path.join(t, "daily"), ok, files, fake, int(os.environ.get("LITERATURE_TABLES_ROUNDS", "4")))
     print("selftest:", f"FAIL {len(bad)}" if bad else "ALL PASS")
     return 1 if bad else 0
 
@@ -1202,7 +2120,7 @@ def main(argv):
     if argv[:1] == ["--child"]:
         return child(*argv[1:5])
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], epilog="see the head of this file")
-    ap.add_argument("--config", default=os.environ.get("PAPER_LIBRARY_CONFIG"), required=not os.environ.get("PAPER_LIBRARY_CONFIG"))
+    ap.add_argument("--config", default=os.environ.get("LITERATURE_TABLES_CONFIG"), required=not os.environ.get("LITERATURE_TABLES_CONFIG"))
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("search")
     s.add_argument("rest", nargs=argparse.REMAINDER)
@@ -1211,6 +2129,20 @@ def main(argv):
     s = sub.add_parser("seed")
     for k in ("--list", "--listing", "--bib"):
         s.add_argument(k, required=True)
+    s = sub.add_parser("update")
+    s.add_argument("--daily", action="store_true", help="nothing if it has run today")
+    s.add_argument("--places", action="store_true", help="only where things are; for a job in the background that cannot open Dropbox")
+    s.add_argument("--cloud", type=int, default=30, help="how many files that are only in the cloud may be brought down and read")
+    s = sub.add_parser("look", help="sheets with the pages of what waits for an eye")
+    s.add_argument("--first", type=int, default=1, help="up to this line of urgency (1 no confirmed copy of a numbered work, 2 another copy, 3 the rest)")
+    s.add_argument("-n", type=int, default=48)
+    s.add_argument("--fp", nargs="*", help="these contents instead")
+    s.add_argument("--pages", default="1", help="for instance 1,2,-1")
+    s.add_argument("--per", type=int, default=6)
+    s = sub.add_parser("settle", help="lines from an eye: fingerprint, work | not | unsure, number or kind, version")
+    s.add_argument("file")
+    s.add_argument("--owner", action="store_true", help="the owner said so")
+    s.add_argument("--by", default="", help="who looked (for the commit)")
     sub.add_parser("verify")
     a = ap.parse_args(argv)
     with open(os.path.expanduser(a.config), encoding="utf-8") as f:
@@ -1220,6 +2152,18 @@ def main(argv):
     if a.cmd == "verify":
         return verify(cfg)
     day = dt.date.today().isoformat()
+    if a.cmd == "update":
+        return update(cfg, day, a.places, a.daily, a.cloud)
+    if a.cmd == "settle":
+        with open(a.file, encoding="utf-8") as f:
+            return settle(cfg, f.readlines(), "owner" if a.owner else "eye", a.by, day)
+    if a.cmd == "look":
+        bibfile = os.path.join(cfg.state, "seed-bib.json")
+        bib = load(bibfile, {})
+        fps = a.fp or [fp for k, _, fp in queue_of(cfg) if k <= a.first][:a.n]
+        print("\n".join(sheets(cfg, fps, os.path.join(cfg.state, "look"), bib, a.per, [int(x) - 1 if int(x) > 0 else int(x) for x in a.pages.split(",")])))
+        store(bibfile, bib)
+        return 0
     if a.cmd == "judge":
         facts, bib = read_all(cfg, [os.path.abspath(p) for p in a.files]), {}
         ask([i for f in facts if not f.get("bad") for i in ([f["stamp"][0]] if f["stamp"] else []) + f["dois"]], bib)
