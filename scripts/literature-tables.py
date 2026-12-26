@@ -241,9 +241,10 @@ class Config:
 
 # ---------------------------------------------------------------- marks
 
-OLD = r"(?:hep-(?:th|ph|ex|lat)|gr-qc|astro-ph|quant-ph|cond-mat|math-ph|math|nucl-(?:th|ex)|physics|nlin|q-alg|alg-geom|solv-int|patt-sol|chao-dyn|dg-ga|funct-an|cs|stat|q-bio|q-fin)"
+OLD = r"(?:hep-(?:th|ph|ex|lat)|gr-qc|astro-ph|quant-ph|cond-mat|math-ph|math|nucl-(?:th|ex)|physics|nlin|q-alg|alg-geom|solv-int|patt-sol|chao-dyn|dg-ga|funct-an|cs|stat|q-bio|q-fin|acc-phys|adap-org|ao-sci|atom-ph|bayes-an|chem-ph|cmp-lg|comp-gas|mtrl-th|plasm-ph|supr-con)"
 STAMP = re.compile(r"arXiv:\s*(\d{4}\.\d{4,5}|" + OLD + r"(?:\.[A-Za-z]{2})?/\d{7})\s*(v\d+)", re.I)
 DATED = re.compile(STAMP.pattern + r"\s*(?:\[[^\]]{2,20}\]\s*)?\d{1,2}\s+[A-Z][a-z]{2}\s+\d{4}", re.I)
+FIRST = re.compile(r"(?<![\w/])(" + OLD + r"/\d{7})()\s+\d{1,2}\s+[A-Z][a-z]{2}\s+199\d")   # the stamp of the first years, up the margin: no "arXiv:", no version
 DOI = re.compile(r"10\.\d{4,9}/[^\s\"<>|,;]+", re.I)
 PII = re.compile(r"(S?\d{4}-\d{3}[\dX]\(\d{2}\)\d{5}-[\dA-Z])(?![A-Za-z\d])", re.I)
 ISBN = re.compile(r"ISBN(?:-1[03])?:?\s*((?:97[89][- ]?)?\d[\d\- ]{8,14}[\dX])", re.I)
@@ -295,13 +296,14 @@ def read_facts(path, page, letter):
     raw = [d[i].get_text() for i in range(min(3, len(d)))]
     r["raw"] = raw + [d[len(d) - 1].get_text() if len(d) > 3 else "", " ".join(d[i].get_text() for i in range(3, min(8, len(d)))) if len(d) > 60 else ""]
     box = [d[i].rect for i in range(len(d))]
+    r["size"] = os.path.getsize(path)
     r.update(pages=len(d), text="t" if len("".join("".join(raw).split())) > 30 else "i", tall=round(max(x.height for x in box)))
     r["marks"] = sum(1 for i in range(min(len(d), 400)) for a in (d[i].annots() or []) if a.type[1] not in ("Link", "Widget", "Popup"))
     r["wide"] = all(x.width > x.height * 1.05 for x in box)
     r["thin"] = sum(len(d[i].get_text()) for i in range(min(len(d), 12))) / min(len(d), 12) < 1500
     some = range(min(len(d), 12))   # slides printed on upright pages: hardly any words on them, and no page-wide image as in a scan
     r["sparse"] = len(d) >= 4 and sum(len("".join(d[i].get_text().split())) for i in some) < 800 * len(some) and 2 * sum(any((x["bbox"][2] - x["bbox"][0]) * (x["bbox"][3] - x["bbox"][1]) > 0.6 * d[i].rect.width * d[i].rect.height for x in d[i].get_image_info()) for i in some) < len(some)
-    r["margin"] = " ".join("".join(x["text"] for x in l["spans"]) for b in d[0].get_text("dict")["blocks"] for l in b.get("lines", []) if abs(l["dir"][1]) > 0.9) if "arxiv" in raw[0].lower().replace(" ", "") else ""
+    r["margin"] = " ".join("".join(x["text"] for x in l["spans"]) for b in d[0].get_text("dict")["blocks"] for l in b.get("lines", []) if abs(l["dir"][1]) > 0.9) if re.search(r"arxiv|" + OLD + r"/\d{7}", raw[0].lower().replace(" ", "")) else ""
     spans = [(round(x["size"], 1), x["text"]) for i in range(min(2, len(d))) for b in d[i].get_text("dict")["blocks"] for l in b.get("lines", []) for x in l["spans"] if x["text"].strip()]
     n, half, body = sum(len(t) for _, t in spans), 0, 0
     for size, t in sorted(spans):
@@ -318,7 +320,7 @@ def derive(r, page, letter):
     """What the text of pages 1-3, of the last page and of the front matter says."""
     raw, end, front = [x + "\n" + y for x, y in zip(r["raw"][:-2], (r.get("ocr") or []) + [""] * 3)], r["raw"][-2] + "\n" + (r.get("ocr_end") or ""), r["raw"][-1]
     one, two = " ".join(raw[0].split()), " ".join(raw[:2])
-    form, m = "", STAMP.search(r.get("margin", "")) or DATED.search(one)   # a number without a date in the running text is a citation
+    form, m = "", STAMP.search(r.get("margin", "")) or FIRST.search(r.get("margin", "")) or DATED.search(one)   # a number without a date in the running text is a citation
     if letter and letter.search(nfc(raw[0])):
         form = "private"
     elif page:
@@ -687,7 +689,7 @@ def judge(f, bib, hints=()):
     if f["stamp"]:
         b = bib.get(f["stamp"][0])
         if b and matches(f, b, True):
-            got = ("work", b, "part" if short_of(f, b, True) else "arXiv " + f["stamp"][1], "stamp")
+            got = ("work", b, "part" if short_of(f, b, True) else ("arXiv " + f["stamp"][1]).strip(), "stamp")
     if not got:
         for i in f["dois"]:
             b = bib.get(i)
@@ -736,7 +738,7 @@ def judge(f, bib, hints=()):
 
 COLUMNS = {"works": ["key", "ids", "year", "authors", "title", "venue", "kind", "src"], "copies": ["fp", "work", "ver", "pages", "text", "marks", "how", "when"], "places": ["path", "fp"],
            "gone": ["work", "fp", "place", "when"], "missed": ["work", "noticed", "box"], "counts": ["store", "listed", "bound", "not-paper", "undecided-lit", "undecided-other", "closed-by-name"]}
-RANK = {"owner": 3, "eye": 2, "stamp": 1, "doi": 1, "jref": 1, "isbn": 1, "path": 0}
+RANK = {"owner": 3, "eye": 2, "stamp": 1, "doi": 1, "jref": 1, "isbn": 1, "size": 0.5, "path": 0}
 
 
 def ids_of(b):
@@ -1332,9 +1334,23 @@ def from_name(name):
     return {}
 
 
+def posted(f, b, get=fetch):
+    """The version of the arXiv paper that this very file is, by its size (arXiv's public record gives it in whole kB; only the number
+    is sent). arXiv does not stamp all papers that were sent in as PDF. Only versions whose record names no source type are compared:
+    of one made from TeX (D) or from a word processor (X) the size is that of the source."""
+    for n in b["arxiv"]:
+        x = get("https://export.arxiv.org/oai2?" + urllib.parse.urlencode({"verb": "GetRecord", "metadataPrefix": "arXivRaw", "identifier": "oai:arXiv.org:" + n}))
+        time.sleep(3 if get is fetch else 0)
+        for v, r in re.findall(r'<version version="(v\d+)">(.*?)</version>', x if isinstance(x, str) else "", re.S):
+            kb = re.search(r"<size>(\d+)kb</size>", r)
+            if kb and "<source_type>" not in r and int(kb[1]) == f["size"] // 1024 and int(kb[1]) > 9:
+                return v
+    return None
+
+
 # ---------------------------------------------------------------- once a day: what this machine sees
 
-RULES = 7   # raise it when judging changes: what was left undecided is then read again
+RULES = 9   # raise it when judging changes: what was left undecided is then read again
 
 
 def not_papers(cfg):
@@ -1487,6 +1503,11 @@ class Sight:
                 self.faults[f["bad"]] += 1
                 continue
             v = judge(f, bib, hint[fp])
+            if cfg.d.get("size_evidence") and v[0] == "undecided" and not f.get("bad") and not f["form"] and not f.get("sparse"):
+                b = next((bib[i] for i in hint[fp] if bib.get(i) and bib[i]["arxiv"] and matches(f, bib[i]) and not another_part(f, bib[i])), None)
+                k = posted(f, b, get) if b else None
+                own = cfg.d.get("own_author")
+                v = v if not k else ("eye", "the size of a posted version, of a paper by the owner") if own and any(re.search(own, a, re.I) for a in b["authors"]) else ("work", b, "arXiv " + k, "size")
             tally[v[0]] += 1
             if v[0] == "work":
                 self.found.append((v[1], f, v[2], v[3]))
@@ -2011,7 +2032,31 @@ def daily_test(t, ok, files, fake, rounds):
     said.clear()
     run(one, "2026-01-16", say=said.append)
     ok("a day without an answer from Dropbox takes nothing away", Tables(one.library).places["dropbox"] == b and any("does not answer" in str(l) for l in said))
-    box.dead, box.void = False, True
+    box.dead = False
+    d = fitz.open(files["elsewhere"])
+    for g in d:
+        for a in g.search_for("arXiv:2202"):
+            g.add_redact_annot(a + (-9, -5, 400, 5))
+        g.apply_redactions()
+    d.embfile_add("fill", os.urandom(20000))
+    d.save(os.path.join(cloud, "Texts", "2202.00002.pdf"))
+    box.sync()
+    kb = os.path.getsize(os.path.join(cloud, "Texts", "2202.00002.pdf")) // 1024
+    here = content_hash(open(os.path.join(cloud, "Texts", "2202.00002.pdf"), "rb").read())[:16]
+    record = lambda url: f'<version version="v3"><size>{kb}kb</size></version>' if "oai2" in url else fake(url)  # noqa: E731
+    how = lambda: {r["how"] + " " + r["ver"] for (f, _), r in Tables(one.library).copies.items() if f == here}  # noqa: E731
+    update(one, "2026-01-16", say=quiet, call=box.call, get=record)
+    no = how()
+    one.d.update(size_evidence=True, own_author="^Stat")
+    store(os.path.join(one.state, "read.json"), {})
+    update(one, "2026-01-16", say=quiet, call=box.call, get=record)
+    own = how()
+    one.d.update(own_author="^Nobody")
+    store(os.path.join(one.state, "read.json"), {})
+    update(one, "2026-01-16", say=quiet, call=box.call, get=record)
+    ok("the size lets a file in only if the settings say so, and not a paper by the owner", no == own == set() and how() == {"size arXiv v3"})
+    b = Tables(one.library).places["dropbox"]
+    box.void = True
     run(one, "2026-01-17")
     ok("a void cursor means a full listing", Tables(one.library).places["dropbox"] == b)
     with open(os.path.join(one.library, "works.tsv"), "a", encoding="utf-8") as f:
@@ -2103,6 +2148,7 @@ def selftest():
             "part": pdf("a/first page.pdf", [(9, "J. WALKS 3, 14 (2022)"), (16, T1), (10, "X. AuthorA"), (9, "doi: 10.1000/walks.1, one page of the six")], 2),
             "list": pdf("a/reading.pdf", [(16, "To read"), (10, "on walks:"), (9, "."), (9, "X. AuthorA, " + T1), (9, "J. Walks 3, 14 (2022), doi: 10.1000/walks.1")], 1),
             "plan": pdf("a/what next.pdf", [(16, "What to do next?"), (10, "X. AuthorA"), (9, "Recent work: " + T1), (9, "J. Walks 3, 14 (2022), doi: 10.1000/walks.1")], 8),
+            "first years": pdf("a/first years.pdf", [(16, T1), (10, "X. AuthorA")], 20),
             "report": pdf("a/notes on it.pdf", [(16, "Reading: " + T1), (10, "X. AuthorA wrote arXiv:2101.00001v2, and this explains it")], 20),
             "photo talk": pdf("a/evening talk.pdf", [(1, " ")], 30, wide=True, dense=False),
             "upright talk": pdf("a/slides printed upright.pdf", [(24, T3), (12, "Ivo Rod"), (12, "J. Rods 7 (1955) 88")], 20, dense=False),
@@ -2124,6 +2170,10 @@ def selftest():
             "springer": pdf("a/template.pdf", [(9, "Noname manuscript No."), (16, T1), (10, "X. AuthorA"), (10, "arXiv:2101.00001v3 [quant-ph] 4 Mar 2021")], 20),
             "mention": pdf("a/other.pdf", [(16, "Something else entirely"), (10, "Eve Other, after arXiv:2101.00001v2 [quant-ph] 3 Feb 2021")]),
         }
+        d = fitz.open(files["first years"])
+        d[0].insert_text((20, 600), "hep-lat/9412091   20 Dec 1994", fontsize=14, rotate=90)
+        d.save(files["first years"] + "x")
+        os.replace(files["first years"] + "x", files["first years"])
         cfg = Config({"library": os.path.join(t, "Claude", "lib-tables"), "library_state": os.path.join(t, "state"), "library_mirror": os.path.join(t, "Dropbox", "copy of tables"), "machine_name": "First", "literature_dirs": "lib|refs", "page_out": r"curriculum\s*vitae|manuscript (?:number|id|no\.)", "letter_out": r"^\s*dear\s+\S", "name_out": {"any": "応募"}})
         cfg.home = t
         os.makedirs(cfg.library)
@@ -2135,6 +2185,9 @@ def selftest():
         ok("the stamp, a printed DOI, and journal + volume + page + year each let a file in", brief["stamp"] == ("work", "arXiv v2", "stamp") and brief["doi"] == ("work", "published", "doi") and brief["jref"] == ("work", "published", "jref"))
         ok("a piece of a paper is called a piece", brief["part"] == ("work", "part", "doi"))
         ok("a page that lists a paper is not a piece of it; a text that cites arXiv's number has no stamp", brief["list"][0] == "eye" and brief["report"][0] == "undecided")
+        ok("the stamp of the first years has no version and no 'arXiv:'", F["first years.pdf"]["stamp"] == ["hep-lat/9412091", ""])
+        oai = lambda _: '<version version="v1"><size>70kb</size><source_type>D</source_type></version><version version="v2"><date>y</date><size>72kb</size></version>'  # noqa: E731
+        ok("a posted file without a stamp is known by its size", posted({"size": 72 * 1024 + 9}, {"arxiv": ["1"]}, oai) == "v2" and posted({"size": 73 * 1024}, {"arxiv": ["1"]}, oai) is None and posted({"size": 70 * 1024}, {"arxiv": ["1"]}, oai) is None)
         two = {"big": "Rods in a row. II. The long ones"}
         ok("part II is not taken for part I", another_part(two, {"titles": ["Rods in a row. 1. The short ones"]}) and not another_part(two, {"titles": ["Rods in a row. 2. The long ones"]}) and not another_part(two, {"titles": ["Rods in a row"]}))
         ok("nor is a plan by the same author that lists the paper", brief["plan"][0] == "eye")
@@ -2175,8 +2228,8 @@ def selftest():
         n = tb.write()
         ok("the tables pass their own rules", n > 5 and problems(Tables(cfg.library), cfg) == [])
         ok("one line for one work, whatever number led to it", [r["key"] for r in table(os.path.join(cfg.library, "works.tsv"))] == ["arXiv:2101.00001", "arXiv:2202.00002", "doi:10.1000/film.2", "doi:10.1000/rods.7"])
-        ok("the counts say how many wait, and what the name closed", [int(tb.counts["dropbox"][k]) for k in COLUMNS["counts"][1:]] == [27, 11, 0, 15, 0, 1])
-        ok("what waits stands in the queue without a name, those without any copy first", [q[0] for q in queue] == sorted(q[0] for q in queue) and len(queue) == 15 and all(re.fullmatch("[0-9a-f]{16}", q[2]) for q in queue))
+        ok("the counts say how many wait, and what the name closed", [int(tb.counts["dropbox"][k]) for k in COLUMNS["counts"][1:]] == [28, 11, 0, 16, 0, 1])
+        ok("what waits stands in the queue without a name, those without any copy first", [q[0] for q in queue] == sorted(q[0] for q in queue) and len(queue) == 16 and all(re.fullmatch("[0-9a-f]{16}", q[2]) for q in queue))
         every = "".join(open(p, encoding="utf-8").read() for p in glob.glob(os.path.join(cfg.library, "**", "*"), recursive=True) if os.path.isfile(p) and not p.endswith("search.py"))
         ok("nothing that is not a work is named in the tables", not re.search("draft|one.pdf|talk|plot|other.pdf|ms.pdf|応募|Quill|Something else", every))
         again = Tables(cfg.library)
@@ -2196,7 +2249,7 @@ def selftest():
         ok("found by the twelfth author and a year one off, the published copy first", "手元の論文 1 件" in a and a.index("出版版") < a.index("arXiv v2") and "この機械に実体" in a)
         ok("found by number and by words of the title", "J.Films 12 345" in asked("10.1000/film.2") and "J.Films 12 345" in asked("magnetic", "film"))
         ok("a place that only one machine has is named with the machine", "First の down/x.pdf" in asked("Person", "1961"))
-        ok("nothing found is not 'not here'", "とは言えない" in asked("Koopman", "1931") and "未判定 15 個" in asked("Koopman", "1931"))
+        ok("nothing found is not 'not here'", "とは言えない" in asked("Koopman", "1931") and "未判定 16 個" in asked("Koopman", "1931"))
         ok("search.py answers alone, with the standard library", asked("magnetic", "film", script=True) == asked("magnetic", "film"))
         first = mirror(cfg, queue)
         ok("the copy in Dropbox has the same files and answers the same", first > 5 and same_as_mirror(cfg)[0] == 0 and mirror(cfg, queue) == 0 and subprocess.run([sys.executable, "-I", os.path.join(cfg.mirror, "search.py"), "magnetic", "film"], capture_output=True, text=True, check=False, env={"HOME": t, "PATH": os.environ["PATH"]}).stdout == asked("magnetic", "film"))
