@@ -1504,11 +1504,8 @@ class Sight:
                 self.faults[f["bad"]] += 1
                 continue
             v = judge(f, bib, hint[fp])
-            if cfg.d.get("size_evidence") and v[0] == "undecided" and not f.get("bad") and not f["form"] and not f.get("sparse"):
-                b = next((bib[i] for i in hint[fp] if bib.get(i) and bib[i]["arxiv"] and matches(f, bib[i]) and not another_part(f, bib[i])), None)
-                k = posted(f, b, get) if b else None
-                own = cfg.d.get("own_author")
-                v = v if not k else ("eye", "the size of a posted version, of a paper by the owner") if own and any(re.search(own, a, re.I) for a in b["authors"]) else ("work", b, "arXiv " + k, "size")
+            if v[0] == "undecided" and not f.get("bad"):
+                v = self.unmarked(f, [bib[i] for i in hint[fp] if bib.get(i)], v, get)
             tally[v[0]] += 1
             if v[0] == "work":
                 self.found.append((v[1], f, v[2], v[3]))
@@ -1521,6 +1518,15 @@ class Sight:
         note_not_papers(cfg, say_no)
         store(file, seen)
         self.say("read: " + ", ".join(f"{k} {n}" for k, n in tally.most_common()))
+
+    def unmarked(self, f, records, v, get=fetch):
+        """A file without a mark whose number is known: a posted PDF by its size; the owner's own is a draft."""
+        b = next((b for b in records if matches(f, b) and not another_part(f, b)), None)
+        own = b and self.cfg.d.get("own_author") and any(re.search(self.cfg.d["own_author"], a, re.I) for a in b["authors"])
+        k = posted(f, b, get) if b and b["arxiv"] and self.cfg.d.get("size_evidence") and not f["form"] and not f.get("sparse") else None
+        if own:
+            return ("eye", "the size of a posted version, of a paper by the owner") if k else ("not", "draft") if str(b["year"]) >= "1995" else v
+        return ("work", b, "arXiv " + k, "size") if k else v
 
     def save(self):
         self.box.save()
@@ -2056,6 +2062,12 @@ def daily_test(t, ok, files, fake, rounds):
     store(os.path.join(one.state, "read.json"), {})
     update(one, "2026-01-16", say=quiet, call=box.call, get=record)
     ok("the size lets a file in only if the settings say so, and not a paper by the owner", no == own == set() and how() == {"size arXiv v3"})
+    seen = {"squash": squash("Means of many things Ann Stat"), "form": "", "size": 5000, "big": ""}
+    mine = {"titles": ["Means of many things"], "authors": ["Stat, Ann"], "arxiv": ["2202.00002"], "year": "2022", "pubs": [], "doi": []}
+    one.d.update(own_author="^Stat")
+    ok("the owner's own manuscript without a mark is a draft", Sight(one, "2026-01-16").unmarked(seen, [mine], ("undecided", ""), fake) == ("not", "draft"))
+    one.d.update(own_author="^Nobody")
+    ok("somebody else's waits", Sight(one, "2026-01-16").unmarked(seen, [mine], ("undecided", ""), fake) == ("undecided", ""))
     b = Tables(one.library).places["dropbox"]
     box.void = True
     run(one, "2026-01-17")
