@@ -1720,13 +1720,26 @@ POLICY_FIRST_HANDOFF=("If the spec asks for an implementation (making or changin
     " confirming words verbatim, or the file holding the confirmed policy) nor a reason the work needs no policy stage,"
     " submit only the policy and stop, saying so in the submit (claude-config conventions/policy-before-implementation.md"
     "#delegating). Otherwise do the work the spec asks for")
-# The upper-tier promise (claude-config conventions/multi-session-coordination.md#upper-tier-scope-handback): a worker
-# started on the model kept for work only it can do (Claude's Fable, Mythos counting as Fable; Codex's Astra) does that
-# work and hands the rest back as work packages, so the lower tier runs it in parallel and the upper window's turns go
-# to the content. It is written into every such hand-off, so a requester who forgot it in the spec still reaches the
-# worker; the board decides by the model's family only and never judges the work from its words (the requester's
-# --reason, when given, names the upper-tier work and already stands in the hand-off's first line).
+# The upper-tier line (claude-config conventions/multi-session-coordination.md#upper-tier-scope-handback): a window on the
+# model kept for the thinking (Claude's Fable, Mythos counting as Fable; Codex's Astra) does whatever its thinking needs
+# and hands over the bulk work left once the thinking is settled. The line is drawn by what the work is for, never by its
+# kind, and the text lists nothing a window should not do: measured, a list of kinds of work was read as a ban, and a
+# window wrote back that it would run no script, look up no source and check no reference, though its thinking needed
+# each. It is written into every such hand-off, so a requester who forgot it in the spec still reaches the window; the
+# board decides by the model's family only and never judges the work from its words.
 UPPER_TIER_SCOPE_REF="claude-config conventions/multi-session-coordination.md#upper-tier-scope-handback"
+UPPER_TIER_LINE=(" This window runs on the upper model tier. Anything you need in order to think is this window's own work,"
+    " whatever kind of work it is: do it here, without asking the requester first; so is anything small, and anything you are"
+    " in doubt about. Hand over only the bulk work that is left once the thinking is settled.")
+
+
+def upper_tier_note(root):
+    """The board's own words on that line (`upper_tier_note` in board.options.json, CONTRACT.md#upper-tier-note), as one
+    more sentence after it, or '' when the board has none or cannot be read."""
+    try: spec=bc.load(root).get('upper_tier_note')
+    except Exception: return ''
+    text=' '.join(str((spec or {}).get('text') or '').split()) if isinstance(spec,dict) else ''
+    return ' '+text if text else ''
 
 
 # A paper the work needs, not on disk but on arXiv (claude-config conventions/web-tools.md#arxiv-source-fetch): the worker
@@ -1742,29 +1755,24 @@ def source_fetch_handoff(codex=False):
     return (" A paper the work needs that is on arXiv but not on disk: read its HTML version without saving a file"
             " (claude-config scripts/page-text.py https://arxiv.org/html/<id>vN) and list its id and version in the submit."
             " If you need the file itself, do not download it in this window unless the owner asks for it here: ask the"
-            " requester "+tell+" and go on. Do not leave the paper as unverified or write a work package for it"
+            " requester "+tell+" and go on"+('' if codex else " (the app's rule on saving files, not a limit the owner set)")
+            +". Do not leave the paper as unverified or write a work package for it"
             " (claude-config conventions/web-tools.md#arxiv-source-fetch).")
 
 
-def upper_tier_handoff(model=None, *, codex_family_word=None, reason=None):
+def upper_tier_handoff(model=None, *, codex_family_word=None, note=''):
     """The upper-tier paragraph for a hand-off, or '' for any other model. Claude: model_tier(model) == 'fable'. Codex:
     the family word is 'astra'. The work package names what a worker that never saw the upper window's conversation
-    needs to act on it."""
+    needs to act on it. `note` = upper_tier_note(root)."""
     if codex_family_word is not None: upper=codex_family_word.lower()=='astra'
     else: upper=bool(model) and model_tier(model)=='fable'
     if not upper: return ''
     tell=(" (the requester reads the board)" if codex_family_word is not None
           else " and send the requester one line that you wrote it (SendMessage: the board is no push)")
-    return (" This window runs on the upper model tier: do only the work that needs this model, the content you decide"
-            " yourself (derivations, how formulas and numbers are handled, the criteria a check compares against, the cause"
-            " when a result disagrees)"+(", as the reason above names it for this request" if reason else '')+"."
-            " Right after your claim, post a `note` that splits the spec's work item by item into upper-tier and lower-tier"
-            " work; when unsure, put an item on the lower tier. Do not do a lower-tier item yourself (a rewrite once the"
-            " content is decided, a rename, documentation beyond your own deliverable, running a check, publishing or pushing):"
-            " write each one as a work package in a `note` (the file and place, what to change citing the values decided"
-            " here, the check that shows it done with its command and passing value, and what not to touch; readable"
-            " without this conversation)"+tell+". In the submit, list any lower-tier item you did yourself ("
-            +UPPER_TIER_SCOPE_REF+").")
+    return (UPPER_TIER_LINE+note+" Write each piece of that bulk work as a work package in a `note` (the file and place, what"
+            " to change citing the values decided here, the check that shows it done with its command and passing value, and"
+            " what not to touch; readable without this conversation)"+tell+"; a piece the spec already settles goes out right"
+            " after your claim, so that it runs while you think ("+UPPER_TIER_SCOPE_REF+").")
 
 
 def policy_stage_details(a):
@@ -3197,8 +3205,7 @@ DIALOGUE_SCOPE=(" You are a research dialogue window: do research and drafting w
     " files and do not post board notes: put what you hand over (a decided draft, a judgment, a check of a formula you ran) in"
     " the shared notes folder or your scratchpad and send its path to the requester (the conductor), which moves it into"
     " the repository, commits, pushes and checks it. Hand the requester anything else you notice (a stale record, a tool"
-    " that misbehaves, a chore) in one line, without looking into it yourself; work you are unsure about goes to the"
-    " requester too.")
+    " that misbehaves, a chore) in one line, without looking into it yourself.")
 
 
 DIALOGUE_DESK_ROLE=re.compile(r'^role-[a-z0-9][a-z0-9-]*[a-z0-9]$')
@@ -3232,28 +3239,18 @@ def dialogue_scope(desk=''):
             f" the shared notes folder or your scratchpad and send its path to the copy-and-typeset desk (role `{desk}`), the"
             " requester's resident child that moves it into the repository, typesets and checks it, commits and pushes. Hand"
             " the requester (the conductor) anything else you notice (a stale record, a tool that misbehaves, a chore) in one"
-            " line, without looking into it yourself; work you are unsure about goes to the requester too.")
+            " line, without looking into it yourself.")
 
 
-def dialogue_upper_scope(model, desk=''):
-    """The line between a dialogue window's own work and what it hands over, for a window on the upper model tier (the
-    same family test as upper_tier_handoff), or ''. Measured: dialogue windows on the upper tier, whose hand-off named
-    research and drafting only, spent close to half of their work on what is settled once the way is decided (counting and
-    splitting data that exist, extracting, checking that something was applied); every worker window whose hand-off drew
-    the line split its work first. A lower-tier dialogue window has no cheaper window to hand such work to."""
+def dialogue_upper_scope(model, desk='', note=''):
+    """UPPER_TIER_LINE for a dialogue window on the upper model tier (the same family test as upper_tier_handoff), with
+    where its bulk work goes, or ''. A lower-tier dialogue window has no cheaper window to hand such work to. `note` =
+    upper_tier_note(root)."""
     if not model or model_tier(model)!='fable': return ''
     to='the desk' if desk else 'the requester'
-    return (" This window runs on the upper model tier. Its work is the content you decide with the owner (what a claim"
-            " says, a derivation, what to compare and how to split it, the wording) and checking that a formula or an"
-            " argument holds. Work that is settled once you have said how to do it is not this window's, even in your"
-            " scratchpad and even when it answers the owner's question: counting, splitting or tabulating data that exist,"
-            " extracting from files or records, checking that something handed over was applied, typesetting. Send it to"
-            f" {to} in one message (the input, how to split or count, the check that shows it is right, what to send back). A"
-            " number that one command prints is fine here; a script you would have to write for it is not. Work that needs a"
-            f" window of its own (an independent check, or more than a few minutes) is one work-order file: give it to {to},"
-            " which puts it in the repository"+(" and tells the requester its path" if desk else '')+". When you have read"
-            " the materials, and before you start on them, tell the requester in at most three lines which of the spec's"
-            " work you do here and which you hand over.")
+    return (UPPER_TIER_LINE+note+f" Send that work to {to} in one message (the input, how it is done, the check that shows it"
+            f" is right, what to send back). A check that has to be independent of this window is one work-order file: give"
+            f" it to {to}, which puts it in the repository"+(" and tells the requester its path" if desk else '')+".")
 
 
 def dialogue_step_three(scope, src, submit_tail, desk=''):
@@ -3402,11 +3399,11 @@ def handoff_text(root, role, request_id, spec, model, effort, surface='backgroun
     if restricted: plain=''
     if dialogue:
         desk=dialogue if isinstance(dialogue,str) and DIALOGUE_DESK_ROLE.match(dialogue) else ''
-        tree=dialogue_scope(desk)+dialogue_upper_scope(model,desk); ask=DIALOGUE_ASK if surface=='desktop' else ''
+        tree=dialogue_scope(desk)+dialogue_upper_scope(model,desk,upper_tier_note(root)); ask=DIALOGUE_ASK if surface=='desktop' else ''
         step3=dialogue_step_three(scope,src,submit_tail,desk)
     else:
         step3=(f"{POLICY_FIRST_HANDOFF}; when done, `submit` with the same --root, --session, --request{scope}{src},{submit_tail}"
-               +upper_tier_handoff(model,reason=reason)+source_fetch_handoff())
+               +upper_tier_handoff(model,note=upper_tier_note(root))+source_fetch_handoff())
     return (f"You are the board worker for role `{role}`, request `{request_id}`, spec `{spec or '(the request itself)'}`; execute it yourself.{run}{tree}\n"
             +hold+
             f"1. `python3 {eng} inbox --root {root} --agent claude --session {role} --sync --wait-request {request_id}`: the requester's board may still be delivering the request in the background, so this waits until it is on the board (up to {WAIT_REQUEST_MIN:g} minutes); if it ends without the request (it says why), do not read the spec — send its last line to the requester and stop.\n"
@@ -4548,7 +4545,7 @@ def codex_handoff_text(root, role, request_id, spec, f, project=None, policy=Non
             " via a synced show on the posting host."
             " The requester can coordinate an approved retry with the original identity."+delivery+"\n"
             f"3. {POLICY_FIRST_HANDOFF}; when done, `submit` with the same --root, --agent, --session, --request{scope}{src},{submit_tail}"
-            +upper_tier_handoff(codex_family_word=fam or '')+source_fetch_handoff(codex=True)
+            +upper_tier_handoff(codex_family_word=fam or '',note=upper_tier_note(root))+source_fetch_handoff(codex=True)
             +('' if restricted else " Write every `submit` and `note` summary in plain words: do not use labels made up during the work (option letters, item"
             " or finding numbers); if you keep one, say what it refers to right after it.")
             +" Verify the submission with `posted <event-id>` and a synced show of the same request."

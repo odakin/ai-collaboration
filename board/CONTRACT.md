@@ -1847,12 +1847,15 @@ python3 board_asks.py digest --root <board> --session S
   the title on every surface; a request for a worker of a given model and effort is written
   `--expect-model <model> --effort <effort>`. <a id="upper-tier-handoff"></a>A worker asked for on the upper tier (a
   Claude model of the Fable tier, Mythos counting as Fable; a Codex Astra) gets one more paragraph in step 3 of its
-  hand-off: it does only the work that needs that model, posts a split of the spec's work into upper-tier and lower-tier
-  items right after its claim, writes each lower-tier item as a work package in a `note` for the requester (the file
-  and place, what to change, the check that shows it done, what not to touch), and lists in its submit any lower-tier
-  item it did itself (claude-config `conventions/multi-session-coordination.md#upper-tier-scope-handback`). The board
-  decides by the model's family only and never judges the work from its words; the requester's `--reason`, when
-  given, names the upper-tier work. <a id="source-fetch-handoff"></a>Every worker's step 3, on any tier, also says
+  hand-off: anything it needs in order to think is its own work, whatever kind of work it is, without asking the requester first; it
+  hands over only the bulk work left once the thinking is settled, each piece as a work package in a `note` for the
+  requester (the file and place, what to change, the check that shows it done, what not to touch), and a piece the spec
+  already settles right after its claim (claude-config `conventions/multi-session-coordination.md#upper-tier-scope-handback`).
+  The text names no kind of work the window should not do: measured, such a list was read as a ban. The board
+  decides by the model's family only and never judges the work from its words. <a id="upper-tier-note"></a>A board may add
+  the owner's own words after that line, for these workers and for the dialogue windows below: `"upper_tier_note":
+  {"text": "<words>", "rule": "<where the rule is written>"}` in `board.options.json`, copied as it stands.
+  <a id="source-fetch-handoff"></a>Every worker's step 3, on any tier, also says
   what to do with a paper the work needs that is on arXiv but not on disk: read its HTML version without saving a
   file and list its id and version in the submit; where the file itself is needed, do not download it in that window
   unless the owner asks for it there, but ask the requester (one `SendMessage` line; a `note` from a Codex worker). Which
@@ -1940,13 +1943,10 @@ python3 board_asks.py digest --root <board> --session S
   operation go to the requester, and a candidate for a protected file that the owner answers there is applied by the
   requester ([claude-config manuscript-claim-ownership.md#owner-answer-in-another-window-manuscript](../../claude-config/conventions/manuscript-claim-ownership.md#owner-answer-in-another-window-manuscript)).
   <a id="dialogue-upper-scope"></a>A dialogue window on the upper tier (the same family test as
-  [#upper-tier-handoff](#upper-tier-handoff)) is also told where its own work ends: the content it decides with the
-  owner and the check that a formula or an argument holds stay; counting, splitting or tabulating data that exist,
-  extracting, checking that something was applied and typesetting go to the desk (else the requester) in one message,
-  a job that needs a window of its own goes as one work-order file, and before starting on the materials it says in at
-  most three lines what it does and what it hands over. It does not get the worker's paragraph, which has it write work
-  packages in notes. Measured: dialogue windows on the upper tier without this line spent close to half of their work on
-  what a lower tier does as well, while every worker window that had the worker's paragraph split its work first.
+  [#upper-tier-handoff](#upper-tier-handoff)) gets the same line: what its thinking needs it does itself, and the bulk
+  work left once the thinking is settled goes to the desk (else the requester) in one message; a check that has to be
+  independent of the window goes as one work-order file. It does not get the worker's paragraph, which has it write work
+  packages in notes.
   The board decides from the flag alone: a role, title or summary that reads like a dialogue window but has no flag
   prints one line pointing at it, and the text stays the worker's (measured: the working-tree line told a dialogue
   window to commit and push, and it moved material into a repository, committed, pushed and reported the post-commit

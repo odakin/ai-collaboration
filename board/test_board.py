@@ -6443,12 +6443,22 @@ class SessionWatchClone(SessionWatch):
 
 
 class UpperTierHandoff(unittest.TestCase):
-    """A worker on the upper model tier (Claude Fable, Mythos counting as Fable; Codex Astra) gets the work-package
-    paragraph in step 3 of its hand-off (claude-config multi-session-coordination.md#upper-tier-scope-handback); the
-    other models' hand-offs do not, and the policy line stays first in step 3. A research dialogue window on that tier
-    gets a line of its own instead (what it does with the owner, what it hands over), and one on another tier neither."""
+    """A worker on the upper model tier (Claude Fable, Mythos counting as Fable; Codex Astra) gets the line on what is its
+    own work and the work-package paragraph in step 3 of its hand-off (claude-config
+    multi-session-coordination.md#upper-tier-scope-handback); the other models' hand-offs do not, and the policy line stays
+    first in step 3. A research dialogue window on that tier gets the same line with where its bulk work goes, and one on
+    another tier neither. No text names a kind of work the window should not do, and the board's own words follow the line."""
     RID='20990101T000000Z-claude-000001'
     MARK='This window runs on the upper model tier'
+    LINE=("Anything you need in order to think is this window's own work, whatever kind of work it is: do it here, without asking"
+          " the requester first; so is anything small, and anything you are in doubt about. Hand over only the bulk work that is left"
+          " once the thinking is settled.")
+    BANS=('do only the work that needs this model','Do not do a lower-tier item','when unsure, put','is not this window\'s','a script you would',
+          'counting, splitting','in at most three lines','you are unsure about','lower-tier item you did yourself')
+
+    def line_only(self, text):
+        self.assertEqual(text.count(self.MARK),1); self.assertIn(self.MARK+'. '+self.LINE,text)
+        for w in self.BANS: self.assertNotIn(w,text)
 
     def claude(self, model, **kw):
         return board.handoff_text(Path('/fixture/board'),'role-fixture-worker',self.RID,'fixture/spec.md',model,'xhigh',
@@ -6461,24 +6471,41 @@ class UpperTierHandoff(unittest.TestCase):
     def test_claude_upper_tier_only(self):
         for m in ('claude-fable-5-2','claude-mythos-1'):
             step3=self.claude(m).split('\n3. ',1)[1]
-            self.assertIn(self.MARK,step3,m); self.assertIn('#upper-tier-scope-handback',step3)
+            self.line_only(step3); self.assertIn('#upper-tier-scope-handback',step3)
             self.assertTrue(step3.startswith('If the spec asks for an implementation'),step3[:80])
             self.assertIn('send the requester one line that you wrote it',step3)
             self.assertIn('the check that shows it done with its command and passing value',step3)
+            self.assertIn('a piece the spec already settles goes out right after your claim',step3)
         for m in ('claude-opus-5-5','fixture-model'):
             self.assertNotIn(self.MARK,self.claude(m),m)
-        self.assertIn('as the reason above names it',self.claude('claude-fable-5-2',reason='the worker derives the curve'))
-        self.assertNotIn('as the reason above names it',self.claude('claude-fable-5-2'))
+
+    def test_the_boards_own_words_follow_the_line(self):
+        import tempfile
+        words='The owner (2099-01-01): "a script for its own thinking is fine."'
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            (root/'board.json').write_text(json.dumps({'board_format':1,'audience':'owner','encryption':'none','branch':'main'}))
+            opt=root/'board.options.json'; opt.write_text(json.dumps({'upper_tier_note':{'text':words+'\n','rule':'docs/x.md'}}))
+            def claude(model,**kw):
+                return board.handoff_text(root,'role-fixture-worker',self.RID,'fixture/spec.md',model,'xhigh',surface='desktop',
+                                          project='fixture',policy='ordinary',**kw)
+            for t in (claude('claude-fable-5-2'),claude('claude-fable-5-2',dialogue=True),claude('fable',dialogue='role-fixture-build-desk'),
+                      board.codex_handoff_text(root,'role-fixture-worker','20990101T000000Z-codex-000001',None,{'model':'gpt-6.2-astra','effort':'xhigh'})):
+                self.assertIn(self.LINE+' '+words+' ',t); self.assertEqual(t.count(words),1)
+            for t in (claude('claude-opus-5-5'),claude('claude-opus-5-5',dialogue=True)): self.assertNotIn(words,t)
+            for bad in ({'text':''},{'text':1},'words',{'text':'x','more':1}):
+                opt.write_text(json.dumps({'upper_tier_note':bad}))
+                with self.assertRaises(ValueError): board.bc.load(root)
+                self.assertEqual(board.upper_tier_note(root),'')     # a hand-off is still written
+            opt.unlink(); self.assertEqual(board.upper_tier_note(root),'')
 
     def test_dialogue_window_gets_its_own_line(self):
         for desk,to in ((True,'the requester'),('role-fixture-build-desk','the desk')):
             for m in ('claude-fable-5-2','claude-mythos-1','fable'):
                 t=self.claude(m,dialogue=desk); first,rest=t.split('\n',1)
                 self.assertEqual(t.count(self.MARK),1,m); self.assertNotIn('#upper-tier-scope-handback',t)   # not the worker's paragraph
-                own=first[first.index(self.MARK):]
-                for w in ('Its work is the content you decide with the owner','counting, splitting or tabulating data that exist',
-                          'even when it answers the owner\'s question',f'Send it to {to} in one message',f'give it to {to}, which puts it',
-                          'a script you would have to write for it is not','which of the spec\'s work you do here and which you hand over'):
+                self.line_only(t); own=first[first.index(self.MARK):]
+                for w in (f'Send that work to {to} in one message',f'give it to {to}, which puts it'):
                     self.assertIn(w,own)
                 self.assertNotIn('the desk' if to=='the requester' else 'the requester, which puts it',own)
                 self.assertNotIn('check script',t); self.assertIn('a check of a formula you ran',first)
@@ -6487,7 +6514,7 @@ class UpperTierHandoff(unittest.TestCase):
 
     def test_codex_astra_only(self):
         step3=self.codex('gpt-6.2-astra').split('\n3. ',1)[1]
-        self.assertIn(self.MARK,step3); self.assertIn('(the requester reads the board)',step3)
+        self.line_only(step3); self.assertIn('(the requester reads the board)',step3)
         self.assertNotIn('SendMessage',step3)
         self.assertTrue(step3.startswith('If the spec asks for an implementation'),step3[:80])
         self.assertIn(self.MARK,self.codex('gpt-6.2-astra',**{'model-selector':'astra','model-mode':'latest'}))
@@ -6522,6 +6549,7 @@ class SourceFetchHandoff(unittest.TestCase):
                   'Do not leave the paper as unverified or write a work package for it'):
             self.assertIn(w,own)
         self.assertNotIn('without asking',own)
+        self.assertEqual("(the app's rule on saving files, not a limit the owner set)" in own,'SendMessage' in tell)
         self.assertEqual('SendMessage' in own,'SendMessage' in tell)
         self.assertTrue(s.startswith('If the spec asks for an implementation'),s[:80])
         self.assertEqual(UpperTierHandoff.MARK in s,upper)

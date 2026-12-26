@@ -59,6 +59,9 @@ board.json (format 1):
   that project in the Codex app: its window starts in the project's registered folder and writes only its work directory
   and the named ones (CONTRACT.md#codex-app-project). Absent = the window starts in its work directory and the app may
   list it outside every project.
+- `upper_tier_note` (optional, board.options.json) — `{"text": "<the owner's own words>", "rule": "<where the rule is
+  written>"}`: added as it stands to the starting text of every window on the upper model tier, after the engine's own
+  line on what such a window does itself (CONTRACT.md#upper-tier-note). Absent = the engine's line alone.
 - `reviewer_takeover` (optional) — `{"roles": ["role-…", ...], "rule": "<where the rule is written>"}`: the successor
   role ids that may take the reviewer role of a request whose reviewer is one native window gone quiet
   (CONTRACT.md#reviewer-takeover). Absent = no takeover from this board (the engine's default); the owner's `human`
@@ -118,8 +121,8 @@ OPTIONS = 'board.options.json'
 GITCRYPT_MAGIC = b'\x00GITCRYPT'
 AUDIENCES = {'owner', 'collaborators'}
 ENCRYPTIONS = {'git-crypt', 'none'}
-FIELDS = {'board_format', 'name', 'case_names', 'case_joints', 'codex_sections', 'audience', 'encryption', 'branch', 'sources', 'readable', 'labels', 'description', 'launch_effort_floor', 'launch_model_allow', 'launch_model_by_project', 'policy_stage_check', 'accept_review_form', 'request_desk', 'delegation_roles', 'ask_prior_search', 'title_fallback', 'owner_names', 'codex_model_policy', 'review_routes', 'review_claim_receipts', 'decision_requests', 'receipt_profiles', 'reviewer_takeover', 'codex_app_project', 'launch_visible'}
-SKIPPABLE = {'name', 'case_names', 'case_joints', 'labels', 'description', 'title_fallback', 'codex_app_project', 'codex_sections', 'launch_visible'}   # what board.options.json may set
+FIELDS = {'board_format', 'name', 'case_names', 'case_joints', 'codex_sections', 'audience', 'encryption', 'branch', 'sources', 'readable', 'labels', 'description', 'launch_effort_floor', 'launch_model_allow', 'launch_model_by_project', 'policy_stage_check', 'accept_review_form', 'request_desk', 'delegation_roles', 'ask_prior_search', 'title_fallback', 'owner_names', 'codex_model_policy', 'review_routes', 'review_claim_receipts', 'decision_requests', 'receipt_profiles', 'reviewer_takeover', 'codex_app_project', 'launch_visible', 'upper_tier_note'}
+SKIPPABLE = {'name', 'case_names', 'case_joints', 'labels', 'description', 'title_fallback', 'codex_app_project', 'codex_sections', 'launch_visible', 'upper_tier_note'}   # what board.options.json may set
 EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')   # a worker's reasoning effort, lowest first
 KEY_RE = re.compile(r'[a-z0-9][a-z0-9-]{1,63}')
 
@@ -333,6 +336,10 @@ def validate(cfg: dict) -> dict:
         if not ok:
             # the engine drops the summary's first clause from a worker's title when it matches one (CONTRACT.md#title-fallback)
             problems.append('title_fallback is {"patterns": ["<regex on the summary\'s first clause>", ...], "rule": "<where the rule is written>"}')
+    utn = cfg.get('upper_tier_note')
+    if utn is not None and not (isinstance(utn, dict) and set(utn) <= {'text', 'rule'} and isinstance(utn.get('text'), str)
+                                and utn['text'].strip() and isinstance(utn.get('rule', ''), str)):
+        problems.append('upper_tier_note is {"text": "<words added to an upper-tier window\'s starting text>", "rule": "<where the rule is written>"}')
     if problems:
         raise ValueError(f'{CONFIG}: ' + '; '.join(problems))
     return {'branch': 'main', 'labels': {}, **cfg}
