@@ -762,6 +762,12 @@ def printed(p, b, digits):
     return bool(v and n and y.isdigit()) and (v in digits or garbled) and (n in digits or p["p"].isdigit() and str(int(n) + 1) in digits) and any(str(int(y) + k) in digits for k in (0, -1, 1))
 
 
+def on_first(f, b):
+    """The title and one author of a record that was found by the edge of the page stands on page 1 itself."""
+    one = squash(f["raw"][0] + " " + (f.get("ocr") or [""])[0])
+    return any(on_page(t, one) >= 0.6 for t in b["titles"]) and any(a in one for a in (surname(x) for x in b["authors"]) if len(a) > 2)
+
+
 def judge(f, bib, hints=()):
     """("work", record, version, how) | ("not", kind) | ("eye", why) | ("undecided", why)."""
     if f.get("bad"):
@@ -787,7 +793,7 @@ def judge(f, bib, hints=()):
         for i in hints:
             b = bib.get(i)
             if b and (matches(f, b) or nearly(f, b)) and any(printed(p, b, d) for p in b["pubs"]):
-                if not is_about(f, b):
+                if not is_about(f, b) or i.startswith("j:") and not on_first(f, b):
                     named = True
                     continue
                 got = ("work", b, "part" if short_of(f, b) else "published", "jref")
@@ -796,6 +802,9 @@ def judge(f, bib, hints=()):
         for i in hints:
             b = bib.get(i)
             if b and matches(f, b) and set(b["isbn"]) & set(f["isbns"]):
+                if f["pages"] < max(60, b["pages"] / 2) or not any(on_page(t, squash(f.get("big", "") + " " + f.get("ocr_big", ""))) >= 0.6 for t in b["titles"]):
+                    named = True   # a chapter, or a text that quotes it, can carry the number of the whole book
+                    continue
                 got = ("work", b, "published", "isbn")
                 break
     if got and got[2] == "part" and got[3] != "stamp" and not own_header(f, got[1]):
@@ -1438,7 +1447,7 @@ def posted(f, b, get=fetch):
 
 # ---------------------------------------------------------------- once a day: what this machine sees
 
-RULES = 11   # raise it when judging changes: what was left undecided is then read again
+RULES = 12   # raise it when judging changes: what was left undecided is then read again
 
 
 def not_papers(cfg):
@@ -1607,6 +1616,9 @@ class Sight:
                 seen.pop(fp, None)
             elif not (lost & set(numbers([f]) + hint[fp])):   # a number without an answer is asked again tomorrow
                 seen[fp] = {"v": RULES, "why": v[1], "hint": hint[fp], "pages": f.get("pages", 0), "marks": f.get("marks", 0), "text": f.get("text", "")}
+        by_edge = {p for p, v in extra.items() if v}
+        came = {f["path"] for _, f, _, _ in self.found} & by_edge
+        self.say(f"found by the edge of the page or an ISBN: {len(came)} entered, {len(by_edge - came)} did not agree with the page")
         note_not_papers(cfg, say_no)
         store(file, seen)
         self.say("read: " + ", ".join(f"{k} {n}" for k, n in tally.most_common()))
@@ -2259,6 +2271,9 @@ def selftest():
             "list": pdf("a/reading.pdf", [(16, "To read"), (10, "on walks:"), (9, "."), (9, "X. AuthorA, " + T1), (9, "J. Walks 3, 14 (2022), doi: 10.1000/walks.1")], 1),
             "plan": pdf("a/what next.pdf", [(16, "What to do next?"), (10, "X. AuthorA"), (9, "Recent work: " + T1), (9, "J. Walks 3, 14 (2022), doi: 10.1000/walks.1")], 8),
             "first years": pdf("a/first years.pdf", [(16, T1), (10, "X. AuthorA")], 20),
+            "chapter": pdf("a/chapter.pdf", [(16, "Rods that are short"), (10, "Ivo Rod"), (9, "in: " + T3), (9, "ISBN 978-0-306-40615-7")], 12),
+            "book": pdf("a/whole book.pdf", [(22, T3), (12, "Ivo Rod"), (9, "ISBN 978-0-306-40615-7")], 80),
+            "headed note": pdf("a/headed.pdf", [(9, "J. RODS VOLUME 7 (1955) 88 89"), (16, "My reading notes"), (9, "on somebody's text about heat")], 5),
             "report": pdf("a/notes on it.pdf", [(16, "Reading: " + T1), (10, "X. AuthorA wrote arXiv:2101.00001v2, and this explains it")], 20),
             "photo talk": pdf("a/evening talk.pdf", [(1, " ")], 30, wide=True, dense=False),
             "upright talk": pdf("a/slides printed upright.pdf", [(24, T3), (12, "Ivo Rod"), (12, "J. Rods 7 (1955) 88")], 20, dense=False),
@@ -2300,6 +2315,10 @@ def selftest():
         ok("a posted file without a stamp is known by its size", posted({"size": 72 * 1024 + 9}, {"arxiv": ["1"]}, oai) == "v2" and posted({"size": 73 * 1024}, {"arxiv": ["1"]}, oai) is None and posted({"size": 70 * 1024}, {"arxiv": ["1"]}, oai) is None)
         two = {"big": "Rods in a row. II. The long ones"}
         ok("the title of a correction does not stand for the paper", of_inspire({"titles": [{"title": "Author Correction: " + T1}, {"title": T1}], "publication_info": [{"journal_title": "J", "journal_volume": "9", "year": 2023}, {"journal_title": "J", "journal_volume": "3", "year": 2017}]})["titles"][0] == T1)
+        whole = {"isbn:9780306406157": dict(bib["10.1000/rods.7"], isbn=["9780306406157"], kind="book", pubs=[], pages=90), "j:J.Rods,7,88": bib["10.1000/rods.7"]}
+        ask1 = lambda k, key: judge(F[os.path.basename(files[k])], whole, [key])[0]  # noqa: E731
+        ok("a chapter does not become the book whose number it carries, the book does", ask1("chapter", "isbn:9780306406157") != "work" and ask1("book", "isbn:9780306406157") == "work")
+        ok("a journal at the edge of somebody's notes does not make them the paper", ask1("headed note", "j:J.Rods,7,88") != "work" and ask1("contents", "j:J.Rods,7,88") == "work")
         he = lambda e: header({"edge": e})  # noqa: E731
         ok("the edge of a page gives journal, volume and page", he("PHYSICAL REVIEW D VOLUME 50, NUMBER 6 15 SEPTEMBER 1994 3874 3875")[:2] == ("Phys.Rev.D", "50") and he("PHYSICAL REVIEW D VOLUME 50, NUMBER 6 15 SEPTEMBER 1994 3874 3875")[2][0] == 3874 and he("Nuclear Physics B267 (1986) 181-202 182")[:2] == ("Nucl.Phys.B", "267") and he("Nuclear Physics B267 (1986) 181-202 182")[2][0] == 181
            and he("Volume 111B, number 4 PHYSICS LETTERS 22 April 1982 98 99")[:2] == ("Phys.Lett.B", "111") and he("the running text of 1994") is None)
@@ -2355,8 +2374,8 @@ def selftest():
         n = tb.write()
         ok("the tables pass their own rules", n > 5 and problems(Tables(cfg.library), cfg) == [])
         ok("one line for one work, whatever number led to it", [r["key"] for r in table(os.path.join(cfg.library, "works.tsv"))] == ["arXiv:2101.00001", "arXiv:2202.00002", "doi:10.1000/film.2", "doi:10.1000/rods.7"])
-        ok("the counts say how many wait, and what the name closed", [int(tb.counts["dropbox"][k]) for k in COLUMNS["counts"][1:]] == [28, 11, 0, 16, 0, 1])
-        ok("what waits stands in the queue without a name, those without any copy first", [q[0] for q in queue] == sorted(q[0] for q in queue) and len(queue) == 16 and all(re.fullmatch("[0-9a-f]{16}", q[2]) for q in queue))
+        ok("the counts say how many wait, and what the name closed", [int(tb.counts["dropbox"][k]) for k in COLUMNS["counts"][1:]] == [31, 11, 0, 19, 0, 1])
+        ok("what waits stands in the queue without a name, those without any copy first", [q[0] for q in queue] == sorted(q[0] for q in queue) and len(queue) == 19 and all(re.fullmatch("[0-9a-f]{16}", q[2]) for q in queue))
         every = "".join(open(p, encoding="utf-8").read() for p in glob.glob(os.path.join(cfg.library, "**", "*"), recursive=True) if os.path.isfile(p) and not p.endswith("search.py"))
         ok("nothing that is not a work is named in the tables", not re.search("draft|one.pdf|talk|plot|other.pdf|ms.pdf|応募|Quill|Something else", every))
         again = Tables(cfg.library)
@@ -2376,7 +2395,7 @@ def selftest():
         ok("found by the twelfth author and a year one off, the published copy first", "手元の論文 1 件" in a and a.index("出版版") < a.index("arXiv v2") and "この機械に実体" in a)
         ok("found by number and by words of the title", "J.Films 12 345" in asked("10.1000/film.2") and "J.Films 12 345" in asked("magnetic", "film"))
         ok("a place that only one machine has is named with the machine", "First の down/x.pdf" in asked("Person", "1961"))
-        ok("nothing found is not 'not here'", "とは言えない" in asked("Koopman", "1931") and "未判定 16 個" in asked("Koopman", "1931"))
+        ok("nothing found is not 'not here'", "とは言えない" in asked("Koopman", "1931") and "未判定 19 個" in asked("Koopman", "1931"))
         ok("search.py answers alone, with the standard library", asked("magnetic", "film", script=True) == asked("magnetic", "film"))
         first = mirror(cfg, queue)
         ok("the copy in Dropbox has the same files and answers the same", first > 5 and same_as_mirror(cfg)[0] == 0 and mirror(cfg, queue) == 0 and subprocess.run([sys.executable, "-I", os.path.join(cfg.mirror, "search.py"), "magnetic", "film"], capture_output=True, text=True, check=False, env={"HOME": t, "PATH": os.environ["PATH"]}).stdout == asked("magnetic", "film"))
