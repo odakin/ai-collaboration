@@ -2025,6 +2025,115 @@
       "expect_pass": [
         "本人が話を進めたら捨てる"
       ]
+    },
+    {
+      "name": "方針の問いの前の記録を黙って捨てる (直す前)",
+      "pairs": [
+        [
+          "            if payload['ground'] in PRIOR_GROUNDS or (payload.get('prior') or '').strip():\n",
+          "            if payload['ground'] in PRIOR_GROUNDS:\n"
+        ]
+      ],
+      "expect_fail": [
+        "方針の問いでも、 渡した前の記録が台帳と本人の段に残る"
+      ]
+    },
+    {
+      "name": "立てる時に制約の出どころを見ない",
+      "pairs": [
+        [
+          "            or limits.limit_problem(it.get('ground'), text, it.get('effect'), it.get('prior'), it.get('prior_terms') or [],\n                                    owner_names(root))\n",
+          ""
+        ]
+      ],
+      "expect_fail": [
+        "作業の側の約束を外す問いは立てない"
+      ]
+    },
+    {
+      "name": "言い直す時に制約の出どころを見ない",
+      "pairs": [
+        [
+          "                    or limits.limit_problem(same.get('ground'), text, effect, prior, terms, owner_names(root))\n",
+          ""
+        ]
+      ],
+      "expect_fail": [
+        "言い直しで、 出どころを作業の側の約束に替えた物も立てない"
+      ]
+    },
+    {
+      "name": "立てる時に止まる仕事の欄を求めない",
+      "pairs": [
+        [
+          "            or limits.waiting_problem(it.get('ground'), it.get('while_waiting'), about_problem))\n",
+          "            )\n"
+        ]
+      ],
+      "expect_fail": [
+        "止まる仕事の欄が無い選ぶ問いは立てない"
+      ]
+    },
+    {
+      "name": "止まる仕事を本人の段に出さない",
+      "pairs": [
+        [
+          "            if limits.waiting_line(r.get('while_waiting')):\n",
+          "            if False:\n"
+        ]
+      ],
+      "expect_fail": [
+        "言い直しで止まる仕事を書けば、 段と台帳に出る"
+      ]
+    },
+    {
+      "name": "言い直しで前の欄を引き継がない",
+      "pairs": [
+        [
+          "            waiting = (it.get('while_waiting') or same.get('while_waiting') or '').strip()\n",
+          "            waiting = (it.get('while_waiting') or '').strip()\n"
+        ]
+      ],
+      "expect_fail": [
+        "言い直しは前の欄を引き継ぐ"
+      ]
+    },
+    {
+      "name": "先の返事に出した承認の段を、 毎回書かせる (直す前)",
+      "pairs": [
+        [
+          "        if mine == [lb] and approval_unshown(st[lb], parts) == []:\n            continue\n",
+          ""
+        ]
+      ],
+      "expect_fail": [
+        "先の返事に名と値が出ていれば、 後の返事を差し戻さない"
+      ]
+    },
+    {
+      "name": "開いた承認の問いが 2 つでも、 先の返事で足りるとする",
+      "pairs": [
+        [
+          "        if mine == [lb] and approval_unshown(st[lb], parts) == []:\n",
+          "        if approval_unshown(st[lb], parts) == []:\n"
+        ]
+      ],
+      "expect_fail": [
+        "開いた承認の問いが 2 つなら、 最後の返事に無いと差し戻す"
+      ]
+    },
+    {
+      "name": "承認の段がどこにも出ていなくても差し戻さない",
+      "pairs": [
+        [
+          "        if mine == [lb] and approval_unshown(st[lb], parts) == []:\n",
+          "        if mine == [lb]:\n"
+        ]
+      ],
+      "expect_fail": [
+        "どの返事にも出ていなければ、 今までどおり差し戻す"
+      ]
     }
-  ]
+  ],
+  "_comment_limits": "2026-12-26 に足した分 = 前の記録をどの理由でも残す・制約の出どころ・止まる仕事の欄・先の返事に出した承認の段を書き直させない、 も 1 つずつ外した版でそれぞれ落ちるか"
 }

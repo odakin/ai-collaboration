@@ -137,6 +137,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import board_candidates as bcand  # noqa: E402
+import board_ask_limits as limits  # noqa: E402
 import board_owner_classes as owner_classes  # noqa: E402
 
 try:
@@ -320,7 +321,7 @@ def state(recs):
                 a.setdefault('rewords', []).append({'from': a['text'], 'from_recommend': a.get('recommend', ''),
                                                     'reason': r.get('reason', ''), 'created_at': r.get('created_at', '')})
                 a['text'] = r.get('text') or a['text']
-                for k in ('recommend', 'about', 'effect', 'prior', 'prior_terms', 'prior_hits', 'files', 'evidence', 'ground'):
+                for k in ('recommend', 'about', 'effect', 'prior', 'prior_terms', 'prior_hits', 'while_waiting', 'files', 'evidence', 'ground'):
                     if r.get(k):
                         a[k] = r[k]
                 a['groupable'] = r.get('groupable') is True
@@ -977,8 +978,8 @@ def _judge_candidate(v, repo, rel, cand, session):
         return {}
 
 
-NO_CANDIDATE = ('当てる候補が見つからない ({why})。 この形のまま答えをもらっても、 守りの道具は承認として受けない (答えの直前の返事に、'
-                ' file の名と候補の SHA-256 の頭が要る = 本人がもう 1 度答えることになる)。 次のどれかにする: (1) 候補ができてから 1 回で'
+NO_CANDIDATE = ('当てる候補が見つからない ({why})。 この形のまま答えをもらっても、 守りの道具は承認として受けない (本人が最後に話してから後の返事の'
+                ' どれか 1 つに、 file の名と候補の SHA-256 の頭が要る = 本人がもう 1 度答えることになる)。 次のどれかにする: (1) 候補ができてから 1 回で'
                 ' 問う = --key request:<依頼の id> (提出の候補を道具が読む) か --candidate <repo>:<path>=<候補の全文の絶対 path> /'
                 ' (2) 候補の前に形を決めてもらう = --ground policy で「〜の形に直す方針でよいですか」 と聞く (当てる・差し替えると'
                 '書かない。 その答えは候補を当てる承認には使えない) / (3) 守られた file を当てる話でない = --not-apply \'<何の話か>\'')
@@ -1192,7 +1193,8 @@ def _decide(root, st, it, me, mine=None):
         if _norm(same['text']) == _norm(text) and not it.get('reword'):
             return 'reused', {'status': 'reused', 'label': same['label'], 'text': same['text'], 'recommend': same.get('recommend', ''),
                               'ground': same.get('ground', ''), 'about': same.get('about', ''), 'effect': same.get('effect', ''),
-                              'prior': same.get('prior', ''), 'files': same.get('files') or [],
+                              'prior': same.get('prior', ''), 'while_waiting': same.get('while_waiting', ''),
+                              'files': same.get('files') or [],
                               'message': '同じ問い (同じ key・同じ文) が開いている = 新しく立てずにその印で問う'}
         if it.get('reword'):
             # the same question in other words keeps its label (measured: re-asking under a new label changed the
@@ -1201,7 +1203,11 @@ def _decide(root, st, it, me, mine=None):
             about = (it.get('about') or same.get('about') or '').strip()
             prior = (it.get('prior') or same.get('prior') or '').strip()
             terms = [t for t in (it.get('prior_terms') or same.get('prior_terms') or []) if t]
-            prob = about_problem(about, text) or prior_problem(same.get('ground'), prior, terms)
+            waiting = (it.get('while_waiting') or same.get('while_waiting') or '').strip()
+            effect = (it.get('effect') or same.get('effect') or '').strip()
+            prob = (about_problem(about, text) or prior_problem(same.get('ground'), prior, terms)
+                    or limits.limit_problem(same.get('ground'), text, effect, prior, terms, owner_names(root))
+                    or limits.waiting_problem(same.get('ground'), waiting, about_problem))
             if prob:
                 return 'refused', {'status': 'refused', 'text': text, 'label': same['label'], 'message': prob}
             return 'reworded', {'status': 'reworded', 'label': same['label'], 'text': text,
@@ -1211,8 +1217,8 @@ def _decide(root, st, it, me, mine=None):
                                 'evidence': it['evidence'] if it.get('files') else same.get('evidence'),
                                 'denied': same.get('denied'), 'applied': same.get('applied'),
                                 'recommend': (it.get('recommend') or same.get('recommend') or '').strip()[:MAX_TEXT],
-                                'about': about, 'effect': (it.get('effect') or same.get('effect') or '').strip()[:MAX_TEXT],
-                                'prior': prior, 'prior_terms': terms,
+                                'about': about, 'effect': effect[:MAX_TEXT],
+                                'prior': prior, 'prior_terms': terms, 'while_waiting': waiting,
                                 'reason': it['reword'], 'message': f'言い直した (同じ印のまま。 変えたこと: {it["reword"][:120]})'}
         hit = next((k for k in keys if k in (same.get('keys') or [])), keys[0])
         return 'refused', {'status': 'refused', 'text': text, 'label': same['label'],
@@ -1247,7 +1253,10 @@ def _decide(root, st, it, me, mine=None):
                     ' 検収係の受け取りから出す問いには --key request:<依頼 id> を付ける (受け取りが本人のものと分類した問いだけが立つ)。'
                     ' 受け取りから出したのでない問いなら、 どこから出たかの key (todo:<repo>:<id> / plan:<path>#<item> / session:<id>)'
                     ' か --not-from-review \'<1 行>\' を付ける')}
-    prob = about_problem(it.get('about'), text) or prior_problem(it.get('ground'), it.get('prior'), it.get('prior_terms'))
+    prob = (about_problem(it.get('about'), text) or prior_problem(it.get('ground'), it.get('prior'), it.get('prior_terms'))
+            or limits.limit_problem(it.get('ground'), text, it.get('effect'), it.get('prior'), it.get('prior_terms') or [],
+                                    owner_names(root))
+            or limits.waiting_problem(it.get('ground'), it.get('while_waiting'), about_problem))
     if prob:
         return 'refused', {'status': 'refused', 'text': text, 'message': prob}
     note = it.get('_note') or ''
@@ -1290,7 +1299,7 @@ def ask(root, items, *, session=None, agent='claude', project='', path=None, val
             payload = dict(payload, _dir_note=dmsg, negation_reason=nreason[:MAX_TEXT] if flagged else '')
             if kind == 'reworded' and dmsg:
                 payload['message'] = f"{payload['message']} {dmsg}"
-        if kind in ('ask', 'reworded') and payload.get('ground') in PRIOR_GROUNDS:
+        if kind in ('ask', 'reworded') and (payload.get('ground') in PRIOR_GROUNDS or payload.get('prior_terms')):
             found = prior_search(root, payload.get('prior_terms') or [])
             payload = dict(payload, prior_hits=found['hits'], prior_weighty=found['weighty'],
                            prior_lines=found['lines'], prior_note=prior_note(payload.get('prior'), found))
@@ -1326,7 +1335,7 @@ def ask(root, items, *, session=None, agent='claude', project='', path=None, val
                 new.append({'type': 'reword', 'label': payload['label'], 'text': payload['text'], 'recommend': payload['recommend'],
                             'about': payload.get('about', ''), 'effect': payload.get('effect', ''),
                             'prior': payload.get('prior', ''), 'prior_terms': payload.get('prior_terms') or [],
-                            'prior_hits': payload.get('prior_hits'),
+                            'prior_hits': payload.get('prior_hits'), 'while_waiting': payload.get('while_waiting', ''),
                             'reason': payload['reason'][:MAX_TEXT], 'session': me, 'created_at': now_iso()})
                 if payload.get('groupable'):
                     new[-1]['groupable'] = True
@@ -1350,10 +1359,14 @@ def ask(root, items, *, session=None, agent='claude', project='', path=None, val
                    'denied': (payload.get('denied') or '')[:MAX_TEXT],
                    'about': (payload.get('about') or '').strip(), 'effect': (payload.get('effect') or '').strip()[:MAX_TEXT],
                    'session': me, 'agent': agent, 'project': project, 'created_at': now_iso()}
-            if payload['ground'] in PRIOR_GROUNDS:
+            if payload['ground'] in PRIOR_GROUNDS or (payload.get('prior') or '').strip():
+                # kept on every ground: on the others it was dropped without a word (measured: the line that called a
+                # limit the work side's own went in on a policy ask, and the owner read the question without it)
                 rec.update(prior=(payload.get('prior') or '').strip(),
                            prior_terms=[t for t in (payload.get('prior_terms') or []) if t],
                            prior_hits=payload.get('prior_hits'), prior_weighty=payload.get('prior_weighty'))
+            if (payload.get('while_waiting') or '').strip():
+                rec['while_waiting'] = payload['while_waiting'].strip()
             if payload.get('negation_reason'):
                 rec['negation_reason'] = payload['negation_reason']
             if payload.get('groupable'):
@@ -1366,6 +1379,7 @@ def ask(root, items, *, session=None, agent='claude', project='', path=None, val
             out.append({'status': 'made', 'label': label, 'text': rec['text'], 'recommend': rec['recommend'], 'message': msg,
                         'ground': rec['ground'], 'about': rec['about'], 'effect': rec['effect'], 'prior': rec.get('prior', ''),
                         'prior_note': payload.get('prior_note', ''), 'prior_lines': payload.get('prior_lines') or [],
+                        'while_waiting': rec.get('while_waiting', ''),
                         'files': rec.get('files') or [], 'approval_note': payload.get('approval_note', ''),
                         'sibling_note': payload.get('sibling_note', '')})
         _append(p, new)
@@ -1394,6 +1408,8 @@ def format_block(results):
                 lines.append(f"　前の記録: {r['prior']}")
             if r.get('recommend'):
                 lines.append(f"　おすすめ: {r['recommend']}")
+            if limits.waiting_line(r.get('while_waiting')):
+                lines.append(limits.waiting_line(r['while_waiting']))
             if '⚠️' in r.get('message', '') or '別の問い' in r.get('message', '') or r['status'] == 'reworded':
                 lines.append(f"　({r['message']})")
         elif r['status'] == 'answered-before':
@@ -3011,9 +3027,10 @@ def mentioned_labels(text, labels):
 def approval_gaps(text, st):
     """[(label, [missing names and heads])] for each open approval ask (ground rule / protected, with candidate heads in
     its text) the reply names without the file names and heads its text carries. The guard records the owner's answer
-    as an approval only when the reply just before it shows each file's name and the head of the candidate's SHA-256
-    (claude-config conventions/agent-rule-ownership.md#approval); measured: the asks carried both,
-    the reply re-listing them summed them up in one line, and the owner's answers could not be recorded."""
+    as an approval only when one reply since the owner's previous words shows each file's name and the head of the
+    candidate's SHA-256 (claude-config conventions/agent-rule-ownership.md#approval); measured: the asks carried both,
+    the reply re-listing them summed them up in one line, and the owner's answers could not be recorded. It reads this
+    one reply; hook_stop leaves out the only open ask an earlier reply of the same stretch already showed whole."""
     t = unicodedata.normalize('NFKC', text or '')
     tl = t.lower()
     open_judged = [lb for lb, a in st.items() if a.get('status') == 'open' and a.get('ground') in JUDGED]
@@ -3109,7 +3126,8 @@ def hook_stop(root, data, path=None):
         msgs.append('本人に答えを求める段に、 掲示板の問いの印 (〔問 H12〕 の形) が付いていない'
                     f' (「{loose[0]}」 ほか)。 問いを立ててから (python3 {here} ask --root <掲示板> --about \'<何の話か 1 文>\''
                     ' --effect \'<変えると何が変わるか>\' --text … --recommend … --ground <理由>、'
-                    f' 理由が {" か ".join(PRIOR_GROUNDS)} なら --prior-term <引いた語> --prior \'<前の決定・額・約束と出どころ>\')、'
+                    f' 理由が {" か ".join(PRIOR_GROUNDS)} なら --prior-term <引いた語> --prior \'<前の決定・額・約束と出どころ>\'、'
+                    f' 理由が {"・".join(limits.WAITING_GROUNDS)} なら {limits.WAITING_FORM})、'
                     ' 短い追記に「上の問いを台帳に立てた」 の 1 行と、'
                     ' 道具が出した問いの段 (中身が先、 印は後ろ) を貼る。 本人に印や番号で答えるよう求める文は書かない'
                     ' (「上の番号は使わない」 は本人に印を使えと言う文に読まれた = 実測)。'
@@ -3131,8 +3149,16 @@ def hook_stop(root, data, path=None):
                     ' 本人に印や番号を打たせない (答え方を示すなら「送って」「推しで」 のような中身を知らなくても言える語で)。'
                     ' 該当の文だけを、 問いの中身で言い直す短い追記にする (前の返事は出し直さない。 正本 ='
                     ' claude-config/conventions/concise-output.md#decision-questions の「作業側の符号だけで聞かない」)')
+    parts, boxes, owner_key = reply_parts(tp)
+    approvals = [lb for lb in shown_by(recs, session) if lb in st and st[lb].get('ground') in JUDGED and approval_need(st[lb])[1]]
+    mine = [lb for lb in approvals if st[lb].get('status') == 'open']
     gaps = []
     for lb, miss in approval_gaps(text, st):
+        # shown whole since the owner last spoke: nothing to paste again (measured: the same ask was written out more than
+        # ten times in a night of notice turns). With two open approvals one short answer would bind to either, so the
+        # last reply shows the one that is asked now
+        if mine == [lb] and approval_unshown(st[lb], parts) == []:
+            continue
         k = _key('approval', lb + ',' + ','.join(miss))
         if k not in seen and k not in new:
             new.append(k)
@@ -3141,13 +3167,11 @@ def hook_stop(root, data, path=None):
         here = Path(__file__).resolve()
         shown = '、 '.join(f'{st[lb]["text"][:40]}… ({lb}) に {" ".join(m)}' for lb, m in gaps[:3])
         msgs.append(f'守られた file の承認を待つ問いを返事に出したのに、 その問いの file の名と候補の SHA-256 の頭が同じ返事に無い'
-                    f' ({shown})。 このままでは本人が答えても承認として記録できない (守りの道具は、 答えの直前の返事に file ごとの名と'
-                    f' 頭があるときだけ答えを承認と読む)。 python3 {here} list --block --label <印> が出す問いの段を要約せずに貼る'
-                    ' 短い追記にする (CONTRACT.md#owner-asks)')
+                    f' ({shown})。 このままでは本人が答えても承認として記録できない (守りの道具は、 本人が最後に話してから後の返事のどれか 1 つに'
+                    f' file ごとの名と頭があるときだけ、 答えを承認と読む)。 python3 {here} list --block --label <印> が出す問いの段を'
+                    ' 要約せずに貼る短い追記にする。 開いた承認の問いが 1 つなら 1 度出せば足り、 書き直さない。 2 つ以上なら、'
+                    ' いま答えを求める 1 つの段だけを最後の返事に貼る (CONTRACT.md#owner-asks)')
     here = Path(__file__).resolve()
-    parts, boxes, owner_key = reply_parts(tp)
-    approvals = [lb for lb in shown_by(recs, session) if lb in st and st[lb].get('ground') in JUDGED and approval_need(st[lb])[1]]
-    mine = [lb for lb in approvals if st[lb].get('status') == 'open']
     asked = [b for b in boxes if apply_form(b) and not MANUSCRIPT.search(unquoted(b))]
     if asked and not mine and not any(approval_unshown(st[lb], parts) == [] for lb in approvals):   # answered in this turn
         # measured: a box asked whether to apply one file by its value, the same change's test was not named, and the
@@ -3205,7 +3229,8 @@ def digest(root, session, max_chars=8000, path=None):
     for a in opened:
         lines.append(f"❓ {(a['about'][:120] + ' → ') if a.get('about') else ''}{a['text'][:200]} ({a['label']})"
                      + (f" / 前の記録: {a['prior'][:150]}" if a.get('prior') else '')
-                     + f" / おすすめ: {a.get('recommend', '')[:150]}")
+                     + f" / おすすめ: {a.get('recommend', '')[:150]}"
+                     + (f" / 答えが無い間: {a['while_waiting'][:200]}" if a.get('while_waiting') else ''))
     out, n = [], 0
     for i, ln in enumerate(lines):
         if n + len(ln) > max_chars:
@@ -3256,6 +3281,9 @@ def main(argv=None):
                          ' の問いに要る。 無ければ \'無し (見た範囲 = …)\'')
     ap.add_argument('--prior-term', action='append', default=[],
                     help='前の記録を引いた主題の語 (複数可、 全部の問いに共通)。 掲示板が名指す検索をこの語で回す')
+    ap.add_argument('--while-waiting', action='append', default=[],
+                    help=f'答えが無い間に止まる仕事と進める仕事 (問い 1 つに 1 つ、 理由が {"/".join(limits.WAITING_GROUNDS)} の問いに要る)。'
+                         f' 形 = {limits.WAITING_FORM}。 止まる仕事が在るときだけ本人の段に 1 行出る')
     ap.add_argument('--candidate', action='append', default=[], metavar='<repo>:<path>=<file>',
                     help='当てる承認の問いの候補 (<repo>:<repo の中の path>=<候補の全文の絶対 path>、 複数可)。 file の名と SHA-256 の頭は道具が'
                          '問いに入れる。 --key request:<id> の提出に候補が在れば要らない')
@@ -3300,8 +3328,8 @@ def main(argv=None):
                 raise ValueError('--candidate は問い 1 つずつに付ける (--text を 1 つにして呼び分ける)')
             if n > 1 and a.key:
                 raise ValueError('key は問い 1 つずつに付ける (--text を 1 つにして呼び分ける)')
-            if any(len(v) not in (0, n) for v in (a.about, a.effect, a.prior)):
-                raise ValueError('--about / --effect / --prior は問い 1 つに 1 つ (--text と同じ数。 --effect は無くてもよい)')
+            if any(len(v) not in (0, n) for v in (a.about, a.effect, a.prior, a.while_waiting)):
+                raise ValueError('--about / --effect / --prior / --while-waiting は問い 1 つに 1 つ (--text と同じ数。 --effect は無くてもよい)')
             if a.label and (n > 1 or len(a.label) > 1):
                 raise ValueError('ask の --label は言い直す問い 1 つの印 (--text を 1 つにして、 --reword と一緒に)')
             items = [{'text': t, 'recommend': a.recommend[i] if a.recommend else '',
@@ -3309,6 +3337,7 @@ def main(argv=None):
                       'evidence': (a.evidence[i] if len(a.evidence) == n else (a.evidence[0] if a.evidence else '')),
                       'about': a.about[i] if a.about else '', 'effect': a.effect[i] if a.effect else '',
                       'prior': a.prior[i] if a.prior else '', 'prior_terms': a.prior_term,
+                      'while_waiting': a.while_waiting[i] if a.while_waiting else '',
                       'candidates': a.candidate, 'not_apply': a.not_apply,
                       'applied': a.applied, 'groupable': a.groupable, 'reask': a.reask, 'denied': a.denied, 'reword': a.reword,
                       'target': a.label[0] if a.label else '',
@@ -3815,7 +3844,8 @@ def _approval_selftest(check):
         ev(0, 'request', assignee={'agent': 'claude', 'session_id': 'role-w'})
 
         def one(text, **kw):
-            it = dict({'text': text, 'ground': 'policy', 'recommend': '当てる', 'keys': ['request:' + rid], 'about': '守りの道具の直しの件'}, **kw)
+            it = dict({'text': text, 'ground': 'policy', 'recommend': '当てる', 'keys': ['request:' + rid], 'about': '守りの道具の直しの件',
+                       'while_waiting': '止まる = なし / 進める = なし'}, **kw)
             return ask(root, [it], session='boss', path=led, validator=v)[0]
         # 実測の形 (値の無い「N file を当ててよいか」・「直してよいか (… の後に当てる)」) = 候補がまだ無ければ、 問う前に断る
         for t in ('守りの道具の 7 file を当て、 配線の 3 file をこの窓で当ててよいですか', '守りの道具 2 つを直してよいですか (検収係の確かめの後に当てる)',
@@ -4392,10 +4422,96 @@ def _reword_selftest(check, ask):
               f'言い直し: 前の返事に別の件の開いた問いがあれば確かめを残す {msg[:120]} {ans}')
 
 
+def _limits_selftest(check, full_ask):
+    """The source of a limit, what stops meanwhile, and the approval block that an earlier reply already showed. The
+    wording checks themselves are board_ask_limits.py's own cases; here is what the ledger does with them."""
+    with tempfile.TemporaryDirectory() as td:
+        os.environ['BOARD_ASKS_STATE_DIR'] = str(Path(td) / 'state')
+        led, tr = Path(td) / 'asks.jsonl', Path(td) / 't.jsonl'
+        idle = '止まる = なし / 進める = 下調べ'
+
+        def one(sid='lim', **kw):   # a policy ask needs the key of its work, and one work asks its policy once
+            it = dict({'keys': [] if kw.get('target') or kw.get('ground') == 'choice' else [f'session:{sid}'],
+                       'text': '下調べの方針でよいですか', 'ground': 'policy', 'recommend': 'その形で', 'about': '会場選びの件',
+                       'while_waiting': idle}, **kw)
+            return full_ask(None, [it], session=sid, path=led)[0]
+        # the prior record on a policy ask (it was dropped without a word)
+        own = '本人が読むまで写さない、 という作業の側の約束'
+        r = one('lim-a', prior=own, prior_terms=['写さない'])
+        rec = load(led)[-1]
+        check(r['status'] == 'made' and rec.get('prior') == own and rec.get('prior_terms') == ['写さない']
+              and f'　前の記録: {own}' in format_block([r]), f'方針の問いでも、 渡した前の記録が台帳と本人の段に残る {r}')
+        r = one('lim-b', text='下見の方針でよいですか')
+        check(r['status'] == 'made' and 'prior' not in load(led)[-1] and '前の記録' not in format_block([r]),
+              '方針の問いに前の記録を求めはしない (渡さなければ、 段も今までと同じ)')
+        # the measured case: lifting a promise the work side made
+        lift = {'text': '結果を、 共有の置き場に置いてよいですか', 'effect': '本人が読むまで写さない、 という今の約束を、 この分だけ外します',
+                'recommend': '置く'}
+        r = one('lim-c', prior=own, prior_terms=['写さない'], **lift)
+        check(r['status'] == 'refused' and '出どころが無い' in r['message'], f'作業の側の約束を外す問いは立てない {r}')
+        r = one('lim-c', ground='choice', prior='無し (見た範囲 = 台帳と会話の記録)', prior_terms=['写さない'], **lift)
+        check(r['status'] == 'made', f'引いて見つからなければ、 語と範囲を書いて立つ {r}')
+        r2 = one('lim-c', ground='choice', reword='文を短くした', target=r['label'], prior=own, **dict(lift, text='結果を共有の置き場に置いてよいですか'))
+        check(r2['status'] == 'refused' and '出どころが無い' in r2['message'], '言い直しで、 出どころを作業の側の約束に替えた物も立てない')
+        # what stops while there is no answer
+        r = one(text='題を決めてよいですか', ground='choice', prior='無し (見た範囲 = 台帳)', prior_terms=['題'], while_waiting='')
+        check(r['status'] == 'refused' and '--while-waiting' in r['message'], '止まる仕事の欄が無い選ぶ問いは立てない')
+        q = dict(text='題を決めてよいですか', ground='choice', prior='無し (見た範囲 = 台帳)', prior_terms=['題'])
+        plain = one(**q)
+        block = format_block([plain]).splitlines()
+        check(plain['status'] == 'made' and block == ['会場選びの件', f"題を決めてよいですか 〔問 {plain['label']}〕",
+                                                      '　前の記録: 無し (見た範囲 = 台帳)', '　おすすめ: その形で'],
+              f'止まる仕事が無ければ、 本人の段は 1 字も変わらない {block}')
+        r = one(**dict(q, text='題を決めてよいか', reword='題の案を足した', target=plain['label'], while_waiting='止まる = 2 人の議論 / 進める = なし'))
+        now = state(load(led))[plain['label']]
+        check(r['status'] == 'reworded' and format_block([r]).splitlines()[4] == '　答えが無い間、 止まる仕事: 2 人の議論'
+              and now.get('while_waiting') == '止まる = 2 人の議論 / 進める = なし', f'言い直しで止まる仕事を書けば、 段と台帳に出る {r}')
+        r = one(**dict(q, text='題を決めますか', reword='語尾', target=plain['label'], while_waiting=''))
+        check(r['status'] == 'reworded' and r.get('while_waiting') == '止まる = 2 人の議論 / 進める = なし', '言い直しは前の欄を引き継ぐ')
+        r = one(**dict(q, text='名を決めてよいですか', while_waiting='止まる = tools/x.py の直し / 進める = なし'))
+        check(r['status'] == 'refused' and '本人が読む' in r['message'], '止まる仕事に作業側の語があれば断る (本人の段に出る)')
+        check('答えが無い間' in digest(None, 'lim', path=led), '圧縮の後の一覧にも、 止まる仕事と進める仕事が残る')
+        # the approval block: one reply since the owner last spoke is enough, and two open approvals need the last one
+        files = lambda h: [{'repo': 'work', 'path': 'tools/a.py', 'sha': h * 64}]   # noqa: E731
+        ap = Path(td) / 'ap.jsonl'
+
+        def rows(*recs):
+            tr.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in recs))
+        say = lambda role, t: {'type': role, 'message': {'role': role, 'content': [{'type': 'text', 'text': t}]}}   # noqa: E731
+        owner = {'type': 'user', 'origin': {'kind': 'human'}, 'message': {'role': 'user', 'content': 'はい'}}
+        notice = say('user', '<task-notification>終わった</task-notification>')
+        ended = {'type': 'system', 'subtype': 'stop_hook_summary'}   # what the app writes after a Stop: the reply before it was judged then
+        n = [0]
+
+        def stop(open_labels, *recs):
+            n[0] += 1
+            _append(ap, [{'type': 'ask', 'label': lb, 'ground': 'rule', 'text': '候補のとおり当ててよいですか', 'files': files(h),
+                          'session': f'ap{n[0]}', 'created_at': now_iso()} for lb, h in open_labels])
+            rows(*recs)
+            return hook_stop(None, {'session_id': f'ap{n[0]}', 'transcript_path': str(tr)}, path=ap) or ''
+        full = lambda lb, h: f'候補のとおり当ててよいですか 〔問 {lb}〕\n　当てる file と、 候補の SHA-256 の頭:\n　- work/tools/a.py = {h * 12}'   # noqa: E731
+        out = stop([('H71', 'a')], owner, say('assistant', full('H71', 'a')), ended, notice, say('assistant', '作業が 1 つ済んだ。 (H71) はそのまま。'))
+        check('同じ返事に無い' not in out, f'先の返事に名と値が出ていれば、 後の返事を差し戻さない {out[:200]}')
+        out = stop([('H72', 'b')], owner, say('assistant', '作業が 1 つ済んだ。 候補を当てる件 (H72) はそのまま。'))
+        check('H72' in out and '同じ返事に無い' in out, f'どの返事にも出ていなければ、 今までどおり差し戻す {out[:200]}')
+        out = stop([('H73', 'c')], say('assistant', full('H73', 'c')), ended, owner, say('assistant', '作業が 1 つ済んだ。 (H73) はそのまま。'))
+        check('同じ返事に無い' in out, f'本人の前の発言より前の返事は数えない {out[:200]}')
+        out = stop([('H74', 'd'), ('H75', 'e')], owner, say('assistant', full('H74', 'd') + '\n\n' + full('H75', 'e')), ended, notice,
+                   say('assistant', '作業が 1 つ済んだ。 (H74) はそのまま。'))
+        check('H74' in out and '1 つの段だけ' in out, f'開いた承認の問いが 2 つなら、 最後の返事に無いと差し戻す {out[:300]}')
+        out = stop([('H76', 'f')], owner, say('assistant', '当てる file は tools/a.py。 (H76)'), ended, notice,
+                   say('assistant', f'値は {"f" * 12}。 (H76) はそのまま。'))
+        check('同じ返事に無い' in out, '名と値が別々の返事に分かれている物は、 出ていると数えない')
+
+
 def selftest():
     ok = True
     verbose = bool(os.environ.get('BOARD_ASKS_SELFTEST_VERBOSE'))   # PASS lines too (board_asks.mutants.json reads them)
-    real_ask = globals()['ask']
+    full_ask = globals()['ask']
+
+    def real_ask(root, items, **kw):
+        # the cases of the about / prior-record fields; what stops meanwhile has its own cases, which call full_ask
+        return full_ask(root, [dict({'while_waiting': '止まる = なし / 進める = なし'}, **it) for it in items], **kw)
 
     def ask(root, items, **kw):
         # the cases older than the about / prior-record fields fill them (those fields have their own cases below,
@@ -5183,7 +5299,8 @@ def selftest():
             os.environ['BOARD_ASKS_LEDGER'] = str(led)
             out, err = io_run(main, ['ask', '--root', td, '--text', 'CLI の問い', '--ground', 'fact'])
             check(out[0] == 3 and '何の話か' in out[1], f'CLI: --about の無い問いは exit 3 で立てない {out}')
-            out, err = io_run(main, ['ask', '--root', td, '--text', 'CLI の問い', '--ground', 'fact', '--about', good])
+            out, err = io_run(main, ['ask', '--root', td, '--text', 'CLI の問い', '--ground', 'fact', '--about', good,
+                                     '--while-waiting', '止まる = 名簿の整理 / 進める = なし'])
             check(out[0] == 0 and out[1].splitlines()[0] == good, f'CLI: --about があれば立ち、 段の 1 行目が何の話か {out}')
             out, err = io_run(main, ['ask', '--root', td, '--text', '一', '--text', '二', '--ground', 'fact', '--about', good])
             check(out[0] == 1 and '問い 1 つに 1 つ' in err, 'CLI: 問いが 2 つで --about が 1 つなら引数の誤り')
@@ -5240,6 +5357,7 @@ def selftest():
         _count_selftest(check)
         _deadlock_selftest(check)
         _reword_selftest(check, ask)
+        _limits_selftest(check, full_ask)
         _send_word_selftest(check, ask)
         _notice_selftest(check, ask)
         _desk_selftest(check)

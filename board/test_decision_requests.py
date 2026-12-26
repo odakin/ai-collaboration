@@ -11,6 +11,10 @@ from unittest.mock import patch
 
 import board
 from test_board import chain, event
+# These tests act for windows of their own under made-up ids; the id of the window that runs them would make the board refuse
+# a reviewer handover as typed by another window (CONTRACT.md#reviewer-window-hands-over).
+for _k in ('CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID'):
+    os.environ.pop(_k, None)
 
 
 class DecisionRequests(unittest.TestCase):

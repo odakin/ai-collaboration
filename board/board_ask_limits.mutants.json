@@ -1,0 +1,189 @@
+{
+ "_comment": "board_ask_limits.py の検査を 1 つずつ外した版が、 自分の selftest のその行で落ちるか (CONTRACT.md#owner-asks)",
+ "target": "board_ask_limits.py",
+ "run": "python3 -B {}",
+ "fail_marker": "FAIL ",
+ "pass_marker": "PASS ",
+ "mutants": [
+  {
+   "name": "作業の側の約束を外す問いを通す (直す前)",
+   "pairs": [
+    [
+     "    if ground not in LIMIT_GROUNDS or not LIFT_RE.search(f'{text or \"\"}。{effect or \"\"}') or has_source(prior, terms, names):\n",
+     "    if True:\n"
+    ]
+   ],
+   "expect_fail": [
+    "作業の側の約束を外す問いは立てず"
+   ]
+  },
+  {
+   "name": "「変えると」 の文を読まない",
+   "pairs": [
+    [
+     "LIFT_RE.search(f'{text or \"\"}。{effect or \"\"}')",
+     "LIFT_RE.search(text or '')"
+    ]
+   ],
+   "expect_fail": [
+    "作業の側の約束を外す問いは立てず"
+   ]
+  },
+  {
+   "name": "日付だけで出どころと数える",
+   "pairs": [
+    [
+     "    return (bool(owner and QUOTE_OR_DAY_RE.search(p))",
+     "    return (bool(QUOTE_OR_DAY_RE.search(p))"
+    ]
+   ],
+   "expect_fail": [
+    "日付だけで本人の発言と言わない物は"
+   ]
+  },
+  {
+   "name": "掲示板の名指す本人の名を読まない",
+   "pairs": [
+    [
+     "('本人', 'オーナー', 'owner', *names)",
+     "('本人', 'オーナー', 'owner')"
+    ]
+   ],
+   "expect_fail": [
+    "掲示板が名指す本人の名でも読む"
+   ]
+  },
+  {
+   "name": "引き継ぎ書の節を出どころに数える",
+   "pairs": [
+    [
+     "bool(SECTION_RE.search(p) and not COPY_RE.search(p))",
+     "bool(SECTION_RE.search(p))"
+    ]
+   ],
+   "expect_fail": [
+    "引き継ぎ書・依頼書の節は"
+   ]
+  },
+  {
+   "name": "「無し」 を範囲も語も無しに通す",
+   "pairs": [
+    [
+     "        return '範囲' in p and any((t or '').strip() for t in terms or [])\n",
+     "        return True\n"
+    ]
+   ],
+   "expect_fail": [
+    "「無し」 でも、 引いた語が無ければ立てない"
+   ]
+  },
+  {
+   "name": "「無し」 を通さない (黙って外させる)",
+   "pairs": [
+    [
+     "        return '範囲' in p and any((t or '').strip() for t in terms or [])\n",
+     "        return False\n"
+    ]
+   ],
+   "expect_fail": [
+    "引いて見つからなければ、 語と範囲を書いて立つ"
+   ]
+  },
+  {
+   "name": "外さない物を断りの文に並べない",
+   "pairs": [
+    [
+     "f' ただし {KEPT}の限りは、 書いたのが作業の側でも外さずに問う'",
+     "''"
+    ]
+   ],
+   "expect_fail": [
+    "断りの文は、 書いたのが作業の側でも外さない物を全部並べる"
+   ]
+  },
+  {
+   "name": "守られた file の問いにも求める",
+   "pairs": [
+    [
+     "LIMIT_GROUNDS = ('choice', 'policy')",
+     "LIMIT_GROUNDS = ('choice', 'policy', 'rule', 'protected', 'outbound', 'fact')"
+    ]
+   ],
+   "expect_fail": [
+    "守られた file・送る問い・事実の問いは"
+   ]
+  },
+  {
+   "name": "止まる仕事の欄を求めない",
+   "pairs": [
+    [
+     "    if ground not in WAITING_GROUNDS:\n",
+     "    if True:\n"
+    ]
+   ],
+   "expect_fail": [
+    "欄の無い選ぶ問いは立てない"
+   ]
+  },
+  {
+   "name": "当てる問いにも止まる仕事を求める",
+   "pairs": [
+    [
+     "WAITING_GROUNDS = ('choice', 'policy', 'fact')",
+     "WAITING_GROUNDS = ('choice', 'policy', 'fact', 'rule', 'protected', 'outbound')"
+    ]
+   ],
+   "expect_fail": [
+    "選ぶ・方針・事実の問いに求め"
+   ]
+  },
+  {
+   "name": "止まる仕事が無くても段に 1 行出す",
+   "pairs": [
+    [
+     "if parts and parts[0] else ''",
+     "if parts else ''"
+    ]
+   ],
+   "expect_fail": [
+    "止まる仕事が無ければ、 本人の段に 1 字も足さない"
+   ]
+  },
+  {
+   "name": "「ない」 で始まる語を無しと読む",
+   "pairs": [
+    [
+     "none)(?![ぁ-ん])'",
+     "none)'"
+    ]
+   ],
+   "expect_fail": [
+    "全角の印も読み"
+   ]
+  },
+  {
+   "name": "本人が読む側の語を見ない",
+   "pairs": [
+    [
+     "wording(parts[0]) if wording and parts[0] else ''",
+     "''"
+    ]
+   ],
+   "expect_fail": [
+    "本人が読む側だけ、 作業の語を断る"
+   ]
+  },
+  {
+   "name": "進める側の語まで断る",
+   "pairs": [
+    [
+     "wording(parts[0]) if wording and parts[0] else ''",
+     "wording(' '.join(parts)) if wording else ''"
+    ]
+   ],
+   "expect_fail": [
+    "進める側の語は本人の段に出ないので断らない"
+   ]
+  }
+ ]
+}

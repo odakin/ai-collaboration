@@ -14,6 +14,10 @@ from board_workflow import reduce_workflow, COARSE
 from board_schema import errors, check_schema, history_errors
 import os as _os
 import sys as _sys
+# These tests act for windows of their own under made-up ids; the id of the window that runs them would make the board refuse
+# a reviewer handover as typed by another window (CONTRACT.md#reviewer-window-hands-over).
+for _k in ('CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID'):
+    _os.environ.pop(_k, None)
 
 # The board reads the owner's delegation through the sibling rule guard (delegation_roles); the tests never read the real
 # personal layer: a failing command = "the guard cannot answer" = the role check is left to the guard's apply.

@@ -679,6 +679,13 @@ own reviewer desks ([#requester-handover](#requester-handover)); the owner may r
 session is unavailable. Agents must
 not use the `human` identity without an explicit owner instruction. An assignee handover clears the old claim (review
 or return a pending submission first); a reviewer handover keeps the submission and moves it to the new inbox.
+<a id="reviewer-window-hands-over"></a>**A window that is the reviewer by its native id hands the role over itself**, under
+its own id, on every board and on every version of the reader. Another window does not write that id for it: `handover
+--role reviewer --session <a window's id>` is refused when the runtime's own session id names a different window
+(`--session` is typed by hand, and the events alone cannot tell the two apart; without a runtime id, as in a plain
+terminal, nothing can be told and nothing is refused). When the reviewer window has ended, it is woken for this one
+command, or the owner decides. A request whose reviewer is the window that posts it says so in its output, with the
+roles this board has used: when that window ends, nobody else can receive the submission.
 <a id="reviewer-takeover"></a>**A successor role may take the reviewer role of a request whose reviewer is one native
 window gone quiet.** Allowed only on a board whose `board.json` lists the role in `reviewer_takeover.roles` (absent =
 no takeover). The successor first posts a `note` on the request, under its role id, saying it will take the review and
@@ -1487,7 +1494,7 @@ bound to the wrong item, and the agent acts on it in the same turn (measured). A
 answered questions into a one-line "done" (measured).
 
 ```sh
-python3 board_asks.py ask    --root <board> --about '<what it is about>' [--effect '<what changes>'] --text '<question>' --recommend '<answer>' --ground <why the owner> [--prior-term <word>... --prior '<earlier decisions, amounts, promises and where>'] [--key todo:<repo>:<id>] [--evidence <repo>@<rev>:<path>] [--candidate <repo>:<path>=<file>]... [--not-apply '<why>'] [--reword '<what changed>' [--label H12]] [--negation-reason '<why>']
+python3 board_asks.py ask    --root <board> --about '<what it is about>' [--effect '<what changes>'] --text '<question>' --recommend '<answer>' --ground <why the owner> [--prior-term <word>... --prior '<earlier decisions, amounts, promises and where>'] [--while-waiting '止まる = <work or なし> / 進める = <work or なし>'] [--key todo:<repo>:<id>] [--evidence <repo>@<rev>:<path>] [--candidate <repo>:<path>=<file>]... [--not-apply '<why>'] [--reword '<what changed>' [--label H12]] [--negation-reason '<why>']
 python3 board_asks.py answer --root <board> --label H12 --quote '<owner words>' --binding label|order|content|confirmed|guess [--reading '<one line>']
 python3 board_asks.py list   --root <board> [--open] [--session S] [--label H12 ...] [--block]
 python3 board_asks.py group-reading --root <board> [--session S] [--label H12 ...]
@@ -1518,7 +1525,7 @@ python3 board_asks.py digest --root <board> --session S
   ledger file or a case without its origin were answered "what is this?"). A reword
   keeps the ask's earlier `--about` unless it gives a new one; an ask made before the field existed needs one when it is
   reworded.
-- **The prior record** (grounds `choice` and `outbound`): before the recommended answer is written, the matter's
+- **The prior record** (asked for on the grounds `choice` and `outbound`; kept and shown on every ground that gives one): before the recommended answer is written, the matter's
   record is searched once with its subject's words, and the ask carries the words (`--prior-term`) and one line of the
   earlier decisions (whose words, which day), the earlier quote's amount and the promises to the other side, with where
   they are (`--prior`; when there are none, `無し (見た範囲 = …)`). If the recommended answer changes an earlier
@@ -1534,6 +1541,17 @@ python3 board_asks.py digest --root <board> --session S
   a recommended answer was built from the newest mails, went out, and contradicted an earlier decision and quote that
   one search would have shown (general form = claude-config
   `conventions/actor-attribution.md#prior-record-before-recommending`).
+- <a id="limit-source"></a>**A limit has a source** (grounds `choice` and `policy`): a question that asks to lift a limit ("a
+  promise", "a rule", "we do not …") says in `--prior` where the limit comes from: the owner's words with a quote or a
+  day, a rule's file and section, or `無し (見た範囲 = …)` with the words searched. Without one the ask is refused, and a
+  limit the work side set itself is lifted without asking and reported (which limits are not = claude-config
+  `conventions/requirements-from-source.md#holds-need-source`). Measured: a limit written for one job was copied from
+  handover to handover until the owner was asked to lift a promise that was never made, and the prior record that said
+  so was dropped by the tool.
+- <a id="while-waiting"></a>**What waits for the answer** (grounds `choice`, `policy` and `fact`): `--while-waiting '止まる =
+  <work, or なし> / 進める = <work that goes on with the recommended answer put in for now, or なし>'`. The owner's block
+  shows the first half only when something stops. Measured: a question marked "no hurry" held four windows for eight
+  hours, and nothing the owner could read said so.
 - **A gate before asking**: every ask names its ground (a protected part of the owner's document, a rule change that
   needs a ruling, an outbound message, the owner's own choice, a policy check before implementation, a fact only the
   owner knows). A change named by `--evidence` is judged by a validator (`BOARD_ASKS_VALIDATOR`) whatever the ground
@@ -1567,7 +1585,9 @@ python3 board_asks.py digest --root <board> --session S
   owner's previous words and the answer shows the file's name and 8 or more characters of that value, and answers to
   questions that did not show it were given a second time (measured). The Stop check covers the reply side: a
   reply or a question box that says the owner's answer is awaited, while no reply since the owner last spoke shows an
-  open approval ask's names and values together, is sent back once per owner's turn with the `list --block` command; a
+  open approval ask's names and values together, is sent back once per owner's turn with the `list --block` command (with
+  one approval ask open, any one reply since the owner last spoke is enough and it is not written again; with two or
+  more, the last reply shows the one that is asked now, because an answer in one word would match them all); a
   box that asks to apply a candidate without an approval ask in the ledger, and "「それも」 と一言ください。 当てます", are
   sent back too (measured: both led to an answer that could not be recorded).
 - **A direction check** on every ask and reword with a recommended answer: when the question's final predicate

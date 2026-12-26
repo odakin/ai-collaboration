@@ -51,7 +51,8 @@ class Reclassify(Desks):
         board.run(self.root, 'pull', '-q', '--ff-only', 'origin', 'main')
         p = subprocess.run([sys.executable, str(board.ENGINE / 'board_asks.py'), 'ask', '--root', str(self.root), '--session', self.ASKER,
                             '--about', '読書会の資料の頁の話', '--text', '資料は 1 枚にしますか', '--recommend', '1 枚にする', '--ground', ground,
-                            '--key', f'request:{rid}', '--prior-term', '資料', '--prior', '無し (見た範囲 = 試験の台帳)', '--json'],
+                            '--key', f'request:{rid}', '--prior-term', '資料', '--prior', '無し (見た範囲 = 試験の台帳)',
+                            '--while-waiting', '止まる = なし / 進める = 資料の下書き', '--json'],
                            capture_output=True, text=True)
         return json.loads(p.stdout)[0]
 

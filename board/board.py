@@ -2215,6 +2215,36 @@ def accepting_native(a):
     return env if re.fullmatch(r'[0-9a-f]{8}[0-9a-f-]*',env) else ''
 
 
+def borrowed_reviewer_problem(a, events):
+    """Why this window may not hand the reviewer role over as `--session <a window's native id>`, or ''. Only that window
+    itself may: `--session` is typed by hand, so another window could write the reviewer's id and pass every check of the
+    events (measured on a copy of a board). The runtime's own id says which window runs the command; without one (a plain
+    terminal, CI) nothing can be told apart and nothing is refused. A role id has its own checks."""
+    sid=(a.session or '').split(':')[-1]
+    mine=[v for v in ((os.environ.get(k) or '').strip() for k in ('CLAUDE_CODE_SESSION_ID','CODEX_THREAD_ID')) if v]
+    if a.agent=='human' or not mine or is_role(a.session) or not re.fullmatch(r'[0-9a-f]{8}[0-9a-f-]*',sid): return ''
+    if any(v[:8]==sid[:8] for v in mine): return ''
+    now=reduce_workflow([e for e in events if e.get('request_id')==a.request],view.now_utc()).get('reviewer') or {}
+    if not same_session(now,{'agent':a.agent,'session_id':a.session}): return ''   # not the reviewer's id: refused on its own grounds
+    return (f'検収役の窓 {sid[:8]} の id を、 別の窓 ({mine[0][:8]}) が書いて番を渡すことはできない。 その窓を起こして、 その窓に打たせる'
+            ' (起こせなければ本人に聞く。 CONTRACT.md#reviewer-window-hands-over)')
+
+
+def window_reviewer_note(a, ev, reviewer, events):
+    """One line for a request that its own window will have to receive, or ''. When that window ends, nobody can receive the
+    submission: only the window itself or the owner's `human` handover moves the role (measured: 12 open requests on three
+    boards stood that way, 10 of them with the window already gone). Not refused: a collaborator's side may well want it so."""
+    if ev['kind']!='request' or reviewer or getattr(a,'standing',False) or a.agent=='human' or is_role(ev['actor'].get('session_id')): return ''
+    used=[]
+    for e in reversed(events):
+        r=(e.get('target') or {}).get('session_id') if e.get('kind')=='handover' and e.get('handover_role')=='reviewer' else None
+        r=r or (e.get('initial_reviewer') or {}).get('session_id')
+        if is_role(r) and e['project']['key']==ev['project']['key'] and r not in used: used.append(r)
+    return ('⚠️ 検収役 = この窓。 窓が終わると、 提出を受け取れる者が居なくなる。 役で受けるなら、 次から --reviewer role-<project>-<側>-review'
+            +(f' (この板で使われた役: {"・".join(used[:3])})' if used else '')
+            +'。 この依頼は、 今この窓から移せる: handover --role reviewer --request '+ev['event_id']+' (CONTRACT.md#reviewer-window-hands-over)')
+
+
 def self_review(native, req):
     """Whether the window `native` is the window that made the request `req`. The requester is read from the request's
     actor: its native session id, else the head of its session name. Measured: the earlier check compared the session
@@ -6364,6 +6394,8 @@ def main():
     if a.command=='request' and reviewer:
         hrole,hdetails=reviewer,ev.get('details') or ''
     elif a.command=='handover' and a.role=='reviewer':
+        borrowed=borrowed_reviewer_problem(a,events)
+        if borrowed: raise ValueError(borrowed)
         if getattr(a,'takeover_notice',None):
             roles=(cfg.get('reviewer_takeover') or {}).get('roles') or []
             if a.session not in roles:
@@ -6497,6 +6529,8 @@ def main():
     print('Local view is a snapshot; use inbox --sync to read the latest remote state.')
     state=request_state_line(reduce_workflow(landed or same+[ev],view.now_utc()))
     if state: print(state)
+    own=window_reviewer_note(a,ev,reviewer,events) if a.command=='request' else ''
+    if own: print(own)
     if ev['kind']=='claim' and a.policy=='ordinary':
         try:
             who=own_sessions(a); creq=next(e for e in same if e['event_id']==a.request and e['kind']=='request')
