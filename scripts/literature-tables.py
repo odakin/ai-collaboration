@@ -537,6 +537,10 @@ def of_inspire(m):
     pubs = [{"j": p.get("journal_title") or "", "v": str(p.get("journal_volume") or ""), "p": str(p.get("page_start") or p.get("artid") or ""), "e": str(p.get("page_end") or ""), "y": str(p.get("year") or "")}
             for p in m.get("publication_info") or [] if p.get("journal_title") and p.get("material") not in ("erratum", "addendum", "reprint", "translation")]
     au = [a["full_name"] for a in m.get("authors") or []]
+    late = [bool(re.match(r"(?:author|publisher)(?:.s)? correction|erratum|corrigendum", flat(t.get("title")), re.I)) for t in m.get("titles") or []]
+    if late and late[0] and not all(late):   # a database may put the title of the correction first
+        m = dict(m, titles=[t for t, x in sorted(zip(m["titles"], late), key=lambda z: z[1])])
+        pubs.sort(key=lambda p: p["y"])
     return {"inspire": str(m.get("control_number") or ""), "titles": [flat(t.get("title")) for t in m.get("titles") or []] or [""], "authors": au[:12], "more": len(au) > 12, "pubs": pubs,
             "year": next((p["y"] for p in pubs if p["y"]), "") or (m.get("earliest_date") or "")[:4], "arxiv": [a["value"].lower() for a in m.get("arxiv_eprints") or []],
             "doi": sorted({d["value"].lower() for d in m.get("dois") or []}), "isbn": sorted({i["value"] for i in m.get("isbns") or []}), "pages": m.get("number_of_pages") or 0,
@@ -1546,6 +1550,9 @@ def apply(t, s, first=False):
         for k in rows:
             del t.copies[k]
             left.add(k[1])
+        for w in {k[1] for k in rows} - {w for _, w in t.copies}:   # its line is written anew
+            t.works.pop(w, None)
+            t.__dict__.pop("by", None)
         if b:
             t.add(b, f, ver, how, day)
     for w in left - {w for _, w in t.copies}:   # it was never a copy of that work
@@ -2202,6 +2209,7 @@ def selftest():
         oai = lambda _: '<version version="v1"><size>70kb</size><source_type>D</source_type></version><version version="v2"><date>y</date><size>72kb</size></version>'  # noqa: E731
         ok("a posted file without a stamp is known by its size", posted({"size": 72 * 1024 + 9}, {"arxiv": ["1"]}, oai) == "v2" and posted({"size": 73 * 1024}, {"arxiv": ["1"]}, oai) is None and posted({"size": 70 * 1024}, {"arxiv": ["1"]}, oai) is None)
         two = {"big": "Rods in a row. II. The long ones"}
+        ok("the title of a correction does not stand for the paper", of_inspire({"titles": [{"title": "Author Correction: " + T1}, {"title": T1}], "publication_info": [{"journal_title": "J", "journal_volume": "9", "year": 2023}, {"journal_title": "J", "journal_volume": "3", "year": 2017}]})["titles"][0] == T1)
         ok("part II is not taken for part I", another_part(two, {"titles": ["Rods in a row. 1. The short ones"]}) and not another_part(two, {"titles": ["Rods in a row. 2. The long ones"]}) and not another_part(two, {"titles": ["Rods in a row"]}))
         ok("nor is a plan by the same author that lists the paper", brief["plan"][0] == "eye")
         ok("wide pages are never entered by the machine", brief["photo talk"][0] in ("undecided", "not") and brief["dense wide"][0] == "eye")
