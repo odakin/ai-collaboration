@@ -209,7 +209,7 @@ class Config:
     def __init__(self, d):
         self.d = d
         self.home = os.path.expanduser("~")
-        p = lambda k, v=None: os.path.expanduser(d[k]) if d.get(k) else v  # noqa: E731
+        p = lambda k, v="": os.path.expanduser(d.get(k) or v) or None  # noqa: E731
         self.library, self.mirror = p("library"), p("library_mirror")
         self.state = p("library_state", "~/.local/share/paper-library")
         rx = lambda v, f=re.I: re.compile(v, f) if v else None  # noqa: E731
@@ -1124,6 +1124,7 @@ def selftest():
         ok("a word that an astronomy journal prints does not count there", brief["astro"] == ("work", "arXiv v1", "stamp"))
         ok("the number of page 2 will do, and a long title without a readable author", brief["second page"] == ("work", "published", "jref"))
         ok("a style's word does not count beside the stamp", brief["springer"] == ("work", "arXiv v3", "stamp"))
+        ok("the private folder of this machine is in the home folder, not in a folder named ~", Config({}).state.startswith(os.path.expanduser("~") + os.sep) and Config({}).library is None)
         ok("a table of contents is not a margin of line numbers; the margin is left to an eye", brief["contents"] == ("work", "published", "jref") and brief["numbered"][0] == "eye")
         ok("a title half lost needs the printed volume and page", brief["half title"] == ("work", "published", "jref") and brief["half title, no page"][0] == "undecided")
         ok("an editorial board is not a work", brief["board"][0] == "undecided")
