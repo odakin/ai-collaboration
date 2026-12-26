@@ -1339,13 +1339,20 @@ def from_name(name):
     return {}
 
 
+ASKED = {}
+
+
 def posted(f, b, get=fetch):
     """The version of the arXiv paper that this very file is, by its size (arXiv's public record gives it in whole kB; only the number
     is sent). arXiv does not stamp all papers that were sent in as PDF. Only versions whose record names no source type are compared:
     of one made from TeX (D) or from a word processor (X) the size is that of the source."""
     for n in b["arxiv"]:
-        x = get("https://export.arxiv.org/oai2?" + urllib.parse.urlencode({"verb": "GetRecord", "metadataPrefix": "arXivRaw", "identifier": "oai:arXiv.org:" + n}))
-        time.sleep(3 if get is fetch else 0)
+        x = ASKED.get(n)   # many files can carry the same number: one question for each paper
+        if x is None:
+            x = get("https://export.arxiv.org/oai2?" + urllib.parse.urlencode({"verb": "GetRecord", "metadataPrefix": "arXivRaw", "identifier": "oai:arXiv.org:" + n}))
+            time.sleep(3 if get is fetch else 0)
+            if get is fetch and x is not None:
+                ASKED[n] = x
         for v, r in re.findall(r'<version version="(v\d+)">(.*?)</version>', x if isinstance(x, str) else "", re.S):
             kb = re.search(r"<size>(\d+)kb</size>", r)
             if kb and "<source_type>" not in r and int(kb[1]) == f["size"] // 1024 and int(kb[1]) > 9:
