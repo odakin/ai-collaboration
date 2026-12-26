@@ -20,6 +20,8 @@ Private papers of other people (applications, CVs, referee correspondence) may l
    carries an arXiv number, a DOI or a publisher's number, or the ledger names the file, it is listed, still unopened.
    Names do not tell everything: a file without a number of its own whose title or first lines match `page_out` is dropped
    as soon as page 1 is read. Its path and fingerprint stay in the readings (so that it is not read again), nothing else.
+   A letter is dropped wherever on page 1 a line matches `letter_out`, and even if it carries a number: a letterhead can fill
+   the first lines, and a report on a paper can carry that paper's DOI among its properties (both measured).
 2. `sure` marks a copy that is certainly the published paper: the number is a real one of that file (an arXiv stamp with its
    version, a DOI, a publisher's item number, journal + volume + page, or the ledger's own line), the bibliographic title
    agrees with page 1 (or the file name carries the number or an author), and it is not much shorter than the other copies.
@@ -30,7 +32,7 @@ run `scan` (new `page_out` words are tried again on every file without a number)
 
 Config (JSON): `roots` (folders, walked whole), `state_dir`, `ledger` (optional YAML list: bibtex_key, title, authors, year,
 journal, volume, pages, doi, arxiv_id, notes; a line `<copy_word> = ~/path.pdf` in notes binds a file to its entry by hand),
-`copy_word`, `name_out` {any, dirs, files, joined: regular expressions}, `page_out` (a regular expression), `skip_dirs` (never entered), `figure_dirs`,
+`copy_word`, `name_out` {any, dirs, files, joined: regular expressions}, `page_out` and `letter_out` (regular expressions; the second is matched line by line), `skip_dirs` (never entered), `figure_dirs`,
 `literature_dirs` (only there are the first words of page 1 kept for papers without a number), `workers`, `file_seconds`,
 `bib_files` (globs of .bib files: a file without a number is tied to a work they, the ledger or an earlier answer know, by its
 title and an author on page 1, or by volume, first page, year and an author; nothing is sent out for this),
@@ -208,6 +210,8 @@ class Config:
         self.joined = rx(n.get("joined"), 0)
         self.page = rx(d.get("page_out"))
         self.wall = hashlib.sha256(self.page.pattern.encode()).hexdigest()[:12] if self.page else ""
+        self.letter = rx(d.get("letter_out"), re.M | re.I)
+        self.letters = hashlib.sha256(self.letter.pattern.encode()).hexdigest()[:12] if self.letter else ""
         self.skip, self.figure, self.lit = rx(d.get("skip_dirs")), rx(d.get("figure_dirs")), rx(d.get("literature_dirs"))
         self.workers, self.seconds = int(d.get("workers", 3)), int(d.get("file_seconds", 60))
         self.keep_days = int(d.get("keep_days", 7))
@@ -273,7 +277,7 @@ def big_title(page):
     return ""
 
 
-def read_one(p, known, fitz, head, page=None):
+def read_one(p, known, fitz, head, page=None, letter=None):
     r = {"path": p}
     with open(p, "rb") as f:
         b = f.read()
@@ -291,6 +295,8 @@ def read_one(p, known, fitz, head, page=None):
     norm = lambda x: x.rstrip(").]}'’”*").lower()  # noqa: E731
     txt = [d[i].get_text() for i in range(min(3, len(d)))]
     one = " ".join(txt[0].split()) if txt else ""
+    if letter and txt and letter.search(nfc(txt[0])):
+        return {"path": p, "sha": r["sha"], "hash": r["hash"], "state": "private", "letter": True}
     r["pages"], md = len(d), d.metadata or {}
     m = STAMP.search(one)
     if m:
@@ -310,7 +316,7 @@ def read_one(p, known, fitz, head, page=None):
     return r
 
 
-def child(listfile, outfile, knownfile, litre, pagere):
+def child(listfile, outfile, knownfile, litre, pagere, letterre):
     sys.path.append(site.getusersitepackages())
     import fitz
     try:
@@ -320,13 +326,14 @@ def child(listfile, outfile, knownfile, litre, pagere):
         pass
     known = set(open(knownfile).read().split())
     lit, page = (re.compile(x, re.I) if x else None for x in (litre, pagere))
+    letter = re.compile(letterre, re.M | re.I) if letterre else None
     with open(outfile, "a", encoding="utf-8") as o:
         for line in open(listfile, encoding="utf-8"):
             p = line.rstrip("\n")
             o.write(json.dumps({"start": p}, ensure_ascii=False) + "\n")
             o.flush()
             try:
-                r = read_one(p, known, fitz, bool(lit and lit.search(nfc(os.path.dirname(p)))), page)
+                r = read_one(p, known, fitz, bool(lit and lit.search(nfc(os.path.dirname(p)))), page, letter)
                 if r.get("state") in ("ok", "scan"):
                     known.add(r["sha"])
             except Exception as e:
@@ -359,7 +366,7 @@ def read_files(cfg, paths, known, say=lambda *_: None):
                 with open(lf, "w", encoding="utf-8") as f:
                     f.write("\n".join(part) + "\n")
                 open(of, "w").close()
-                q = subprocess.Popen(["nice", "-n", "15", sys.executable, "-I", os.path.abspath(__file__), "--child", lf, of, kf, cfg.lit.pattern if cfg.lit else "", cfg.page.pattern if cfg.page else ""],
+                q = subprocess.Popen(["nice", "-n", "15", sys.executable, "-I", os.path.abspath(__file__), "--child", lf, of, kf, cfg.lit.pattern if cfg.lit else "", cfg.page.pattern if cfg.page else "", cfg.letter.pattern if cfg.letter else ""],
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 live.append([q, part, of, time.time(), 0])
             time.sleep(0.2)
@@ -601,6 +608,7 @@ def build(cfg, files, readings, bib, ledger, cloud=None, ties=None):
     hash_of = {r["hash"]: r for r in readings.values() if r.get("hash") and r.get("state") in ("ok", "scan")}
     sha_of = {r["sha"]: r for r in readings.values() if r.get("sha") and r.get("state") in ("ok", "scan")}
     shut = {r.get(k) for r in readings.values() if r.get("state") == "private" for k in ("sha", "hash")}
+    letters = {r.get(k) for r in readings.values() if r.get("letter") for k in ("sha", "hash")}
     works, count = {}, collections.Counter()
 
     def place(p, r, closed, only_cloud):
@@ -644,7 +652,8 @@ def build(cfg, files, readings, bib, ledger, cloud=None, ties=None):
     for p, size, mtime, only_cloud, closed in files:
         r = readings.get(p) or {}
         if not closed and ((r.get("sha") in shut) if r else only_cloud and cloud.get(nfc(p)) in shut):
-            if not from_name(os.path.basename(p)) and nfc(p).lower() not in by_path:
+            a_letter = (r.get("sha") if r else cloud.get(nfc(p))) in letters   # the number in its name is that of the paper it is about
+            if (a_letter or not from_name(os.path.basename(p))) and nfc(p).lower() not in by_path:
                 count["closed by page 1"] += 1
                 continue
             r, closed = {}, True
@@ -733,7 +742,8 @@ def scan(cfg, daily=False, get=fetch, say=print):
                 continue
             files.append((p, size, mtime, cloud, False))
             r = old.get(p)
-            again = r is not None and r.get("wall", "") != cfg.wall and (r.get("state") == "private" or r.get("state") == "ok" and not numbered(dict(r, path=p)))
+            again = r is not None and (r.get("wall", "") != cfg.wall and (r.get("state") == "private" or r.get("state") == "ok" and not numbered(dict(r, path=p)))
+                                       or r.get("letters", "") != cfg.letters and r.get("state") in ("ok", "private"))
             if not cloud and (r is None or again or r.get("size") != size or r.get("mtime") != mtime) and not (cfg.figure and cfg.figure.search(nfc(os.path.dirname(p)))):
                 todo.append((size, p, mtime))
         figures = {p for p, s, m, c, x in files if not x and not c and p not in old and cfg.figure and cfg.figure.search(nfc(os.path.dirname(p)))}
@@ -747,7 +757,7 @@ def scan(cfg, daily=False, get=fetch, say=print):
             part = read_files(cfg, todo[a:a + 1200], known, say)
             for r in part:
                 r["size"], r["mtime"] = meta[r["path"]]
-                r["wall"] = cfg.wall
+                r["wall"], r["letters"] = cfg.wall, cfg.letters
                 old[r["path"]] = r
                 if r.get("state") in ("ok", "scan"):
                     known.add(r["sha"])
@@ -1012,6 +1022,11 @@ def selftest():
         eve = pdf("people/eve.pdf", [(18, "Eve Other"), (10, "C u r r i c u l u m   V i t a e, with 10.1000/film.2"), body])
         shutil.copy(eve, os.path.join(L, "people", "eve again.pdf"))
         pdf("misc/photon.pdf", [(18, "The curriculum vitae of a photon"), (10, "arXiv:2101.00003v1 [quant-ph]"), body])
+        long_head = [(8, "THE JOURNAL OF EXAMPLES, Editorial Office, Example Street 1, a line of a letterhead with an address, no. %d" % n) for n in range(6)]
+        pdf("misc/one.pdf", long_head + [(10, "Dear Dr. Quill,"), (10, "we thank you for the manuscript of Dan Person."), body])
+        pdf("misc/two.pdf", [(18, T1), (10, "Dear Editor,"), body], subject="doi:10.1000/walks.1")
+        pdf("misc/on 2101.00001.pdf", [(10, "Dear Colleague,"), body])
+        pdf("misc/greet.pdf", [(18, "A greeting"), (10, "Greetings to all"), body], subject="doi:10.1000/greet.9")
         back = pdf("journal/Referees/good.pdf", [(18, "A useful old paper"), body])
         with open(os.path.join(t, "r1.bib"), "w", encoding="utf-8") as f:
             f.write('@article{o, title = {{Waves} on a na{\\"\\i}ve lattice of springs}, author = "Old, Gil and Way, Hana", journal = {J. Springs}, volume = {12}, pages = {345--350}, year = 1961, doi = {10.1000/springs.12}}\n'
@@ -1039,7 +1054,7 @@ def selftest():
             sent.append(urllib.parse.unquote_plus(url))
             return {"hits": {"hits": [R[n] for n in sorted({v for k, v in rec.items() if k in sent[-1]})]}} if "inspire" in url else {"message": {"items": []}}
 
-        cfg = Config({"roots": [L], "state_dir": os.path.join(t, "state"), "ledger": led, "copy_word": "copy", "literature_dirs": "books|refs", "figure_dirs": r"(^|/)figs(/|$)", "skip_dirs": "^never$", "file_seconds": 30, "bib_files": [os.path.join(t, "r1.bib")], "page_out": "curriculum\\s*vitae|履歴書",
+        cfg = Config({"roots": [L], "state_dir": os.path.join(t, "state"), "ledger": led, "copy_word": "copy", "literature_dirs": "books|refs", "figure_dirs": r"(^|/)figs(/|$)", "skip_dirs": "^never$", "file_seconds": 30, "bib_files": [os.path.join(t, "r1.bib")], "letter_out": r"^\s*dear\s+\S", "page_out": "curriculum\\s*vitae|履歴書",
                       "name_out": {"any": "応募", "dirs": r"(?<![a-z])(cvs?|referees?|reply|applications?)(?![a-z])", "files": r"(?<![a-z])(cv|reply)(?![a-z])", "joined": r"CV(?![a-z])|Referee"}})
         cfg.home = t
         os.makedirs(os.path.join(L, "never"))
@@ -1052,7 +1067,9 @@ def selftest():
         everything = json.dumps(load(cfg.file("readings.json"), {}), ensure_ascii=False) + json.dumps(ix, ensure_ascii=False)
         ok("a closed file leaves no trace but the count", C["closed by name"] == 10 and not any(os.path.relpath(p, L) in everything for p in shut))
         ok("a closed file was not opened (they are unreadable here)", C.get("unreadable") == 1)
-        ok("a private paper with an ordinary name is dropped at page 1, and its duplicate too", C["closed by page 1"] == 2 and "Eve Other" not in everything and got("Eve") == [] and got("eve again") == [])
+        ok("a private paper with an ordinary name is dropped at page 1, and its duplicate too", C["closed by page 1"] == 5 and "Eve Other" not in everything and got("Eve") == [] and got("eve again") == [])
+        ok("a letter goes, below a long letterhead, with a DOI among its properties, and with a number in its name", "Quill" not in everything and "LETTERHEAD" not in everything.upper()
+           and not any(c["path"].endswith(x) for w in W for c in w["copies"] for x in ("one.pdf", "two.pdf", "on 2101.00001.pdf")))
         ok("a paper with a number of its own stays, whatever its title says", len(got("photon", "curriculum")) == 1)
         ok("a heading spread out with blanks is seen", private_page(re.compile("履歴書"), "履 歴\u3000書") and not private_page(re.compile("履歴書"), "履歴現象"))
         ok("a line in the ledger brings a closed file back, unopened", [(x["ledger"], x["copies"][0]["closed"]) for x in got("Useful", "1950")] == [("Useful:1950", True)])
@@ -1101,14 +1118,15 @@ def selftest():
         o = io.StringIO()
         with contextlib.redirect_stdout(o):
             search(cfg, ["Koopman", "1931"])
-        ok("nothing found says what was not looked at", "手元に無いとは限らない" in o.getvalue() and "外した 12 個" in o.getvalue())
-        cfg2 = Config(dict(cfg.d, page_out=cfg.d["page_out"] + "|on thin films"))
+        ok("nothing found says what was not looked at", "手元に無いとは限らない" in o.getvalue() and "外した 15 個" in o.getvalue())
+        cfg2 = Config(dict(cfg.d, page_out=cfg.d["page_out"] + "|on thin films", letter_out=cfg.d["letter_out"] + "|^Greetings"))
         cfg2.home = t
         os.utime(a2)
         scan(cfg2, get=fake, say=log.append)
         ix = load(cfg.file("index.json"), None)
         W = ix["works"]
-        ok("a new word is tried again on the files read before, and only without a number", got("Writer", "films") == [] and ix["count"]["closed by page 1"] == 3 and len(got("photon", "curriculum")) == 1)
+        ok("a new word is tried again on the files read before, and only without a number", got("Writer", "films") == [] and ix["count"]["closed by page 1"] == 7 and len(got("photon", "curriculum")) == 1)
+        ok("a new form of letter is tried again on every file read before, with or without a number", not any(c["path"].endswith("greet.pdf") for w in W for c in w["copies"]))
         ok("a file with a new date and the same bytes keeps its place", any(c["path"] == a2 for x in got("curved", "walks", "Example") for c in x["copies"]) and ix["count"]["unreadable"] == 1)
         with open(os.path.join(L, "journal", "walks clean.pdf"), "rb") as f:
             print_of = hashlib.sha256(f.read()).hexdigest()
@@ -1147,7 +1165,7 @@ def main(argv):
     if argv[:1] == ["--selftest"]:
         return selftest()
     if argv[:1] == ["--child"]:
-        return child(*argv[1:6])
+        return child(*argv[1:7])
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], epilog="see the head of this file")
     ap.add_argument("--config", default=os.environ.get("LITERATURE_INDEX_CONFIG"), required=not os.environ.get("LITERATURE_INDEX_CONFIG"))
     sub = ap.add_subparsers(dest="cmd", required=True)
