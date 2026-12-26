@@ -1552,6 +1552,11 @@ python3 board_asks.py digest --root <board> --session S
   <work, or なし> / 進める = <work that goes on with the recommended answer put in for now, or なし>'`. The owner's block
   shows the first half only when something stops. Measured: a question marked "no hurry" held four windows for eight
   hours, and nothing the owner could read said so.
+- <a id="stance-not-asked"></a>**A position nobody waits for is not asked** (grounds `choice` and `fact`): refused unless
+  `--while-waiting` names work that stops. Two marks are read: the form "…, で決めてよいですか", and a prior record marked
+  "検討中の発言" (言葉・考え) when the question does not end in "〜してよいですか" or "〜にしますか". A permission, a shown
+  piece or an errand refused by the form is reworded to one of those two endings. Other wordings of a position pass the
+  tool; the rule that stops them = claude-config `conventions/concise-output.md#thinking-not-asked`.
 - **A gate before asking**: every ask names its ground (a protected part of the owner's document, a rule change that
   needs a ruling, an outbound message, the owner's own choice, a policy check before implementation, a fact only the
   owner knows). A change named by `--evidence` is judged by a validator (`BOARD_ASKS_VALIDATOR`) whatever the ground
