@@ -32,6 +32,8 @@ Config (JSON): `roots` (folders, walked whole), `state_dir`, `ledger` (optional 
 journal, volume, pages, doi, arxiv_id, notes; a line `<copy_word> = ~/path.pdf` in notes binds a file to its entry by hand),
 `copy_word`, `name_out` {any, dirs, files, joined: regular expressions}, `page_out` (a regular expression), `skip_dirs` (never entered), `figure_dirs`,
 `literature_dirs` (only there are the first words of page 1 kept for papers without a number), `workers`, `file_seconds`,
+`bib_files` (globs of .bib files: a file without a number is tied to a work they, the ledger or an earlier answer know, by its
+title and an author on page 1, or by volume, first page, year and an author; nothing is sent out for this),
 `cloud_hashes` (optional JSON {path: Dropbox content_hash}: identifies files that are only in the cloud, without fetching).
 
 Reading: PyMuPDF in separate low-priority processes, so that a crash or an endless file costs one file (measured: one
@@ -43,7 +45,9 @@ from __future__ import annotations
 import argparse
 import collections
 import datetime as dt
+import glob
 import hashlib
+import html
 import importlib.util
 import json
 import os
@@ -61,11 +65,18 @@ DATALESS = 0x40000000
 OLD = r"(?:hep-(?:th|ph|ex|lat)|gr-qc|astro-ph|quant-ph|cond-mat|math-ph|math|nucl-(?:th|ex)|physics|nlin|q-alg|alg-geom|solv-int|patt-sol|chao-dyn|dg-ga|funct-an|cs|stat|q-bio|q-fin)"
 STAMP = re.compile(r"arXiv:\s*(\d{4}\.\d{4,5}|" + OLD + r"(?:\.[A-Za-z]{2})?/\d{7})\s*(v\d+)?", re.I)
 DOI = re.compile(r"10\.\d{4,9}/[^\s\"<>|,;]+", re.I)
-PII = re.compile(r"(S?\d{4}-\d{3}[\dX]\(\d{2}\)\d{5}-[\dX])", re.I)
+PII = re.compile(r"(S?\d{4}-\d{3}[\dX]\(\d{2}\)\d{5}-[\dA-Z])(?![A-Za-z\d])", re.I)
 F_NEW = re.compile(r"(?<!\d)(\d{4}\.\d{4,5})(v\d+)?(?!\d)")
 F_OLD = re.compile(r"(?<![A-Za-z])(" + OLD + r")[-_ /.]?(\d{7})(v\d+)?(?!\d)", re.I)
 F_APS = re.compile(r"(PhysRev(?:Lett|STAB|Research|X|[A-E])?|RevModPhys)[._](\d+)[._](\d+)", re.I)
-F_PII = re.compile(r"1-s2\.0-(S?[0-9X]{16,17})", re.I)
+F_PII = re.compile(r"1-s2\.0-(S?[0-9X]{15}[0-9A-Z])", re.I)
+F_JHEP = re.compile(r"(?<![A-Za-z])JHEP ?_?(\d\d)[_ ]?\((20[12]\d)\)[_ ]?(\d{3})(?!\d)", re.I)
+F_OWN = [(re.compile(x, re.I), y) for x, y in (
+    (r"(?<![\dA-Za-z])(s\d{5}-\d{3}-\d{4}-[\dx])(?![\dA-Za-z])", "10.1007/{0}"), (r"(?<![A-Za-z])(BF\d{8})(?!\d)", "10.1007/{0}"),
+    (r"^(1\.\d{6,7})(?=$|[ _(])", "10.1063/{0}"), (r"^(rsp[abl]\.\d{4}\.\d{4})(?!\d)", "10.1098/{0}"),
+    (r"(?<!\d)(\d{4}-\d{3}[\dX])[_/](\d{1,3})[_/](\d{1,2})[_/]([A-Z]?\d{1,6})(?!\d)", "10.1088/{0}/{1}/{2}/{3}"))]
+OUP = re.compile(r"academic\.oup\.com/(ptp|ptep|mnras)/article\S*?/(\d+)/(\d+)/(\d+)/", re.I)
+OUP_NAME = {"ptp": "Prog.Theor.Phys.", "ptep": "PTEP", "mnras": "Mon.Not.Roy.Astron.Soc."}
 JOURNALS = [(r"P(?:hys)?\.? ?R(?:ev)?\.? ?L(?:ett)?", "Phys.Rev.Lett."), (r"P(?:hys)?\.? ?R(?:ev)?\.? ?D", "Phys.Rev.D"), (r"P(?:hys)?\.? ?R(?:ev)?\.? ?A", "Phys.Rev.A"),
             (r"R(?:ev)?\.? ?M(?:od)?\.? ?P(?:hys)?", "Rev.Mod.Phys."), (r"P(?:hys)?\.? ?L(?:ett)?\.? ?B", "Phys.Lett.B"), (r"P(?:hys)?\.? ?L(?:ett)?\.? ?A", "Phys.Lett.A"),
             (r"N(?:ucl)?\.? ?P(?:hys)?\.? ?B", "Nucl.Phys.B"), (r"(?:Prog\.? ?Theor\.? ?Phys|PTP)", "Prog.Theor.Phys."), (r"(?:Comm(?:un)?\.? ?Math\.? ?Phys|CMP)", "Commun.Math.Phys."),
@@ -105,7 +116,8 @@ def from_name(name):
     m = F_APS.search(b)
     if m:
         return {"doi": f"10.1103/{m.group(1).lower()}.{m.group(2)}.{m.group(3)}"}
-    m = PII.search(b.replace("%2528", "(").replace("%2529", ")").replace("%28", "(").replace("%29", ")"))
+    plain = urllib.parse.unquote(urllib.parse.unquote(b)) if "%" in b else b
+    m = PII.search(plain)
     if m:
         return {"doi": "10.1016/" + m.group(1).lower()}
     m = F_PII.search(b)
@@ -114,6 +126,13 @@ def from_name(name):
         s, head = (s[1:], "s") if s.startswith("S") else (s, "")
         if len(s) == 16:   # item number without its punctuation: 0370157388900191 -> 0370-1573(88)90019-1
             return {"doi": f"10.1016/{head}{s[:4]}-{s[4:8]}({s[8:10]}){s[10:15]}-{s[15]}".lower()}
+    m = F_JHEP.search(plain)
+    if m:
+        return {"doi": f"10.1007/jhep{m.group(1)}({m.group(2)}){m.group(3)}"}
+    for rx, form in F_OWN:
+        m = rx.search(re.sub(r"\.(pdf|djvu)$", "", plain, flags=re.I))
+        if m:
+            return {"doi": form.format(*m.groups()).lower()}
     return {}
 
 
@@ -149,6 +168,9 @@ def ident(r):
     c = cite(os.path.basename(r["path"]))
     if c:
         return "cite", "|".join(c), "", "journal"
+    m = OUP.search(r.get("head") or "") or OUP.search(r.get("oup") or "")
+    if m:
+        return "cite", f"{OUP_NAME[m.group(1).lower()]}|{m.group(2)}|{m.group(4)}", "", "header"
     return None
 
 
@@ -275,9 +297,12 @@ def read_one(p, known, fitz, head, page=None):
         r["stamp"] = m.group(1).lower() + (m.group(2) or "")
     r["meta_doi"] = sorted({norm(x) for x in DOI.findall(" ".join(str(md.get(k) or "") for k in ("subject", "title", "keywords")) + " " + (d.get_xml_metadata() or ""))})[:3]
     r["p1_doi"] = list(dict.fromkeys(norm(x) for x in DOI.findall(one)))[:4]
-    r["meta_title"], r["big"] = (md.get("title") or "")[:160], big_title(d[0]) if len(d) else ""
+    r["meta_title"], r["big"] = html.unescape(md.get("title") or "")[:160], big_title(d[0]) if len(d) else ""
     if page and not numbered(r) and private_page(page, " ".join([r["meta_title"], r["big"], one[:300]])):
         return {"path": p, "sha": r["sha"], "hash": r["hash"], "state": "private"}
+    m = OUP.search(txt[0]) if txt else None
+    if m:
+        r["oup"] = m.group(0)
     if head:
         r["head"] = (one[:300] + " " + (md.get("author") or "")[:120]).strip()
     r["marks"] = sum(1 for i in range(min(len(d), 400)) for a in (d[i].annots() or []) if a.type[1] not in ("Link", "Widget", "Popup"))
@@ -442,6 +467,117 @@ def lookup(ids, bib, get=fetch):
     return len(todo), len(failed)
 
 
+def squash(t):
+    """Letters and digits only, without accents, TeX commands or blanks."""
+    t = re.sub(r"\\[`'^\"~=.uvHcdbkr]\s*\{?\\?([A-Za-z])\}?", r"\1", t or "")
+    t = re.sub(r"\\[A-Za-z]+|<[^>]+>|[{}$\\^_~]", " ", t)
+    return re.sub(r"[^a-z0-9\u3040-\u9fff]", "", fold(t))
+
+
+def surname(a):
+    a = re.sub(r"\\[A-Za-z]+(?=\{)", "", str(a)).strip()
+    return squash(a.split(",")[0] if "," in a else (a.split() or [""])[-1])
+
+
+def bib_entries(path):
+    """The fields of a .bib file that identify a work."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            t = f.read()
+    except OSError:
+        return
+    for m in re.finditer(r"@(\w+)\s*[{(]\s*([^,\s]+)\s*,", t):
+        if m.group(1).lower() in ("string", "comment", "preamble"):
+            continue
+        e, i, n = {}, m.end(), len(t)
+        while i < n:
+            k = re.compile(r"\s*,?\s*([\w-]+)\s*=\s*").match(t, i)
+            if not k:
+                break
+            i = k.end()
+            if i < n and t[i] == "{":
+                j, d = i, 0
+                while j < n:
+                    d += (t[j] == "{") - (t[j] == "}")
+                    j += 1
+                    if d == 0:
+                        break
+                v, i = t[i + 1:j - 1], j
+            elif i < n and t[i] == '"':
+                j = t.find('"', i + 1)
+                j = n if j < 0 else j
+                v, i = t[i + 1:j], j + 1
+            else:
+                k2 = re.compile(r"[^,}\n]*").match(t, i)
+                v, i = k2.group(0), k2.end()
+            e[k.group(1).lower()] = " ".join(v.split())
+        if e.get("title"):
+            yield {"title": re.sub(r"[{}]", "", e["title"]), "authors": [a.strip() for a in re.split(r"\s+and\s+", re.sub(r"[{}]", "", e.get("author", ""))) if a.strip()][:12],
+                   "year": (re.findall(r"\d{4}", e.get("year", "") + e.get("date", "")) or [""])[0], "doi": re.sub(r"^https?://(dx\.)?doi\.org/", "", e.get("doi", "").replace("\\", ""), flags=re.I).lower(),
+                   "arxiv": re.sub(r"v\d+$", "", e.get("eprint", "").lower().replace("arxiv:", "")), "journal": e.get("journal", ""), "volume": e.get("volume", ""), "page": re.split(r"[-–, ]", e.get("pages", ""))[0]}
+
+
+class Known:
+    """Works whose title, authors, year, volume and page this machine already has."""
+
+    def __init__(self, cfg, bib, ledger):
+        rows = [{"title": e.get("title"), "authors": e.get("authors") or [], "year": str(e.get("year") or ""), "doi": str(e.get("doi") or "").lower(), "arxiv": str(e.get("arxiv_id") or "").lower(),
+                 "journal": e.get("journal") or "", "volume": str(e.get("volume") or ""), "page": re.split(r"[-–, ]", str(e.get("pages") or ""))[0], "key": e["bibtex_key"]} for e in ledger]
+        for pattern in cfg.d.get("bib_files", []):
+            for p in sorted(glob.glob(os.path.expanduser(pattern))):
+                rows += bib_entries(p)
+        for b in {b["rec"]: b for b in bib.values() if b}.values():
+            v = re.search(r"([A-Z]?\d+)$", b["journal"])
+            rows.append({"title": b["title"], "authors": b["authors"], "year": str(b["year"] or ""), "doi": (b["doi"] or [""])[0], "arxiv": (b["arxiv"] or [""])[0], "journal": b["journal"], "volume": v.group(1) if v else "", "page": b["page"]})
+        self.head, self.page, seen = collections.defaultdict(list), collections.defaultdict(list), {}
+        for e in rows:
+            e["sq"], e["who"] = squash(e["title"]), [x for x in (surname(a) for a in e["authors"]) if len(x) > 2]
+            work = e["doi"] or e["arxiv"] or e["sq"] + e["year"]
+            if not e["who"] or not e["sq"]:
+                continue
+            if work in seen:
+                e["work"] = seen[work]
+            else:
+                e["work"] = work
+                for k in (e["doi"], e["arxiv"]):
+                    if k:
+                        seen[k] = work
+            if len(e["sq"]) >= 16:
+                self.head[e["sq"][:12]].append(e)
+            if e["page"] and e["volume"] and e["year"]:
+                self.page[re.sub(r"\D", "", e["page"]).lstrip("0")].append(e)
+
+    def tie(self, r):
+        """(entry, "title" | "header", trusted) of the one work that this file is, or None."""
+        name = urllib.parse.unquote(os.path.basename(nfc(r["path"])))
+        front = " ".join(str(r.get(k) or "") for k in ("meta_title", "big", "head"))
+        front = re.sub(r"(?<!\S)(\S) (?=\S(?: |$))", r"\1", front)   # a heading spread out letter by letter
+        text, digits = squash(front), {x.lstrip("0") for x in re.findall(r"\d+", front + " " + name)}
+        who = text + " " + squash(name)
+        got = {}
+        for d in digits:
+            for e in self.page.get(d, ()):
+                if len(d) > 1 and re.sub(r"\D", "", e["volume"]) in digits and e["year"] in digits and any(a in who for a in e["who"]):
+                    got[e["work"]] = e
+        if len(got) == 1:
+            e = next(iter(got.values()))
+            t = words(e["title"])   # the slides of a talk also print where the paper appeared
+            return e, "header", len(t & words(front)) >= 0.4 * len(t) > 0
+        best, size = {}, 0
+        for i in range(max(0, len(text) - 11)):
+            for e in self.head.get(text[i:i + 12], ()):
+                if len(e["sq"]) >= size and text.startswith(e["sq"], i) and any(a in who for a in e["who"]) and not re.search(r"(commenton|commentson|replyto|erratum|addendum|noteon|responseto)(the|paper|article)*$", text[:i]):
+                    if len(e["sq"]) > size:
+                        best, size = {}, len(e["sq"])
+                    best[e["work"]] = e
+        if len(best) > 1:
+            best = {k: e for k, e in best.items() if e["year"] in digits} or best
+        if len(best) != 1:
+            return None
+        e = next(iter(best.values()))
+        return e, "title", e["year"] in digits and re.sub(r"\D", "", e["volume"] or "-") in digits
+
+
 # ---------------------------------------------------------------- building
 
 def load_ledger(cfg):
@@ -453,9 +589,9 @@ def load_ledger(cfg):
         return yaml.load(f, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or []
 
 
-def build(cfg, files, readings, bib, ledger, cloud=None):
+def build(cfg, files, readings, bib, ledger, cloud=None, ties=None):
     """files: listing rows that the name wall let through or that carry a number in the name (closed=True)."""
-    cloud = cloud or {}
+    cloud, ties = cloud or {}, ties or {}
     by_id, by_path, entry = {}, bound(cfg, ledger), {}
     for e in ledger:
         entry[e["bibtex_key"]] = e
@@ -472,12 +608,16 @@ def build(cfg, files, readings, bib, ledger, cloud=None):
         i = ident(dict(r, path=p))
         if i is None and r.get("path") and r["path"] != p:
             i = ident(r)
+        t0 = ties.get(p) or ties.get(r.get("path")) if i is None or i[0] == "cite" and not bib.get(i[1]) else None
+        if t0:
+            i = ("doi" if t0[0]["doi"] else "arxiv", t0[0]["doi"] or t0[0]["arxiv"], "", t0[1]) if t0[0]["doi"] or t0[0]["arxiv"] else None
+            e = e or entry.get(t0[0].get("key"))
         b = bib.get(i[1]) if i else None
         if e is None and i:
             e = next((by_id[x] for x in [i[1]] + ((b["arxiv"] + b["doi"]) if b else []) if x in by_id), None)
         if e is not None and b is None:
             b = next((bib[x] for x in (str(e.get("doi") or "").lower(), str(e.get("arxiv_id") or "").lower()) if bib.get(x)), None)
-        key = "ledger:" + e["bibtex_key"] if e is not None else b["rec"] if b else f"{i[0]}:{i[1]}" if i and i[0] != "cite" else "file:" + (r.get("sha") or p)
+        key = "ledger:" + e["bibtex_key"] if e is not None else b["rec"] if b else f"{i[0]}:{i[1]}" if i and i[0] != "cite" else "known:" + t0[0]["sq"] + t0[0]["year"] if t0 else "file:" + (r.get("sha") or p)
         hand = nfc(p).lower() in by_path
         w = works.get(key)
         if w is None:
@@ -485,17 +625,19 @@ def build(cfg, files, readings, bib, ledger, cloud=None):
             if e is not None:
                 w.update(title=e.get("title") or "", authors=[str(a) for a in e.get("authors") or []][:12], year=e.get("year") or "", ledger=e["bibtex_key"],
                          journal=" ".join(str(e.get(k) or "") for k in ("journal", "volume", "pages")).strip(), ids=[str(x) for x in (e.get("doi"), e.get("arxiv_id")) if x])
+            elif t0 and not b:
+                w.update(title=t0[0]["title"], authors=t0[0]["authors"], year=t0[0]["year"], journal=" ".join(t0[0][k] for k in ("journal", "volume", "page")).strip(), ids=[x for x in (t0[0]["doi"], t0[0]["arxiv"]) if x])
             elif b:
                 w.update(title=b["title"], authors=b["authors"], year=b["year"], journal=f"{b['journal']} {b['page']}".strip(), ids=b["doi"] + b["arxiv"])
             else:
                 w.update(title=r.get("meta_title") if good_title(r.get("meta_title") or "") else r.get("big") or "", guess=True, ids=[i[1]] if i and i[0] != "cite" else [])
         how = "hand" if hand else i[3] if i else ""
         own = bool(from_name(os.path.basename(p))) or how == "journal"
-        t, near = words(w["title"]), words(r.get("big")) | words(r.get("meta_title")) | words(os.path.basename(p))
-        named = any(len(a) > 2 and a in fold(os.path.basename(p)) for a in (fold(str(x).split(",")[0]).strip() for x in w["authors"]))
+        t, near = words(w["title"]), words(r.get("big")) | words(r.get("meta_title")) | words(r.get("head")) | words(os.path.basename(p))
+        named = any(len(a) > 2 and a in squash(os.path.basename(p)) for a in (surname(x) for x in w["authors"]))
         agree = own or named or (t and len(t & near) / len(t) >= (0.7 if how == "page1" else 0.5))
-        sure = not key.startswith("file:") and (hand or (how not in ("", "mention") and bool(agree))) and not (how == "mention" and not own)
-        ver = "arXiv " + i[2] if i and how == "stamp" else "published" if how in ("pdf", "page1", "item", "journal") or (how == "name" and i[0] == "doi") else "unknown"
+        sure = not key.startswith("file:") and (hand or (how not in ("", "mention") and bool(agree))) and not (how == "mention" and not own) and (hand or not t0 or t0[2])
+        ver = "arXiv " + i[2] if i and how == "stamp" else "published" if how in ("pdf", "page1", "item", "journal", "header") or (how == "title" and t0[2]) or (how == "name" and i[0] == "doi") else "unknown"
         w["copies"].append({"path": p, "sha": r.get("sha"), "pages": r.get("pages"), "ver": ver, "text": r.get("state") == "ok", "marks": r.get("marks") or 0, "cloud": only_cloud,
                             "closed": closed, "how": how, "sure": sure, "head": r.get("head", "") if key.startswith("file:") else ""})
 
@@ -522,9 +664,10 @@ def build(cfg, files, readings, bib, ledger, cloud=None):
             del works[k]
     titles = collections.defaultdict(list)
     for k, w in works.items():
-        long = max([w.get("pages") or 0 if not w["key"].startswith("file:") else 0] + [c["pages"] or 0 for c in w["copies"]])
-        for c in w["copies"]:
-            if c["pages"] and c["pages"] * 2 < long and c["how"] != "hand":
+        for c in w["copies"]:   # a preprint can be three times as long as the printed letter, and the page count of a database is often the preprint's
+            like = max(x["pages"] or 0 for x in w["copies"] if (x["ver"] == "published") == (c["ver"] == "published"))
+            long = max([w.get("pages") or 0] + [x["pages"] or 0 for x in w["copies"]])
+            if c["pages"] and (c["pages"] * 2 < like or c["pages"] * (4 if c["pages"] < 4 else 8) < long) and c["how"] != "hand":
                 c["sure"], c["part"] = False, True
         t = " ".join(re.findall(r"[a-z0-9\u3040-\u9fff]+", fold(re.sub(r"\$[^$]*\$|<[^>]+>", " ", w["title"]))))
         if len(t.split()) >= 4 or len(re.sub(r"[^\u3040-\u9fff]", "", t)) >= 10:
@@ -621,11 +764,21 @@ def scan(cfg, daily=False, get=fetch, say=print):
             del old[p]   # the copy that held the reading is gone: read this one next time
         bib = load(cfg.file("bib.json"), {})
         ids = {i[1] for i in (ident(dict(old.get(f[0]) or {}, path=f[0])) for f in files if not (old.get(f[0]) or {}).get("same")) if i}
+        known_works = Known(cfg, bib, ledger)
+        ties = {}
+        for f in files:
+            r = dict(old.get(f[0]) or {}, path=f[0])
+            i = ident(r)
+            if not r.get("same") and (i is None or i[0] == "cite" and i[1] in bib and not bib[i[1]]):
+                t = known_works.tie(r)
+                if t:
+                    ties[f[0]] = t
+        ids |= {t[0]["doi"] or t[0]["arxiv"] for t in ties.values()} - {""}
         ids |= {str(e[k]).lower() for e in ledger for k in ("doi", "arxiv_id") if e.get(k)}
         asked, failed = lookup(sorted(ids), bib, get)
         save(cfg.file("bib.json"), bib)
         cloud = {nfc(os.path.expanduser(k)): v for k, v in load(os.path.expanduser(cfg.d.get("cloud_hashes") or "/nonexistent"), {}).items()}
-        works, count = build(cfg, files, old, bib, ledger, cloud)
+        works, count = build(cfg, files, old, bib, ledger, cloud, ties)
         count.update({"listed": len(rows), "closed by name": shut, "closed but listed by number": sum(1 for f in files if f[4]), "in figure folders": len(figures)})
         save(cfg.file("index.json"), {"built": dt.datetime.now().strftime("%Y-%m-%d %H:%M"), "count": count, "works": works})
         save(cfg.file("readings.json"), old)
@@ -648,9 +801,12 @@ def find(works, query):
     def ok(w, x):
         if x in w["find"]:
             return True
-        return bool(re.fullmatch(r"(?:19|20)\d\d", x)) and str(w["year"]).isdigit() and abs(int(w["year"]) - int(x)) <= 1
+        if not re.fullmatch(r"(?:19|20)\d\d", x):
+            return False
+        return abs(int(w["year"]) - int(x)) <= 1 if str(w["year"]).isdigit() else any(str(int(x) + k) in w["find"] for k in (-1, 1))
     hit = [w for w in works if toks and all(ok(w, x) for x in toks)]
-    return sorted(hit, key=lambda w: (w["ledger"] is None, w["key"].startswith("file:"), not any(c["sure"] for c in w["copies"]), -len(w["copies"])))
+    asked = set(fold(s).split())
+    return sorted(hit, key=lambda w: (-((surname(w["authors"][0]) if w["authors"] else "") in asked) - (str(w["year"]) in asked), w["ledger"] is None, w["key"].startswith("file:"), not any(c["sure"] for c in w["copies"]), -len(w["copies"])))
 
 
 def order(c, marks_first):
@@ -699,7 +855,9 @@ def search(cfg, query, n=6, opened=False, path=False):
     if age >= 2:
         print(f"⚠️ 索引は {ix['built']} のもの ({age} 日前)")
     if not hit:
-        print(f"手元の論文 0 件 ({' '.join(query)}、 索引 {ix['built'][5:].replace('-', '/')})。 私的な書類として外した {ix['count'].get('closed by name', 0) + ix['count'].get('closed by page 1', 0)} 個は見ていない = その中に在るかもしれない")
+        shut = ix["count"].get("closed by name", 0) + ix["count"].get("closed by page 1", 0)
+        far = sum(1 for w in ix["works"] if w["key"].startswith("file:") and all(c["cloud"] for c in w["copies"]))
+        print(f"索引では出ない ({' '.join(query)}、 索引 {ix['built'][5:].replace('-', '/')})。 手元に無いとは限らない: 著者と年 / 題の語 2〜3 語 / 番号 で 1 回ずつ引く。 中を見ていない物 = 私的な書類として外した {shut} 個、 クラウドだけに在る {far} 個")
         return 1
     print(f"手元の論文 {len(hit)} 件 (索引 {ix['built'][5:].replace('-', '/')})")
     for w in hit[:n]:
@@ -810,6 +968,8 @@ def selftest():
 
     ok("numbers in file names", from_name("2101.00001v2.pdf") == {"arxiv": "2101.00001"} and from_name("hep-th0001001.pdf") == {"arxiv": "hep-th/0001001"} and from_name("PhysRevD.21.3269.pdf") == {"doi": "10.1103/physrevd.21.3269"})
     ok("a publisher's item number becomes a DOI", from_name("1-s2.0-0370157388900191-main.pdf") == {"doi": "10.1016/0370-1573(88)90019-1"} and from_name("1-s2.0-S037015730300139X-main.pdf") == {"doi": "10.1016/s0370-1573(03)00139-x"})
+    ok("the names other publishers give", [from_name(x).get("doi") for x in ("JHEP01(2010)084.pdf", "0550-3213%2895%2900479-c.pdf", "s10701-011-9586-8.pdf", "BF02428822.pdf", "1.1664507.pdf", "0264-9381_4_1_011.pdf", "geroch1968.pdf")]
+       == ["10.1007/jhep01(2010)084", "10.1016/0550-3213(95)00479-c", "10.1007/s10701-011-9586-8", "10.1007/bf02428822", "10.1063/1.1664507", "10.1088/0264-9381/4/1/011", None])
     ok("a month past 12 is no arXiv number", from_name("5520.13170.pdf") == {})
     ok("journal, volume and page from a name", cite("Hayward_PRD49(1994)6467.pdf") == ("Phys.Rev.D", "49", "6467") and cite("Annals Phys. 210 (1991) 323-379.pdf") == ("Annals Phys.", "210", "323"))
     ok("Dropbox's content hash of an empty and a short file", drop_hash(b"") == hashlib.sha256(b"").hexdigest() and drop_hash(b"x") == hashlib.sha256(hashlib.sha256(b"x").digest()).hexdigest())
@@ -853,6 +1013,12 @@ def selftest():
         shutil.copy(eve, os.path.join(L, "people", "eve again.pdf"))
         pdf("misc/photon.pdf", [(18, "The curriculum vitae of a photon"), (10, "arXiv:2101.00003v1 [quant-ph]"), body])
         back = pdf("journal/Referees/good.pdf", [(18, "A useful old paper"), body])
+        with open(os.path.join(t, "r1.bib"), "w", encoding="utf-8") as f:
+            f.write('@article{o, title = {{Waves} on a na{\\"\\i}ve lattice of springs}, author = "Old, Gil and Way, Hana", journal = {J. Springs}, volume = {12}, pages = {345--350}, year = 1961, doi = {10.1000/springs.12}}\n'
+                    '@article{p, title = {Heat in a rod of finite length}, author = {Rod, Ivo}, journal = {J. Rods}, volume = 7, pages = {88}, year = {1955}, doi = {10.1000/rods.7}}\n')
+        pdf("refs/scan.pdf", [(8, "J. SPRINGS VOLUME 12, NUMBER 3 MARCH 1961"), (18, "Waves on a naive lattice"), (18, "of springs"), (10, "Gil Old and Hana Way"), body])
+        pdf("refs/12-88.pdf", [(8, "88 J. Rods 7 (1955)"), (10, "HEAT 1N A R0D"), (10, "Ivo Rod"), body])
+        pdf("refs/comment.pdf", [(18, "Comment on Waves on a naive lattice of springs"), (10, "Jo Late, on the paper of Gil Old"), body])
         poster = pdf("talks/board.pdf", [(24, "Spin waves in a thin film: our work"), (10, "see arXiv:2101.00002"), body])
         pdf("figs/plot.pdf", [(10, "x")], pages=1)
         pdf("misc/loose plot.pdf", [(10, "axis")], pages=1)
@@ -873,7 +1039,7 @@ def selftest():
             sent.append(urllib.parse.unquote_plus(url))
             return {"hits": {"hits": [R[n] for n in sorted({v for k, v in rec.items() if k in sent[-1]})]}} if "inspire" in url else {"message": {"items": []}}
 
-        cfg = Config({"roots": [L], "state_dir": os.path.join(t, "state"), "ledger": led, "copy_word": "copy", "literature_dirs": "books|refs", "figure_dirs": r"(^|/)figs(/|$)", "skip_dirs": "^never$", "file_seconds": 30, "page_out": "curriculum\\s*vitae|履歴書",
+        cfg = Config({"roots": [L], "state_dir": os.path.join(t, "state"), "ledger": led, "copy_word": "copy", "literature_dirs": "books|refs", "figure_dirs": r"(^|/)figs(/|$)", "skip_dirs": "^never$", "file_seconds": 30, "bib_files": [os.path.join(t, "r1.bib")], "page_out": "curriculum\\s*vitae|履歴書",
                       "name_out": {"any": "応募", "dirs": r"(?<![a-z])(cvs?|referees?|reply|applications?)(?![a-z])", "files": r"(?<![a-z])(cv|reply)(?![a-z])", "joined": r"CV(?![a-z])|Referee"}})
         cfg.home = t
         os.makedirs(os.path.join(L, "never"))
@@ -904,7 +1070,12 @@ def selftest():
         ok("a closed file with a number in its name is listed by the number, unopened", any(c["path"] == num and c["closed"] for x in s2 for c in x["copies"]))
         ok("a book without a number is found by the author on page 1", [os.path.basename(x["copies"][0]["path"]) for x in got("Writer", "films")] == ["no name.pdf"])
         ok("the ledger's own line binds a file", [x["ledger"] for x in got("Author", "1987")] == ["Author:1987"] and got("Author", "1987")[0]["copies"][0]["sure"])
-        ok("only numbers were sent out", sent and not re.search("Walks|Person|Writer|film:|wave", " ".join(re.sub(r"10\.1000/\S+", "", s) for s in sent), re.I))
+        old = got("Old", "1961", "springs")
+        ok("a scan without a number is tied to the work a .bib file knows, by title and author", [os.path.basename(c["path"]) for c in old[0]["copies"]] == ["scan.pdf"] and old[0]["ids"] == ["10.1000/springs.12"] and old[0]["copies"][0]["sure"])
+        ok("or by volume, page, year and author when the title is unreadable", [os.path.basename(c["path"]) for x in got("10.1000/rods.7") for c in x["copies"]] == ["12-88.pdf"])
+        ok("but such a copy is not called sure, nor are the slides of a talk on the paper", not got("10.1000/rods.7")[0]["copies"][0]["sure"])
+        ok("a comment on a paper is not the paper", all("comment.pdf" not in c["path"] for c in old[0]["copies"]) and len(got("comment", "naive", "springs")) == 1)
+        ok("only numbers were sent out", sent and not re.search("Walks|Person|Writer|film:|wave|Springs(?!\\.12)|Rods?(?!s?\\.7)|Old", " ".join(re.sub(r"10\.1000/\S+", "", s) for s in sent), re.I))
         ok("the state folder is private", oct(os.stat(cfg.state).st_mode)[-3:] == "700" and oct(os.stat(cfg.file("index.json")).st_mode)[-3:] == "600")
         cases = os.path.join(t, "cases.json")
         save(cases, [{"expect": "curved lattice", "queries": ["Example walks", "2101.00001"]}])
@@ -930,7 +1101,7 @@ def selftest():
         o = io.StringIO()
         with contextlib.redirect_stdout(o):
             search(cfg, ["Koopman", "1931"])
-        ok("nothing found says what was not looked at", "0 件" in o.getvalue() and "外した 12 個" in o.getvalue())
+        ok("nothing found says what was not looked at", "手元に無いとは限らない" in o.getvalue() and "外した 12 個" in o.getvalue())
         cfg2 = Config(dict(cfg.d, page_out=cfg.d["page_out"] + "|on thin films"))
         cfg2.home = t
         os.utime(a2)
