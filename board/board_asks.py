@@ -1207,7 +1207,8 @@ def _decide(root, st, it, me, mine=None):
             effect = (it.get('effect') or same.get('effect') or '').strip()
             prob = (about_problem(about, text) or prior_problem(same.get('ground'), prior, terms)
                     or limits.limit_problem(same.get('ground'), text, effect, prior, terms, owner_names(root))
-                    or limits.waiting_problem(same.get('ground'), waiting, about_problem))
+                    or limits.waiting_problem(same.get('ground'), waiting, about_problem)
+                    or limits.stance_problem(same.get('ground'), text, prior, waiting))
             if prob:
                 return 'refused', {'status': 'refused', 'text': text, 'label': same['label'], 'message': prob}
             return 'reworded', {'status': 'reworded', 'label': same['label'], 'text': text,
@@ -1256,7 +1257,8 @@ def _decide(root, st, it, me, mine=None):
     prob = (about_problem(it.get('about'), text) or prior_problem(it.get('ground'), it.get('prior'), it.get('prior_terms'))
             or limits.limit_problem(it.get('ground'), text, it.get('effect'), it.get('prior'), it.get('prior_terms') or [],
                                     owner_names(root))
-            or limits.waiting_problem(it.get('ground'), it.get('while_waiting'), about_problem))
+            or limits.waiting_problem(it.get('ground'), it.get('while_waiting'), about_problem)
+            or limits.stance_problem(it.get('ground'), text, it.get('prior'), it.get('while_waiting')))
     if prob:
         return 'refused', {'status': 'refused', 'text': text, 'message': prob}
     note = it.get('_note') or ''
@@ -3124,7 +3126,8 @@ def hook_stop(root, data, path=None):
     if loose:
         here = Path(__file__).resolve()
         msgs.append('本人に答えを求める段に、 掲示板の問いの印 (〔問 H12〕 の形) が付いていない'
-                    f' (「{loose[0]}」 ほか)。 問いを立ててから (python3 {here} ask --root <掲示板> --about \'<何の話か 1 文>\''
+                    f' (「{loose[0]}」 ほか)。 立場 (前提・定義・読みの確かめ) の話なら、 問いは立てず、 その文を「仮にこう置いた」 に直す'
+                    f' (claude-config/conventions/concise-output.md#thinking-not-asked)。 許しか、 人に見せる物の形か、 事務の選びなら、 問いを立ててから (python3 {here} ask --root <掲示板> --about \'<何の話か 1 文>\''
                     ' --effect \'<変えると何が変わるか>\' --text … --recommend … --ground <理由>、'
                     f' 理由が {" か ".join(PRIOR_GROUNDS)} なら --prior-term <引いた語> --prior \'<前の決定・額・約束と出どころ>\'、'
                     f' 理由が {"・".join(limits.WAITING_GROUNDS)} なら {limits.WAITING_FORM})、'
@@ -4453,6 +4456,14 @@ def _limits_selftest(check, full_ask):
         check(r['status'] == 'made', f'引いて見つからなければ、 語と範囲を書いて立つ {r}')
         r2 = one('lim-c', ground='choice', reword='文を短くした', target=r['label'], prior=own, **dict(lift, text='結果を共有の置き場に置いてよいですか'))
         check(r2['status'] == 'refused' and '出どころが無い' in r2['message'], '言い直しで、 出どころを作業の側の約束に替えた物も立てない')
+        # a position nobody waits for (claude-config conventions/concise-output.md#thinking-not-asked)
+        p = dict(text='連続な場合も同じ置き方とする、 で決めてよいですか', ground='choice', prior='無し (見た範囲 = 台帳)', prior_terms=['置き方'])
+        r = one(**p)
+        check(r['status'] == 'refused' and '分かれ道' in r['message'], f'立場を決めさせる問いは、 止まる仕事が無ければ立てない {r}')
+        r = one(**dict(p, while_waiting='止まる = 締め切りの在る 1 節 / 進める = なし'))
+        check(r['status'] == 'made', f'止まる仕事が在れば、 立場の問いも立つ {r}')
+        r2 = one(**dict(p, text='置き方を同じにする、 で決めてよいですか', reword='短くした', target=r['label'], while_waiting=idle))
+        check(r2['status'] == 'refused' and '分かれ道' in r2['message'], '言い直しで止まる仕事が無くなった立場の問いも立てない')
         # what stops while there is no answer
         r = one(text='題を決めてよいですか', ground='choice', prior='無し (見た範囲 = 台帳)', prior_terms=['題'], while_waiting='')
         check(r['status'] == 'refused' and '--while-waiting' in r['message'], '止まる仕事の欄が無い選ぶ問いは立てない')

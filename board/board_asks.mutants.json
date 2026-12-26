@@ -2066,8 +2066,8 @@
       "name": "立てる時に止まる仕事の欄を求めない",
       "pairs": [
         [
-          "            or limits.waiting_problem(it.get('ground'), it.get('while_waiting'), about_problem))\n",
-          "            )\n"
+          "            or limits.waiting_problem(it.get('ground'), it.get('while_waiting'), about_problem)\n",
+          ""
         ]
       ],
       "expect_fail": [
@@ -2132,6 +2132,30 @@
       ],
       "expect_fail": [
         "どの返事にも出ていなければ、 今までどおり差し戻す"
+      ]
+    },
+    {
+      "name": "立てる時に立場の問いを見ない",
+      "pairs": [
+        [
+          "            or limits.stance_problem(it.get('ground'), text, it.get('prior'), it.get('while_waiting')))",
+          "            )"
+        ]
+      ],
+      "expect_fail": [
+        "立場を決めさせる問いは"
+      ]
+    },
+    {
+      "name": "言い直す時に立場の問いを見ない",
+      "pairs": [
+        [
+          "                    or limits.stance_problem(same.get('ground'), text, prior, waiting))",
+          "                    )"
+        ]
+      ],
+      "expect_fail": [
+        "言い直しで止まる仕事が無くなった立場の問いも"
       ]
     }
   ],

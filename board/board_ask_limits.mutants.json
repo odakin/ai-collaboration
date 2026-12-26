@@ -184,6 +184,90 @@
    "expect_fail": [
     "進める側の語は本人の段に出ないので断らない"
    ]
+  },
+  {
+   "name": "立場の問いを通す",
+   "pairs": [
+    [
+     "    return ('立場 (前提",
+     "    return '' and ('立場 (前提"
+    ]
+   ],
+   "expect_fail": [
+    "立場を決めさせる問いは"
+   ]
+  },
+  {
+   "name": "止まる仕事が在っても断る",
+   "pairs": [
+    [
+     "    if (waiting_parts(waiting) or ('', ''))[0]:\n        return ''\n    return ('立場",
+     "    return ('立場"
+    ]
+   ],
+   "expect_fail": [
+    "止まる仕事が書いて在れば立てる"
+   ]
+  },
+  {
+   "name": "実装の前の確認も断る",
+   "pairs": [
+    [
+     "STANCE_GROUNDS = ('choice', 'fact')",
+     "STANCE_GROUNDS = ('choice', 'fact', 'policy')"
+    ]
+   ],
+   "expect_fail": [
+    "実装の前の確認は、 今までどおり立てる"
+   ]
+  },
+  {
+   "name": "前の記録の「検討中」 を読まない",
+   "pairs": [
+    [
+     "THINKING_RE = re.compile(r'検討中の(?:発言|言葉|考え)')",
+     "THINKING_RE = re.compile(r'検討中の印は無い')"
+    ]
+   ],
+   "expect_fail": [
+    "前の記録が検討中と言う問いも立てない"
+   ]
+  },
+  {
+   "name": "「検討中」 の語だけで断る",
+   "pairs": [
+    [
+     "THINKING_RE = re.compile(r'検討中の(?:発言|言葉|考え)')",
+     "THINKING_RE = re.compile(r'検討中')"
+    ]
+   ],
+   "expect_fail": [
+    "語が在るだけの、 許しと事務の問いは立てる"
+   ]
+  },
+  {
+   "name": "終わりを直しても、 前の記録の印で断る",
+   "pairs": [
+    [
+     " and not PLAIN_ASK_RE.search(text))",
+     ")"
+    ]
+   ],
+   "expect_fail": [
+    "断る文のとおりに終わりを直せば"
+   ]
+  },
+  {
+   "name": "断る文に、 終わりの直し方が無い",
+   "pairs": [
+    [
+     "問いの終わりを「〜してよいですか」「〜にしますか」 に直す。",
+     "聞く。"
+    ]
+   ],
+   "expect_fail": [
+    "断る文のとおりに終わりを直せば"
+   ]
   }
  ]
 }
