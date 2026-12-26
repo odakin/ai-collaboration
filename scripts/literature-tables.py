@@ -245,7 +245,7 @@ class Config:
 OLD = r"(?:hep-(?:th|ph|ex|lat)|gr-qc|astro-ph|quant-ph|cond-mat|math-ph|math|nucl-(?:th|ex)|physics|nlin|q-alg|alg-geom|solv-int|patt-sol|chao-dyn|dg-ga|funct-an|cs|stat|q-bio|q-fin|acc-phys|adap-org|ao-sci|atom-ph|bayes-an|chem-ph|cmp-lg|comp-gas|mtrl-th|plasm-ph|supr-con)"
 STAMP = re.compile(r"arXiv:\s*(\d{4}\.\d{4,5}|" + OLD + r"(?:\.[A-Za-z]{2})?/\d{7})\s*(v\d+)", re.I)
 DATED = re.compile(STAMP.pattern + r"\s*(?:\[[^\]]{2,20}\]\s*)?\d{1,2}\s+[A-Z][a-z]{2}\s+\d{4}", re.I)
-FIRST = re.compile(r"(?<![\w/])(" + OLD + r"/\d{7})()\s+\d{1,2}\s+[A-Z][a-z]{2}\s+199\d")   # the stamp of the first years, up the margin: no "arXiv:", no version
+FIRST = re.compile(r"(?<![\w/])(" + OLD + r"/\d{7})()\s+\d{1,2}\s+[A-Z][a-z]{2}\s+(?:19)?9\d(?!\d)")   # the stamp of the first years, up the margin: no "arXiv:", no version
 DOI = re.compile(r"10\.\d{4,9}/[^\s\"<>|,;]+", re.I)
 PII = re.compile(r"(S?\d{4}-\d{3}[\dX]\(\d{2}\)\d{5}-[\dA-Z])(?![A-Za-z\d])", re.I)
 ISBN = re.compile(r"ISBN(?:-1[03])?:?\s*((?:97[89][- ]?)?\d[\d\- ]{8,14}[\dX])", re.I)
@@ -1864,8 +1864,10 @@ def queue_of(cfg):
     t = Tables(cfg.library)
     held, known = {i.split(":", 1)[1] for w in t.works.values() for i in w["ids"].split()}, {fp for fp, _ in t.copies}
     lit = {v[0] for v in load(os.path.join(cfg.state, "dropbox.json"), {}).get("files", {}).values() if v[1] == "l"}
-    rows = []
+    rows, notes = [], not_papers(cfg) or {}
     for fp, r in load(os.path.join(cfg.state, "read.json"), {}).items():
+        if fp in notes:
+            continue
         if fp not in known and r.get("eye"):
             rows.append((9, "an eye could not tell", fp))
         elif fp not in known and (r["hint"] or fp in lit):
