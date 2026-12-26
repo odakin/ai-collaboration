@@ -1716,6 +1716,18 @@ def update(cfg, day, places=False, daily=False, cloud=30, say=print, call=None, 
         return 1 if trouble else 0
 
 
+def draw(path, page, out):
+    """One page as a picture, in a process of its own: some pages never come to an end."""
+    sys.path.append(site.getusersitepackages())
+    import fitz
+    fitz.TOOLS.mupdf_display_errors(False)
+    d, n = fitz.open(path), int(page)
+    g = d[min(n, len(d) - 1) if n >= 0 else len(d) - 1]
+    k = min(100 / 72, 1100 / max(g.rect.width, g.rect.height, 1))
+    g.get_pixmap(matrix=fitz.Matrix(k, k)).save(out)
+    return 0
+
+
 def sheets(cfg, fps, folder, bib, per=6, which=(0,), get=fetch):
     """Pages of undecided contents side by side, for an eye: {number on the sheet: fingerprint}, and what the number of the file is said to be. No name of a file is shown."""
     sys.path.append(site.getusersitepackages())
@@ -1731,23 +1743,34 @@ def sheets(cfg, fps, folder, bib, per=6, which=(0,), get=fetch):
     os.makedirs(folder, mode=0o700, exist_ok=True)
     cells, out = [(fp, n) for fp in fps if fp in at for n in which], []
     W, H, across = 560, 740, 3
+    tmp = tempfile.mkdtemp(prefix="pages-")
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(job):
+        k, (fp, n) = job
+        o = os.path.join(tmp, f"{k}.png")
+        try:
+            subprocess.run([sys.executable, "-I", os.path.abspath(__file__), "--draw", at[fp], str(n), o], capture_output=True, timeout=20, check=False)
+        except subprocess.TimeoutExpired:
+            pass
+        return o if os.path.exists(o) else None
+    with ThreadPoolExecutor(4) as pool:
+        drawn = list(pool.map(one, enumerate(cells)))
     for a in range(0, len(cells), per):
         part = cells[a:a + per]
         sheet = fitz.open()
         g = sheet.new_page(width=across * W, height=(len(part) + across - 1) // across * (H + 14))
         for k, (fp, n) in enumerate(part):
             x, y = k % across * W, k // across * (H + 14)
-            try:
-                d = fitz.open(at[fp])
-                g.insert_image(fitz.Rect(x + 3, y + 14, x + W - 3, y + H + 12), pixmap=d[min(n, len(d) - 1) if n >= 0 else len(d) - 1].get_pixmap(dpi=100), keep_proportion=True)
-            except Exception:
-                pass
+            if drawn[a + k]:
+                g.insert_image(fitz.Rect(x + 3, y + 14, x + W - 3, y + H + 12), filename=drawn[a + k], keep_proportion=True)
             r = seen.get(fp, {})
             b = next((bib[i] for i in r.get("hint", []) if bib.get(i)), None)
             say = f"{a + k + 1}  {fp}  {r.get('pages', '?')} p. ({b['pages'] if b else '-'})  {' '.join(r.get('hint', []))[:44]}"
             g.insert_text((x + 6, y + 11), say, fontsize=10, color=(1, 0, 0))
             out.append(say + "  |  " + (f"{b['year']} {(b['authors'] or [''])[0][:22]}: {b['titles'][0][:80]} [{' '.join(b['pubs'][0][q] for q in 'jvp') if b['pubs'] else ''}]" if b else "no record") + f"  |  {r.get('why', '')}")
         g.get_pixmap(dpi=72).save(os.path.join(folder, f"sheet{a // per + 1:03d}.png"))
+    shutil.rmtree(tmp)
     return out
 
 
@@ -2197,6 +2220,8 @@ def selftest():
 def main(argv):
     if argv[:1] == ["--selftest"]:
         return selftest()
+    if argv[:1] == ["--draw"]:
+        return draw(*argv[1:4])
     if argv[:1] == ["--child"]:
         return child(*argv[1:5])
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], epilog="see the head of this file")
