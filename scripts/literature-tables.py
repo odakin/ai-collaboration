@@ -1187,12 +1187,13 @@ class Box:
             r = self.call("files/list_folder/continue", {"cursor": r["cursor"]})
 
     def update(self, day, say=lambda *_: None):
-        """Bring the listing up to now. A full listing the first time, once a month, and for a folder whose cursor is void."""
-        s = self.s
+        """Bring the listing up to now, once a day: later the same day the old answer stands. A full listing the first time, once a month, and for a folder whose cursor is void."""
+        if self.s.get("asked") == day and self.s.get("files"):
+            return
+        s, r = self.s, self.call("files/list_folder", {"path": "", "recursive": False, "limit": 2000})   # first: a day without an answer must not cost the old listing
         if not s.get("files") or (dt.date.fromisoformat(day) - dt.date.fromisoformat(s.get("full", "2000-01-01"))).days >= 30:
             s.clear()
             s.update(files={}, dirs={}, cursor={}, full=day)
-        r = self.call("files/list_folder", {"path": "", "recursive": False, "limit": 2000})
         top = list(r["entries"])
         while r["has_more"]:
             r = self.call("files/list_folder/continue", {"cursor": r["cursor"]})
@@ -1208,6 +1209,7 @@ class Box:
             self.drop(h)
             if not self.pages(h, self.call("files/list_folder", {"path": e["path_lower"], "recursive": True, "limit": 2000})):
                 raise OSError("a folder of Dropbox cannot be listed")
+        s["asked"] = day
         say(f"Dropbox: {len(s['files'])} papers and pictures in {len(roots)} folders, {time.time() - t0:.0f} s")
 
     def inside(self, name):
@@ -1380,6 +1382,8 @@ class Sight:
             for p in walk(top, cfg.skip):
                 r = nfc(os.path.relpath(p, D))
                 e = F.get(Box.name(r))
+                if not e and F and on_disk(p) == "disk" and not cfg.out(r) and nfc(p).lower().startswith(tuple(i.lower() + os.sep for i in inside)):
+                    e = [self.prints.of(p)]   # put there after the listing of today
                 if e:
                     self.box.seen[r] = e[0]
                     if not cfg.out(r) and (any(nfc(p).lower().startswith(i.lower() + os.sep) for i in inside) or from_name(os.path.basename(p))):
@@ -1928,6 +1932,11 @@ def daily_test(t, ok, files, fake, rounds):
     kept, told = len(Tables(one.library).places["dropbox"]), any("held back" in str(l) for l in said)
     run(one, "2026-01-15")
     ok("a folder that goes with more than 200 places is held back for a week, then believed", many > 205 and kept == many and told and len(Tables(one.library).places["dropbox"]) == many - 205)
+    asked = len(box.asked)
+    put_("springer", "Texts/put today.pdf")
+    run(one, "2026-01-15")
+    ok("Dropbox is asked once a day; a file put there later the same day is found on this disk", len(box.asked) == asked and "Texts/put today.pdf" in Tables(one.library).places["dropbox"])
+    box.sync()
     x = Tables(one.library)
     wrong, draft = x.places["dropbox"]["Texts/back.pdf"], content_hash(open(files["draft"], "rb").read())[:16]
     settle(one, [f"{wrong}\tnot\tdraft\n", f"{draft}\twork\t10.1000/rods.7\n"], "eye", "window", "2026-01-15", quiet, box.call, fake)
@@ -1956,6 +1965,14 @@ def daily_test(t, ok, files, fake, rounds):
     two, n = make("two"), commits()
     box.dead = True
     run(two, "2026-01-17")
+    kept = Box(one)
+    kept.s["full"] = "2000-01-01"
+    n_files = len(kept.s["files"])
+    try:
+        kept.update("2026-01-17")
+    except (OSError, KeyError):
+        pass
+    ok("without a key, or without an answer, the old listing stays", n_files > 3 and len(kept.s["files"]) == n_files)
     ok("nor on the first day of a new machine", Tables(two.library).places == Tables(one.library).places and not Tables(two.library).gone)
     box.dead, n = False, commits() - 1
     run(two, "2026-01-18")
