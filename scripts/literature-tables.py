@@ -332,8 +332,8 @@ def derive(r, page, letter):
             break
     read = r["text"] == "t" or len("".join("".join(raw).split())) > 200
     if not form and r["wide"]:   # a book copied two pages at a time is wide as well: an eye tells them apart
-        form = "slide" if r["thin"] and read else "wide"
-    if not form and r["pages"] == 1 and read and sum(1 for x in raw[0].split("\n") if len(re.findall(r"[A-Za-z]{2,}", x)) >= 5) < 3 and not re.search(r"[\u3040-\u9fff]{20}", one):
+        form = "slide" if r["thin"] and r["text"] == "t" else "wide"   # of a scan the layer says nothing about how much is written on it
+    if not form and r["pages"] == 1 and r["text"] == "t" and sum(1 for x in raw[0].split("\n") if len(re.findall(r"[A-Za-z]{2,}", x)) >= 5) < 3 and not re.search(r"[\u3040-\u9fff]{20}", one):
         form = "fig"
     nums, run = [int(x) for x in re.findall(r"(?m)^\s*(\d{1,3})\s*$", raw[0])], 0
     for x in nums:   # 1, 2, 3 ... down the margin (a table of contents counts from the paper's own first page)
@@ -1362,7 +1362,7 @@ def posted(f, b, get=fetch):
 
 # ---------------------------------------------------------------- once a day: what this machine sees
 
-RULES = 9   # raise it when judging changes: what was left undecided is then read again
+RULES = 10   # raise it when judging changes: what was left undecided is then read again
 
 
 def not_papers(cfg):
@@ -2240,6 +2240,17 @@ def selftest():
                 g.new_page().insert_image(g[n].rect, pixmap=d[n].get_pixmap(dpi=200))
             g.save(os.path.join(t, "scan.pdf"))
             f = read_all(cfg, [os.path.join(t, "scan.pdf")])
+            w = fitz.open()
+            for n in range(3):
+                w.new_page(width=842, height=595).insert_image(w[n].rect, pixmap=fitz.open(files["dense wide"])[n].get_pixmap(dpi=200))
+            w.save(os.path.join(t, "book.pdf"))
+            one = pdf("one image.pdf", [(24, "A single page")], 1, dense=False)
+            w = fitz.open()
+            w.new_page().insert_image(w[0].rect, pixmap=fitz.open(one)[0].get_pixmap(dpi=200))
+            w.save(os.path.join(t, "one.pdf"))
+            os.unlink(one)
+            h = read_all(cfg, [os.path.join(t, "book.pdf"), os.path.join(t, "one.pdf")])
+            ok("a book copied two pages at a time, and a page that is an image, are never called slides or figures", all(judge(x, bib, ["10.1000/rods.7"])[0] != "not" for x in h + recognise(cfg, h)))
             ok("a scan without a text layer is read as an image", not f[0].get("bad") and not f[0]["sparse"] and judge(f[0], bib, ["10.1000/film.2"])[0] == "undecided" and judge(recognise(cfg, f)[0], bib, ["10.1000/film.2"])[0] == "work")
         ok("a figure is a figure, and a file that only cites a number is not that paper", brief["figure"] == ("not", "fig") and brief["mention"][0] == "undecided")
         ok("only numbers were sent out", sent and not re.search("Walks|Person|Rod,|lattice|film(?!\\.2)", " ".join(re.sub(r"10\.1000/\S+", "", s) for s in sent)))
