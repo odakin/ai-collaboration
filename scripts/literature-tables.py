@@ -650,10 +650,20 @@ def own_header(f, b):
     return any(p["j"] and p["v"].lstrip("0") in d and re.search("[a-z]*?".join(re.escape(x) for x in re.findall(r"[a-z]{2,}", fold(p["j"]))) or "-", e) for p in b["pubs"])
 
 
+ROMAN = {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6, "VII": 7, "VIII": 8, "IX": 9}
+
+
+def another_part(f, b):
+    """The record is part I of a series and the page says II (their titles agree otherwise)."""
+    m = re.search(r"(?:[.:]|\bpart)\s*(I{1,3}|IV|VI{0,3}|IX|[1-9])(?=[.:]|\s*$)", b["titles"][0], re.I)
+    said = {ROMAN[x] for x in re.findall(r"(?<![A-Za-z])(I{2,3}|IV|VI{1,3}|IX)(?![A-Za-z])", f.get("big", "") + " " + f.get("ocr_big", ""))}
+    return bool(m and said) and (ROMAN.get(m.group(1).upper()) or int(m.group(1))) not in said
+
+
 def is_about(f, b):
     """The file is that work and does not only name it: the title stands in larger letters than the text, or the edge of the page names the work."""
     big = squash(f.get("big", "") + " " + f.get("ocr_big", ""))
-    return own_header(f, b) or any(on_page(t, big) >= 0.6 for t in b["titles"])
+    return own_header(f, b) or any(on_page(t, big) >= 0.6 for t in b["titles"]) and not another_part(f, b)
 
 
 def nearly(f, b):
@@ -1324,7 +1334,7 @@ def from_name(name):
 
 # ---------------------------------------------------------------- once a day: what this machine sees
 
-RULES = 6   # raise it when judging changes: what was left undecided is then read again
+RULES = 7   # raise it when judging changes: what was left undecided is then read again
 
 
 def not_papers(cfg):
@@ -2102,6 +2112,8 @@ def selftest():
         ok("the stamp, a printed DOI, and journal + volume + page + year each let a file in", brief["stamp"] == ("work", "arXiv v2", "stamp") and brief["doi"] == ("work", "published", "doi") and brief["jref"] == ("work", "published", "jref"))
         ok("a piece of a paper is called a piece", brief["part"] == ("work", "part", "doi"))
         ok("a page that lists a paper is not a piece of it; a text that cites arXiv's number has no stamp", brief["list"][0] == "eye" and brief["report"][0] == "undecided")
+        two = {"big": "Rods in a row. II. The long ones"}
+        ok("part II is not taken for part I", another_part(two, {"titles": ["Rods in a row. 1. The short ones"]}) and not another_part(two, {"titles": ["Rods in a row. 2. The long ones"]}) and not another_part(two, {"titles": ["Rods in a row"]}))
         ok("nor is a plan by the same author that lists the paper", brief["plan"][0] == "eye")
         ok("wide pages are never entered by the machine", brief["photo talk"][0] in ("undecided", "not") and brief["dense wide"][0] == "eye")
         ok("nor pages with hardly any words, unless they are stamped", brief["upright talk"][0] == "eye")
