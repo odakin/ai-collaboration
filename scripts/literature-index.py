@@ -44,6 +44,7 @@ import argparse
 import collections
 import datetime as dt
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -959,6 +960,18 @@ def selftest():
     return 1 if bad else 0
 
 
+def able_python(need=("fitz", "yaml")):
+    """None if this interpreter can read PDFs; else the path of one that can, or "" (a machine has several python3, and which one a job gets depends on its PATH)."""
+    sys.path.append(site.getusersitepackages())
+    if all(importlib.util.find_spec(m) for m in need):
+        return None
+    probe = f"import site, sys; sys.path.append(site.getusersitepackages()); import {', '.join(need)}"
+    for p in dict.fromkeys(["/usr/bin/python3"] + [os.path.join(d, "python3") for d in os.environ.get("PATH", "").split(os.pathsep) if d]):
+        if os.access(p, os.X_OK) and subprocess.run([p, "-I", "-c", probe], capture_output=True, check=False).returncode == 0:
+            return p
+    return ""
+
+
 def main(argv):
     if argv[:1] == ["--selftest"]:
         return selftest()
@@ -986,6 +999,12 @@ def main(argv):
     with open(os.path.expanduser(a.config), encoding="utf-8") as f:
         cfg = Config(json.load(f))
     if a.cmd == "scan":
+        other = able_python()
+        if other == "":
+            print("no python3 here can import PyMuPDF and PyYAML: nothing was read (pip install --user pymupdf pyyaml)")
+            return 3
+        if other:
+            os.execv(other, [other, os.path.abspath(__file__), *argv])
         return scan(cfg, a.daily)
     if a.cmd == "search":
         return search(cfg, a.query, a.n, a.open, a.path)
