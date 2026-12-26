@@ -1197,7 +1197,7 @@ class Box:
         while r["has_more"]:
             r = self.call("files/list_folder/continue", {"cursor": r["cursor"]})
             top += r["entries"]
-        roots = {self.name(e["path_lower"]): e for e in top if e[".tag"] == "folder" and not (self.cfg.skip and self.cfg.skip.search(nfc(e["name"])))}
+        roots = {self.name(e["path_lower"]): e for e in top if e[".tag"] == "folder" and self.inside(e["name"])}
         for h in [h for h in s["cursor"] if h not in roots]:   # a folder at the top is gone, or is no longer looked into
             del s["cursor"][h]
             self.drop(h)
@@ -1209,6 +1209,18 @@ class Box:
             if not self.pages(h, self.call("files/list_folder", {"path": e["path_lower"], "recursive": True, "limit": 2000})):
                 raise OSError("a folder of Dropbox cannot be listed")
         say(f"Dropbox: {len(s['files'])} papers and pictures in {len(roots)} folders, {time.time() - t0:.0f} s")
+
+    def inside(self, name):
+        """The folders at the top that are looked into: those of literature; the others only if the owner's settings say so (dropbox_outside)."""
+        D = nfc(os.path.join(self.cfg.home, "Dropbox")).lower() + "/"
+        mine = {nfc(r).lower()[len(D):].split("/")[0] for r in self.cfg.roots if nfc(r).lower().startswith(D)}
+        return (nfc(name).lower() in mine or bool(self.cfg.d.get("dropbox_outside"))) and not (self.cfg.skip and self.cfg.skip.search(nfc(name)))
+
+    def given(self, listing):
+        """A listing made before, instead of asking: [{"p": path, "h": content_hash}]."""
+        self.s.clear()
+        self.s.update(files={}, dirs={}, cursor={}, full="2000-01-01")
+        self.take([{".tag": "file", "name": os.path.basename(r["p"]), "path_lower": r["p"].lower(), "path_display": r["p"], "content_hash": r["h"]} for r in listing if self.inside(r["p"].strip("/").split("/")[0])])
 
     def drop(self, h):
         """Forget a folder at the top and everything below it."""
@@ -1333,15 +1345,18 @@ def walk(top, skip):
 class Sight:
     """What this machine sees now: the listing of Dropbox, the repositories at origin, the files only it has, and the files it can open."""
 
-    def __init__(self, cfg, day, say=lambda *_: None, call=None):
-        self.cfg, self.day, self.say = cfg, day, say
+    def __init__(self, cfg, day, say=lambda *_: None, call=None, listing=None):
+        self.cfg, self.day, self.say, self.listing = cfg, day, say, listing
         self.box, self.prints, self.stores, self.own, self.open = Box(cfg, call), Prints(cfg), {}, {}, []
         self.found, self.fixes, self.silent = [], {}, False
 
     def look(self, again=False):
         """Ask Dropbox and origin. Asked again after a push that came too late: an old answer could undo what another machine wrote."""
         try:
-            self.box.update(self.day, self.say)
+            if self.listing is None:
+                self.box.update(self.day, self.say)
+            elif not again:
+                self.box.given(self.listing)
             self.silent = False
         except (OSError, KeyError) as e:
             self.silent = True
@@ -1358,7 +1373,7 @@ class Sight:
         """The files that can be opened here: all below the folders of literature, elsewhere those with a number in the name."""
         cfg, D, self.open, self.own = self.cfg, os.path.join(self.cfg.home, "Dropbox"), [], {}
         F, inside = self.box.s.get("files", {}), [nfc(r) for r in cfg.roots]
-        tops = [os.path.join(D, x) for x in sorted(os.listdir(D)) if not (cfg.skip and cfg.skip.search(nfc(x))) and not x.startswith(".")] if os.path.isdir(D) else []
+        tops = [os.path.join(D, x) for x in sorted(os.listdir(D)) if self.box.inside(x) and not x.startswith(".")] if os.path.isdir(D) else []
         for top in tops:
             if not os.path.isdir(top):
                 continue
@@ -1625,7 +1640,7 @@ def publish(cfg, s, say, tries=40, wait=1.0, by=""):
     return [f"not pushed after {tries} attempts"]
 
 
-def update(cfg, day, places=False, daily=False, cloud=30, say=print, call=None, get=fetch):
+def update(cfg, day, places=False, daily=False, cloud=30, say=print, call=None, get=fetch, listing=None):
     """Once a day, or after a file was put somewhere. places = only where things are (for a job in the background that cannot open Dropbox)."""
     os.makedirs(cfg.state, mode=0o700, exist_ok=True)
     last = os.path.join(cfg.state, "last.json")
@@ -1637,7 +1652,7 @@ def update(cfg, day, places=False, daily=False, cloud=30, say=print, call=None, 
         except OSError:
             say("another run is at work")
             return 0
-        s = Sight(cfg, day, say, call)
+        s = Sight(cfg, day, say, call, listing)
         try:
             align(cfg, say)
             s.look()
@@ -1840,7 +1855,7 @@ def daily_test(t, ok, files, fake, rounds):
         if not os.path.exists(os.path.join(home, "Dropbox")):
             os.symlink(cloud, os.path.join(home, "Dropbox"))
         c = Config({"library": os.path.join(home, "Claude", "tables"), "library_url": origin, "library_state": os.path.join(home, "state"), "library_mirror": os.path.join(home, "Dropbox", "copy"), "machine_name": name, "literature_dirs": "texts|refs",
-                    "roots": [os.path.join(home, "Dropbox", "Texts")], "numbered_roots": [os.path.join(home, "down")], "skip_dirs": "^private", "page_out": r"manuscript (?:number|id|no\.)", "letter_out": r"^\s*dear\s+\S", "name_out": {"any": "応募"}, "workers": 1})
+                    "roots": [os.path.join(home, "Dropbox", "Texts")], "numbered_roots": [os.path.join(home, "down")], "skip_dirs": "^private", "dropbox_outside": True, "page_out": r"manuscript (?:number|id|no\.)", "letter_out": r"^\s*dear\s+\S", "name_out": {"any": "応募"}, "workers": 1})
         c.home = home
         return c
     put_ = lambda k, to: (os.makedirs(os.path.dirname(os.path.join(cloud, to)), exist_ok=True), shutil.copy(files[k], os.path.join(cloud, to)))  # noqa: E731
@@ -1861,6 +1876,14 @@ def daily_test(t, ok, files, fake, rounds):
     ok("the first day: what is confirmed gets its place, elsewhere only files with a number in the name are opened", r == 0 and sorted(x.places["dropbox"]) == ["Else/2202.00002.pdf", "Texts/2101.00001v2.pdf", "Texts/walks.pdf"] and list(x.machines["m-1"][1]) == ["down/2101.00001v3.pdf"])
     note = table(os.path.join(one.mirror, "控え", "not-papers.m-1.tsv"))
     ok("the balance holds, and a figure is noted by its fingerprint only", [int(x.counts["dropbox"][k]) for k in COLUMNS["counts"][1:]] == [8, 3, 1, 2, 1, 1] and len(note) == 1 and all(re.fullmatch("[0-9a-f]{16}", r["fp"]) for r in note))
+    asked, plain = list(box.asked), Config(dict(one.d, dropbox_outside=False))
+    plain.home = one.home
+    box.asked.clear()
+    narrow = Box(plain, box.call)
+    narrow.s = {}
+    narrow.update("2026-01-01")
+    ok("without the owner's setting only the folders of literature are listed", sorted(set(box.asked)) == ["", "/texts"])
+    box.asked = asked
     ok("a folder to stay out of is never listed", not any("private" in p.lower() for p in box.asked))
     state = "".join(open(os.path.join(one.state, f), encoding="utf-8").read() for f in os.listdir(one.state) if f.endswith(".json"))
     ok("what this machine keeps has no names", not re.search("walks|draft|talk|plot|bill|Else", state))
@@ -2132,6 +2155,7 @@ def main(argv):
     s = sub.add_parser("update")
     s.add_argument("--daily", action="store_true", help="nothing if it has run today")
     s.add_argument("--places", action="store_true", help="only where things are; for a job in the background that cannot open Dropbox")
+    s.add_argument("--listing", help="a listing of Dropbox made before (JSON), instead of asking with the key")
     s.add_argument("--cloud", type=int, default=30, help="how many files that are only in the cloud may be brought down and read")
     s = sub.add_parser("look", help="sheets with the pages of what waits for an eye")
     s.add_argument("--first", type=int, default=1, help="up to this line of urgency (1 no confirmed copy of a numbered work, 2 another copy, 3 the rest)")
@@ -2153,7 +2177,7 @@ def main(argv):
         return verify(cfg)
     day = dt.date.today().isoformat()
     if a.cmd == "update":
-        return update(cfg, day, a.places, a.daily, a.cloud)
+        return update(cfg, day, a.places, a.daily, a.cloud, listing=load(a.listing, None) if a.listing else None)
     if a.cmd == "settle":
         with open(a.file, encoding="utf-8") as f:
             return settle(cfg, f.readlines(), "owner" if a.owner else "eye", a.by, day)
