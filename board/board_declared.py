@@ -154,6 +154,7 @@ def check(files, me: str, roots=None, now: float | None = None, ws: str | None =
             if not windows.get(sid) and any(covers(d, q) for d in v["paths"] for q in want):
                 windows[sid] = windows_of(root, str(project), sid, end)
         my_roles = {s for s, ids in windows.items() if me8 and me8 in ids}
+        desk_windows = {i for s, ids in windows.items() if DESK.search(s) for i in ids}
         best: dict[str, tuple] = {}
         for (agent, sid, project, thread), v in held.items():
             for d, at in v["paths"].items():
@@ -163,7 +164,7 @@ def check(files, me: str, roots=None, now: float | None = None, ws: str | None =
         for q, (at, sid, name, d, thread) in best.items():
             if sid in my_roles or q in hits:
                 continue
-            desks = bool(DESK.search(sid)) and any(DESK.search(r) for r in my_roles)
+            desks = me8 in desk_windows and bool(DESK.search(sid) or windows.get(sid, set()) & desk_windows)
             hits[q] = Hit(q, d, sid, name, tuple(sorted(windows.get(sid, ()))), at, thread, desks)
     return [hits[q] for q in want if q in hits]
 
@@ -230,6 +231,10 @@ def selftest() -> int:
         ok("a declared directory covers its files", [x.declared for x in run(["repo/dir/a.py"], "bbbbbbbb")] == ["repo/dir"])
         ok("another file, and a name that only begins alike, are free", run(["repo/conventions/xy.md", "repo/dirt/a"], "bbbbbbbb") == [])
         ok("a file outside the workspace is not looked up", check(["/etc/hosts"], "bbbbbbbb", roots=[root], now=now, ws=ws) == [])
+        ev(1.6, "aaaaaaaa-1111-2222", "some title", ["repo/by-id.md"], thread="t8")
+        ok("a desk that declares under its window id is a desk all the same", [x.desks for x in run(["repo/by-id.md"], "bbbbbbbb")] == [True] and [x.desks for x in run(["repo/by-id.md"], "cccccccc")] == [False])
+        ev(1.6, "cccccccc-1111-2222", "another title", ["repo/no-desk.md"], thread="t8")
+        ok("a declaration by a window that is no desk does not stop a desk", [x.desks for x in run(["repo/no-desk.md"], "bbbbbbbb")] == [False])
         ev(1.5, B, "bbbbbbbb (opus)", [f], thread="t2")
         ok("the first declarer holds the file although the second declared it too", [x.holder for x in run([f], "bbbbbbbb")] == [A] and run([f], "aaaaaaaa") == [])
         ev(1, A, "workflow", [NONE])

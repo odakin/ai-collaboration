@@ -47,6 +47,15 @@ class Declared(unittest.TestCase):
         self.post(1, DESK, "aaaaaaaa (x)", ["repo/a.md"])
         self.assertEqual(self.ask("repo/a.md", "aaaaaaaa-1"), [])
 
+    def test_a_desk_that_declares_by_its_window_id_is_a_desk(self):
+        self.post(2, DESK, "aaaaaaaa (x)", kind="claim")
+        self.post(1, "aaaaaaaa-1111", "a title", ["repo/a.md"])
+        self.assertEqual([h.desks for h in self.ask("repo/a.md", "bbbbbbbb-1")], [True])
+
+    def test_a_window_that_is_no_desk_stops_nobody(self):
+        self.post(1, "cccccccc-1111", "a title", ["repo/a.md"])
+        self.assertEqual([h.desks for h in self.ask("repo/a.md", "bbbbbbbb-1")], [False])
+
     def test_a_long_working_window_is_known(self):
         self.post(30, DESK, "aaaaaaaa (x)", kind="claim", thread="old")
         self.post(1, DESK, "workflow", ["repo/a.md"])

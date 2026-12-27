@@ -18,6 +18,18 @@
    "expect_pass": ["test_another_desk_is_found", "test_own_declaration_is_silent"]
   },
   {
+   "name": "窓の id で宣言した書記所を書記所と見ない",
+   "pairs": [["bool(DESK.search(sid) or windows.get(sid, set()) & desk_windows)", "bool(DESK.search(sid))"]],
+   "expect_fail": ["test_a_desk_that_declares_by_its_window_id_is_a_desk"],
+   "expect_pass": ["test_another_desk_is_found", "test_a_window_that_is_no_desk_stops_nobody"]
+  },
+  {
+   "name": "書記所でない窓の宣言でも止める",
+   "pairs": [["desks = me8 in desk_windows and bool(DESK.search(sid) or windows.get(sid, set()) & desk_windows)", "desks = me8 in desk_windows"]],
+   "expect_fail": ["test_a_window_that_is_no_desk_stops_nobody"],
+   "expect_pass": ["test_another_desk_is_found", "test_a_desk_that_declares_by_its_window_id_is_a_desk"]
+  },
+  {
    "name": "名を伏せた宣言を見落とす",
    "pairs": [["    if declared.startswith(\"h:\"):", "    if False:"]],
    "expect_fail": ["test_a_hashed_declaration_is_found"],
