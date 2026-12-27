@@ -848,8 +848,19 @@ def field(x):
 
 
 def text_of(kind, rows):
+    """A path is written as it is, two spaces in a row included: with one of them gone it opens nothing."""
     c = COLUMNS[kind]
-    return "\t".join(c) + "\n" + "".join("\t".join(field(r.get(k, "")) for k in c) + "\n" for r in rows)
+    cell = lambda k, x: (re.sub(r"[\t\r\n]", " ", str(x)) or "-") if k in ("path", "place") else field(x)  # noqa: E731
+    return "\t".join(c) + "\n" + "".join("\t".join(cell(k, r.get(k, "")) for k in c) + "\n" for r in rows)
+
+
+def twice(folder):
+    """Rows that stand in a table of places more than once (read into memory they are one, so nothing else sees them)."""
+    n = 0
+    for p in glob.glob(os.path.join(folder, "places", "*.tsv")) + glob.glob(os.path.join(folder, "machines", "*.tsv")):
+        rows = [r["path"] for r in table(p)]
+        n += len(rows) - len(set(rows))
+    return n
 
 
 def put(path, text):
@@ -1221,6 +1232,8 @@ def same_as_mirror(cfg):
 def verify(cfg, before=None):
     t = Tables(cfg.library)
     bad = problems(t, cfg, before)
+    n = twice(cfg.library)
+    bad += [f"{n} places are written twice"] * bool(n)
     if cfg.mirror and os.path.isdir(cfg.mirror):
         d, n = same_as_mirror(cfg)
         print(f"the copy in Dropbox: {n} files, {d} differ")
@@ -2406,6 +2419,16 @@ def selftest():
         ok("another machine sees that the file is on the first one", "(01/01 に見た)" in asked("Person", "1961") and "この機械からは開けない" in asked("Person", "1961"))
         del os.environ["LITERATURE_TABLES_MACHINE"]
         ok("the catalogue has a link that opens each copy", "?preview=walks.pdf" in open(os.path.join(cfg.library, "目録", "2022.md"), encoding="utf-8").read())
+        x = Tables(cfg.library)
+        x.dir = os.path.join(t, "spaces")
+        odd = {"lib/two  spaces\u3000and\u00a0more .pdf": next(iter(x.copies))[0], "lib/two spaces and more .pdf": next(iter(x.copies))[0]}
+        x.places["dropbox"].update(odd)
+        x.write()
+        y = Tables(x.dir)
+        ok("a path is written letter by letter, two spaces and a wide space included", y.places == x.places and twice(x.dir) == 0)
+        with open(os.path.join(x.dir, "places", "dropbox.tsv"), "a", encoding="utf-8") as f:
+            f.write("\t".join(next(iter(odd.items()))) + "\n")
+        ok("a place written twice is noticed", twice(x.dir) == 1)
         x = Tables(cfg.library)
         x.places["dropbox"]["lib/応募/z.pdf"] = next(iter(x.copies))[0]
         x.works["doi:10.1/x"] = dict(next(iter(x.works.values())), key="doi:10.1/x")
