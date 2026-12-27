@@ -506,7 +506,7 @@ def read_all(cfg, paths, workers=3, seconds=60, say=lambda *_: None):
 
 # ---------------------------------------------------------------- bibliographies (numbers, journal, volume and page are sent; nothing else)
 
-FIELDS = "titles.title,arxiv_eprints.value,publication_info,authors.full_name,author_count,dois.value,isbns.value,document_type,earliest_date,number_of_pages,control_number"
+FIELDS = "titles.title,arxiv_eprints.value,publication_info,authors.full_name,author_count,collaborations.value,corporate_author,dois.value,isbns.value,document_type,earliest_date,number_of_pages,control_number"
 KIND = {"book": "book", "thesis": "thesis", "proceedings": "proceedings", "notes": "notes", "monograph": "book", "edited-book": "book", "reference-book": "book", "dissertation": "thesis"}
 
 
@@ -536,7 +536,7 @@ def of_arxiv(xml):
 def of_inspire(m):
     pubs = [{"j": p.get("journal_title") or "", "v": str(p.get("journal_volume") or ""), "p": str(p.get("page_start") or p.get("artid") or ""), "e": str(p.get("page_end") or ""), "y": str(p.get("year") or "")}
             for p in m.get("publication_info") or [] if p.get("journal_title") and p.get("material") not in ("erratum", "addendum", "reprint", "translation")]
-    au = [a["full_name"] for a in m.get("authors") or []]
+    au = [a["full_name"] for a in m.get("authors") or []] or [c["value"] for c in m.get("collaborations") or []] or list(m.get("corporate_author") or [])
     late = [bool(re.match(r"(?:author|publisher)(?:.s)? correction|erratum|corrigendum", flat(t.get("title")), re.I)) for t in m.get("titles") or []]
     if late and late[0] and not all(late):   # a database may put the title of the correction first
         m = dict(m, titles=[t for t, x in sorted(zip(m["titles"], late), key=lambda z: z[1])])
@@ -641,6 +641,29 @@ def header(f):
     return None
 
 
+def people(said):
+    """The names in what a library copies from the title page: "edited by A. Bee, C. Dee and E. Eff ; translated by G. Aitch". [] if a part of it does not look like a name."""
+    out = []
+    first = re.sub(r"[\[\]]", " ", said or "").split(";")[0]
+    for x in re.split(r",|&|\s(?:and|und|et|y)\s", re.sub(r"^[\s/]*(?:(?:edited|written)\s+)?(?:by\s+)?", "", first, flags=re.I)):
+        x = flat(x).strip(" .")
+        if not x or re.fullmatch(r"eds?|editors?|jr", x, re.I):
+            continue
+        if not re.fullmatch(r"[^\W\d_][^\d:()]*[^\W\d_]", x) or not 1 < len(re.findall(r"[^\W\d_]+", x)) < 7 or not x[0].isupper():
+            return []
+        out.append(", ".join(reversed(x.rsplit(" ", 1))))
+    return out
+
+
+def of_openlibrary(w, i):
+    """Its list of authors often stops after the first one; the words copied from the title page name them all."""
+    listed = [", ".join(reversed(flat(a["name"]).rsplit(" ", 1))) for a in w.get("authors", []) if not re.search(r"universit|yliopisto|institut|laitos|department|school of", a["name"], re.I)]
+    said = people(w.get("by_statement"))
+    au = said if len(said) >= len(listed) else listed
+    return {"inspire": "", "titles": [flat(w["title"])], "authors": au[:12], "more": len(au) > 12, "pubs": [], "year": (re.findall(r"\d{4}", w.get("publish_date", "")) or [""])[-1],
+            "arxiv": [], "doi": [], "isbn": [i], "pages": w.get("number_of_pages") or 0, "kind": "book", "publisher": (w.get("publishers") or [{}])[0].get("name", ""), "src": "openlibrary"}
+
+
 def look_up(facts, bib, get=fetch):
     """Records for files whose number is not known, by what is printed: journal, volume and page, or an ISBN. {path: keys of bib to try}; no title is sent."""
     keys, todo = collections.defaultdict(list), {}
@@ -658,19 +681,19 @@ def look_up(facts, bib, get=fetch):
             for p in b["pubs"]:
                 k = f"j:{p['j']},{p['v']},{p['p']}"
                 bib.setdefault(k, b)
+    thesis = {i for f in facts if re.search(r"(?:academic|doctoral|phd)(?:dissertation|thesis)", f["squash"][:4000]) for i in f["isbns"]}
     for i in {i for f in facts for i in f["isbns"] if "isbn:" + i not in bib}:
         r = get("https://api.crossref.org/works?" + urllib.parse.urlencode({"filter": "isbn:" + i, "rows": 20, "select": "DOI,title,author,editor,issued,container-title,volume,page,type,ISBN,publisher"}))
         w = next((w for w in (r or {}).get("message", {}).get("items", []) if w.get("type") in ("book", "monograph", "edited-book", "reference-book", "textbook")), None)
         b = of_crossref(w) if w else None
-        if not b:
+        if not b or not b["authors"]:
             r = get(f"https://openlibrary.org/api/books?bibkeys=ISBN:{i}&format=json&jscmd=data") or {}
             w = next(iter(r.values()), None) if isinstance(r, dict) and "message" not in r and "hits" not in r else None
-            if w and w.get("title"):
-                b = {"inspire": "", "titles": [flat(w["title"])], "authors": [", ".join(reversed(flat(a["name"]).rsplit(" ", 1))) for a in w.get("authors", [])][:12], "more": False, "pubs": [], "year": (re.findall(r"\d{4}", w.get("publish_date", "")) or [""])[-1],
-                     "arxiv": [], "doi": [], "isbn": [i], "pages": w.get("number_of_pages") or 0, "kind": "book", "publisher": (w.get("publishers") or [{}])[0].get("name", ""), "src": "crossref"}
+            o = of_openlibrary(w, i) if w and w.get("title") else None
+            b = dict(b, authors=o["authors"], more=o["more"]) if b and o else b or o
         if b:
             b["isbn"] = sorted(set(b["isbn"]) | {i})
-            b["kind"] = "book"
+            b["kind"] = "thesis" if i in thesis else "book"
         bib["isbn:" + i] = b
     return {p: [k for k in v if bib.get(k)] for p, v in keys.items()}
 
@@ -809,6 +832,8 @@ def judge(f, bib, hints=()):
                 break
     if got and got[2] == "part" and got[3] != "stamp" and not own_header(f, got[1]):
         return "eye", "a page or two that name a paper, without the paper's own header"
+    if got and got[3] != "stamp" and not got[1]["authors"]:
+        return "eye", "a record that names no author"
     if got and got[3] in ("doi", "jref") and f.get("sparse"):
         return "eye", "a mark, but hardly any words on the pages"
     if f["form"] == "wide":
@@ -1607,8 +1632,6 @@ class Sight:
         for p, v in extra.items():
             hint[of[p]] = hint[of[p]] + v
         say_no, tally = {}, collections.Counter()
-        table_of = {fp: p for p, fp in t.places.get("dropbox", {}).items()}
-        del table_of
         for f in facts:
             f, fp = better.get(f["path"], f), of[f["path"]]
             if not f.get("bad") and f["fp"] != fp:   # changed since it was listed: tomorrow
@@ -1667,7 +1690,8 @@ def apply(t, s, first=False):
             t.works.pop(w, None)
             t.__dict__.pop("by", None)
         if b:
-            t.add(b, f, ver, how, day)
+            key = t.add(b, f, ver, how, day)
+            t.works[key] = dict(work_row(b), key=key, ids=t.works[key]["ids"])
     for w in left - {w for _, w in t.copies}:   # it was never a copy of that work
         t.works.pop(w, None)
         t.gone.pop(w, None)
@@ -1969,10 +1993,13 @@ def queue_of(cfg):
     """What waits for an eye: first the works whose number is known and that have no confirmed copy, then the rest of what stands in a folder of literature."""
     t = Tables(cfg.library)
     held, known = {i.split(":", 1)[1] for w in t.works.values() for i in w["ids"].split()}, {fp for fp, _ in t.copies}
-    lit = {v[0] for v in load(os.path.join(cfg.state, "dropbox.json"), {}).get("files", {}).values() if v[1] == "l"}
+    lit, free = set(), set()
+    for fp, kind, _ in load(os.path.join(cfg.state, "dropbox.json"), {}).get("files", {}).values():
+        lit |= {fp} if kind == "l" else set()
+        free |= {fp} if kind != "x" else set()
     rows, notes = [], not_papers(cfg) or {}
     for fp, r in load(os.path.join(cfg.state, "read.json"), {}).items():
-        if fp in notes:
+        if fp in notes or not r["v"] and fp not in free:   # never read, and it stands only where a name closes it: no eye comes there
             continue
         if fp not in known and r.get("eye"):
             rows.append((9, "an eye could not tell", fp))
@@ -2151,6 +2178,27 @@ def daily_test(t, ok, files, fake, rounds):
     settle(one, [f"{wrong}\tnot\tdraft\n", f"{draft}\twork\t10.1000/rods.7\n"], "eye", "window", "2026-01-15", quiet, box.call, fake)
     y = Tables(one.library)
     ok("an eye takes out what the machine let in, and lets in what it could not", "arXiv:2202.00002" in x.works and "arXiv:2202.00002" not in y.works and wrong not in y.places["dropbox"].values() and y.copies[(draft, "doi:10.1000/rods.7")]["how"] == "eye" and y.places["dropbox"]["Texts/draft.pdf"] == draft and problems(y, one) == [])
+    copy = content_hash(open(files["springer"], "rb").read())[:16]
+    many = sum(1 for _, w in y.copies if w == "arXiv:2101.00001")
+    settle(one, [f"{copy}\twork\t" + json.dumps({"titles": ["Quantum walks on a curved lattice"], "authors": ["AuthorA, X.", "Second, Zoe"], "arxiv": ["2101.00001"], "year": "2022"}) + "\tarXiv v3\n"], "eye", "", "2026-01-15", quiet, box.call, fake)
+    y = Tables(one.library).works["arXiv:2101.00001"]
+    told = subprocess.run([sys.executable, "-I", os.path.join(one.library, "search.py"), "second", "2022"], capture_output=True, text=True, check=False).stdout
+    ok("what an eye read on the title page stands in the line of a work with other copies, and is found by the second name", many > 1 and y["authors"] == "AuthorA, X.; Second, Zoe" and "doi:10.1000/walks.1" in y["ids"] and "手元の論文 1 件" in told)
+    put_("old title", "Texts/応募 old.pdf")
+    box.sync()
+    run(one, "2026-01-15")
+    shut, free = (content_hash(open(files[k], "rb").read())[:16] for k in ("old title", "contents"))
+    was = load(os.path.join(one.state, "read.json"), {})
+    x = load(os.path.join(one.state, "dropbox.json"), {})
+    x["files"].update({"n1": [shut, "x", ""], "n2": [free, "o", ""]})
+    store(os.path.join(one.state, "dropbox.json"), x)
+    store(os.path.join(one.state, "read.json"), dict(was, **{fp: {"v": 0, "why": "", "hint": ["2101.00001"]} for fp in (shut, free, "0" * 16)}))
+    q = [fp for _, _, fp in queue_of(one)]
+    ok("what stands only where a name closes it, or nowhere, does not wait in the queue", free in q and shut not in q and "0" * 16 not in q)
+    store(os.path.join(one.state, "read.json"), was)
+    for k in ("n1", "n2"):
+        x["files"].pop(k)
+    store(os.path.join(one.state, "dropbox.json"), x)
     run(one, "2026-01-15")
     ok("and the machine does not bring it back", "arXiv:2202.00002" not in Tables(one.library).works)
     settle(one, [f"{wrong}\twork\t2202.00002\tarXiv v1\n"], "owner", "", "2026-01-15", quiet, box.call, fake)
@@ -2250,11 +2298,11 @@ def selftest():
         L = os.path.join(t, "Dropbox", "lib")
         os.makedirs(L)
 
-        def pdf(name, lines, pages=6, wide=False, dense=True):
+        def pdf(name, lines, pages=6, wide=False, dense=True, second=()):
             d = fitz.open()
             for n in range(pages):
                 g = d.new_page(width=842, height=595) if wide else d.new_page()
-                for k, (size, s) in enumerate(lines if n == 0 else []):
+                for k, (size, s) in enumerate(lines if n == 0 else second if n == 1 else []):
                     g.insert_text((40, 50 + 22 * k), s, fontsize=size)
                 if dense:
                     for k in range(24):
@@ -2286,6 +2334,7 @@ def selftest():
             "first years": pdf("a/first years.pdf", [(16, T1), (10, "X. AuthorA")], 20),
             "chapter": pdf("a/chapter.pdf", [(16, "Rods that are short"), (10, "Ivo Rod"), (9, "in: " + T3), (9, "ISBN 978-0-306-40615-7")], 12),
             "book": pdf("a/whole book.pdf", [(22, T3), (12, "Ivo Rod"), (9, "ISBN 978-0-306-40615-7")], 80),
+            "note with the paper behind": pdf("a/note first.pdf", [(9, "J. RODS VOLUME 7 (1955) 88 89"), (16, "My reading notes"), (9, "on somebody's text about heat")], 5, second=[(16, T3), (10, "Ivo Rod")]),
             "headed note": pdf("a/headed.pdf", [(9, "J. RODS VOLUME 7 (1955) 88 89"), (16, "My reading notes"), (9, "on somebody's text about heat")], 5),
             "report": pdf("a/notes on it.pdf", [(16, "Reading: " + T1), (10, "X. AuthorA wrote arXiv:2101.00001v2, and this explains it")], 20),
             "photo talk": pdf("a/evening talk.pdf", [(1, " ")], 30, wide=True, dense=False),
@@ -2332,6 +2381,16 @@ def selftest():
         ask1 = lambda k, key: judge(F[os.path.basename(files[k])], whole, [key])[0]  # noqa: E731
         ok("a chapter does not become the book whose number it carries, the book does", ask1("chapter", "isbn:9780306406157") != "work" and ask1("book", "isbn:9780306406157") == "work")
         ok("a journal at the edge of somebody's notes does not make them the paper", ask1("headed note", "j:J.Rods,7,88") != "work" and ask1("contents", "j:J.Rods,7,88") == "work")
+        ok("nor do the paper's title and author on page 2, behind a note of one's own", ask1("note with the paper behind", "j:J.Rods,7,88") == "eye")
+        nameless = {"10.1000/walks.1": dict(bib["10.1000/walks.1"], authors=[])}
+        ok("a record that names no author is left to an eye, unless arXiv's stamp says what it is", judge(F["walks.pdf"], nameless)[0] == "eye" and judge(F["2101.00001v2.pdf"], {"2101.00001": nameless["10.1000/walks.1"]})[0] == "work")
+        ok("a collaboration stands where the authors would", of_inspire({"titles": [{"title": T1}], "collaborations": [{"value": "WALK"}]})["authors"] == ["WALK"])
+        ok("everybody on the title page of a book is named", [people(x) for x in ("[by] Ann B. Cee, Kip S. Dee [and] John Archibald Eff.", " / Yak Aha & Dan Roh.", "I.S. Gee and I.M. Aitch ; Alan Jay, editor", "edited by Sil Kay, Vit Ell and Ugo Emm.", "Val Enn, Vla Ohh, editors", "with 12 figures by the author", "")]
+           == [["Cee, Ann B.", "Dee, Kip S.", "Eff, John Archibald"], ["Aha, Yak", "Roh, Dan"], ["Gee, I.S.", "Aitch, I.M."], ["Kay, Sil", "Ell, Vit", "Emm, Ugo"], ["Enn, Val", "Ohh, Vla"], [], []])
+        shelf = {"title": T3, "publish_date": "May 1973", "authors": [{"name": "Ivo Rod"}, {"name": "Institute of Rods"}], "by_statement": "Ivo Rod, Una Bar.", "number_of_pages": 80}
+        book = {}
+        look_up([F["whole book.pdf"]], book, lambda u: {"ISBN:9780306406157": shelf} if "openlibrary" in u else {"message": {"items": []}})
+        ok("also where the library's list stops after the first", book["isbn:9780306406157"]["authors"] == ["Rod, Ivo", "Bar, Una"] and book["isbn:9780306406157"]["src"] == "openlibrary")
         he = lambda e: header({"edge": e})  # noqa: E731
         ok("the edge of a page gives journal, volume and page", he("PHYSICAL REVIEW D VOLUME 50, NUMBER 6 15 SEPTEMBER 1994 3874 3875")[:2] == ("Phys.Rev.D", "50") and he("PHYSICAL REVIEW D VOLUME 50, NUMBER 6 15 SEPTEMBER 1994 3874 3875")[2][0] == 3874 and he("Nuclear Physics B267 (1986) 181-202 182")[:2] == ("Nucl.Phys.B", "267") and he("Nuclear Physics B267 (1986) 181-202 182")[2][0] == 181
            and he("Volume 111B, number 4 PHYSICS LETTERS 22 April 1982 98 99")[:2] == ("Phys.Lett.B", "111") and he("the running text of 1994") is None)
@@ -2368,7 +2427,11 @@ def selftest():
             w.save(os.path.join(t, "one.pdf"))
             os.unlink(one)
             h = read_all(cfg, [os.path.join(t, "book.pdf"), os.path.join(t, "one.pdf")])
-            ok("a book copied two pages at a time, and a page that is an image, are never called slides or figures", all(judge(x, bib, ["10.1000/rods.7"])[0] != "not" for x in h + recognise(cfg, h)))
+            calls = lambda: {judge(x, bib, n)[0] for x in h for n in (["10.1000/rods.7"], [])}  # noqa: E731
+            before = calls()   # recognise() writes into what it is given
+            recognise(cfg, h)
+            ok("a book copied two pages at a time, and a page that is an image, are never called slides or figures: not before the letters are recognised", "not" not in before)
+            ok("nor after", "not" not in calls())
             ok("a scan without a text layer is read as an image", not f[0].get("bad") and not f[0]["sparse"] and judge(f[0], bib, ["10.1000/film.2"])[0] == "undecided" and judge(recognise(cfg, f)[0], bib, ["10.1000/film.2"])[0] == "work")
         ok("a figure is a figure, and a file that only cites a number is not that paper", brief["figure"] == ("not", "fig") and brief["mention"][0] == "undecided")
         ok("only numbers were sent out", sent and not re.search("Walks|Person|Rod,|lattice|film(?!\\.2)", " ".join(re.sub(r"10\.1000/\S+", "", s) for s in sent)))
@@ -2387,8 +2450,8 @@ def selftest():
         n = tb.write()
         ok("the tables pass their own rules", n > 5 and problems(Tables(cfg.library), cfg) == [])
         ok("one line for one work, whatever number led to it", [r["key"] for r in table(os.path.join(cfg.library, "works.tsv"))] == ["arXiv:2101.00001", "arXiv:2202.00002", "doi:10.1000/film.2", "doi:10.1000/rods.7"])
-        ok("the counts say how many wait, and what the name closed", [int(tb.counts["dropbox"][k]) for k in COLUMNS["counts"][1:]] == [31, 11, 0, 19, 0, 1])
-        ok("what waits stands in the queue without a name, those without any copy first", [q[0] for q in queue] == sorted(q[0] for q in queue) and len(queue) == 19 and all(re.fullmatch("[0-9a-f]{16}", q[2]) for q in queue))
+        ok("the counts say how many wait, and what the name closed", [int(tb.counts["dropbox"][k]) for k in COLUMNS["counts"][1:]] == [32, 11, 0, 20, 0, 1])
+        ok("what waits stands in the queue without a name, those without any copy first", [q[0] for q in queue] == sorted(q[0] for q in queue) and len(queue) == 20 and all(re.fullmatch("[0-9a-f]{16}", q[2]) for q in queue))
         every = "".join(open(p, encoding="utf-8").read() for p in glob.glob(os.path.join(cfg.library, "**", "*"), recursive=True) if os.path.isfile(p) and not p.endswith("search.py"))
         ok("nothing that is not a work is named in the tables", not re.search("draft|one.pdf|talk|plot|other.pdf|ms.pdf|応募|Quill|Something else", every))
         again = Tables(cfg.library)
@@ -2408,7 +2471,7 @@ def selftest():
         ok("found by the twelfth author and a year one off, the published copy first", "手元の論文 1 件" in a and a.index("出版版") < a.index("arXiv v2") and "この機械に実体" in a)
         ok("found by number and by words of the title", "J.Films 12 345" in asked("10.1000/film.2") and "J.Films 12 345" in asked("magnetic", "film"))
         ok("a place that only one machine has is named with the machine", "First の down/x.pdf" in asked("Person", "1961"))
-        ok("nothing found is not 'not here'", "とは言えない" in asked("Koopman", "1931") and "未判定 19 個" in asked("Koopman", "1931"))
+        ok("nothing found is not 'not here'", "とは言えない" in asked("Koopman", "1931") and "未判定 20 個" in asked("Koopman", "1931"))
         ok("search.py answers alone, with the standard library", asked("magnetic", "film", script=True) == asked("magnetic", "film"))
         first = mirror(cfg, queue)
         ok("the copy in Dropbox has the same files and answers the same", first > 5 and same_as_mirror(cfg)[0] == 0 and mirror(cfg, queue) == 0 and subprocess.run([sys.executable, "-I", os.path.join(cfg.mirror, "search.py"), "magnetic", "film"], capture_output=True, text=True, check=False, env={"HOME": t, "PATH": os.environ["PATH"]}).stdout == asked("magnetic", "film"))
