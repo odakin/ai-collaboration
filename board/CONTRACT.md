@@ -1372,6 +1372,10 @@ python3 board.py untouch --root <board> --agent claude --policy ordinary --proje
 - <a id="same-file-notice"></a>`request` and `submit` also name, after the post, the other open requests that change the same file (a declared
   path, a deliverable, a candidate's flat name, the files of a commit named `<repo>@<sha>`): a notice, nothing is
   stopped (layer-1 `multi-session-coordination.md#parallel-full-text-candidates`).
+- <a id="declared-at-commit"></a>A declaration is also looked up for whoever forgets to: at `git commit` the hook that checks for foreign hunks
+  (layer-1 `scripts/foreign-hunk-check.py`) asks `board_declared.py` whether another window declared a file of the
+  commit. Between two desks it stops the commit once and names the holder, the window and the next step (the same
+  command typed again passes); short additions to a record or an index, and everybody else, get one notice.
 - Holding a file does not make another session's uncommitted hunks yours: commit with the race defences of layer-1
   `multi-session-coordination.md#staging-window-race`.
 

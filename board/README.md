@@ -27,6 +27,7 @@ board/
   board_pack.py      # the committed events, parsed and checked once per machine, in the one file every read uses
   board_items.py     # item claims among parallel sessions on one machine (checkout-local ledger, not posted)
   board_asks.py      # questions to the owner and the owner's answers: board labels, the gate before asking, binding (CONTRACT.md#owner-asks)
+  board_declared.py  # at `git commit`: a file of the commit that another window declared, and who holds it (CONTRACT.md#declared-at-commit)
   board_acceptance.py  # request notice: a page count without a value, or overfull boxes, in --acceptance (CONTRACT.md#acceptance-value-check)
   board-post-reach-check.py  # Stop hook: a post whose next actor is reachable was followed by a direct message
   schema/event.schema.json

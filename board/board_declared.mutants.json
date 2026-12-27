@@ -1,0 +1,33 @@
+{
+ "_comment": "commit の時に、 ほかの窓が掲示板で宣言した file を見つける所 (board_declared.py) の自己試験に歯があることを確かめる spec (check-foil-teeth.py が読む)。",
+ "target": "board_declared.py",
+ "run": "python3 -B -m unittest -v test_board_declared",
+ "fail_marker": "FAIL: ",
+ "pass_marker": "test_",
+ "mutants": [
+  {
+   "name": "自分の宣言も出す",
+   "pairs": [["            if sid in my_roles or q in hits:", "            if q in hits:"]],
+   "expect_fail": ["test_own_declaration_is_silent"],
+   "expect_pass": ["test_another_desk_is_found"]
+  },
+  {
+   "name": "12 時間より前に引き受けた窓を知らない",
+   "pairs": [["                windows[sid] = windows_of(root, str(project), sid, end)\n", "                pass\n"]],
+   "expect_fail": ["test_a_long_working_window_is_known"],
+   "expect_pass": ["test_another_desk_is_found", "test_own_declaration_is_silent"]
+  },
+  {
+   "name": "名を伏せた宣言を見落とす",
+   "pairs": [["    if declared.startswith(\"h:\"):", "    if False:"]],
+   "expect_fail": ["test_a_hashed_declaration_is_found"],
+   "expect_pass": ["test_another_desk_is_found"]
+  },
+  {
+   "name": "期限の切れた宣言も数える",
+   "pairs": [["if f.name.endswith(\".json\") and cut <= f.name[:16] <= end:", "if f.name.endswith(\".json\"):"]],
+   "expect_fail": ["test_an_old_declaration_does_not_count"],
+   "expect_pass": ["test_another_desk_is_found"]
+  }
+ ]
+}
