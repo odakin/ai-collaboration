@@ -660,7 +660,8 @@ def of_openlibrary(w, i):
     listed = [", ".join(reversed(flat(a["name"]).rsplit(" ", 1))) for a in w.get("authors", []) if not re.search(r"universit|yliopisto|institut|laitos|department|school of", a["name"], re.I)]
     said = people(w.get("by_statement"))
     au = said if len(said) >= len(listed) else listed
-    return {"inspire": "", "titles": [flat(w["title"])], "authors": au[:12], "more": len(au) > 12, "pubs": [], "year": (re.findall(r"\d{4}", w.get("publish_date", "")) or [""])[-1],
+    title, more = flat(w["title"]), re.sub(r"\s*\(.*", "", flat(w.get("subtitle") or ""))
+    return {"inspire": "", "titles": [f"{title}: {more}"] * (0 < len(more) <= 60) + [title], "authors": au[:12], "more": len(au) > 12, "pubs": [], "year": (re.findall(r"\d{4}", w.get("publish_date", "")) or [""])[-1],
             "arxiv": [], "doi": [], "isbn": [i], "pages": w.get("number_of_pages") or 0, "kind": "book", "publisher": (w.get("publishers") or [{}])[0].get("name", ""), "src": "openlibrary"}
 
 
@@ -2387,10 +2388,10 @@ def selftest():
         ok("a collaboration stands where the authors would", of_inspire({"titles": [{"title": T1}], "collaborations": [{"value": "WALK"}]})["authors"] == ["WALK"])
         ok("everybody on the title page of a book is named", [people(x) for x in ("[by] Ann B. Cee, Kip S. Dee [and] John Archibald Eff.", " / Yak Aha & Dan Roh.", "I.S. Gee and I.M. Aitch ; Alan Jay, editor", "edited by Sil Kay, Vit Ell and Ugo Emm.", "Val Enn, Vla Ohh, editors", "with 12 figures by the author", "")]
            == [["Cee, Ann B.", "Dee, Kip S.", "Eff, John Archibald"], ["Aha, Yak", "Roh, Dan"], ["Gee, I.S.", "Aitch, I.M."], ["Kay, Sil", "Ell, Vit", "Emm, Ugo"], ["Enn, Val", "Ohh, Vla"], [], []])
-        shelf = {"title": T3, "publish_date": "May 1973", "authors": [{"name": "Ivo Rod"}, {"name": "Institute of Rods"}], "by_statement": "Ivo Rod, Una Bar.", "number_of_pages": 80}
+        shelf = {"title": T3, "publish_date": "May 1973", "authors": [{"name": "Ivo Rod"}, {"name": "Institute of Rods"}], "by_statement": "Ivo Rod, Una Bar.", "subtitle": "a first course (Texts on rods)", "number_of_pages": 80}
         book = {}
         look_up([F["whole book.pdf"]], book, lambda u: {"ISBN:9780306406157": shelf} if "openlibrary" in u else {"message": {"items": []}})
-        ok("also where the library's list stops after the first", book["isbn:9780306406157"]["authors"] == ["Rod, Ivo", "Bar, Una"] and book["isbn:9780306406157"]["src"] == "openlibrary")
+        ok("also where the library's list stops after the first", book["isbn:9780306406157"]["authors"] == ["Rod, Ivo", "Bar, Una"] and book["isbn:9780306406157"]["src"] == "openlibrary" and book["isbn:9780306406157"]["titles"] == [T3 + ": a first course", T3])
         he = lambda e: header({"edge": e})  # noqa: E731
         ok("the edge of a page gives journal, volume and page", he("PHYSICAL REVIEW D VOLUME 50, NUMBER 6 15 SEPTEMBER 1994 3874 3875")[:2] == ("Phys.Rev.D", "50") and he("PHYSICAL REVIEW D VOLUME 50, NUMBER 6 15 SEPTEMBER 1994 3874 3875")[2][0] == 3874 and he("Nuclear Physics B267 (1986) 181-202 182")[:2] == ("Nucl.Phys.B", "267") and he("Nuclear Physics B267 (1986) 181-202 182")[2][0] == 181
            and he("Volume 111B, number 4 PHYSICS LETTERS 22 April 1982 98 99")[:2] == ("Phys.Lett.B", "111") and he("the running text of 1994") is None)
