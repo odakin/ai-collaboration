@@ -514,6 +514,18 @@ def _seat_cases(board):
     b = ev('blocker', 'role-p-codex', agent='codex', request_id=r['event_id'], reply_to=c['event_id'])
     case('the origin: a Codex worker asked, this window answered with update → watch', [], False, r, c, b,
          ev('update', 'role-p-owner-review', label=f'{ME[:8]} (opus)', request_id=r['event_id'], reply_to=b['event_id']))
+    d = desk(); r = asked(ME, 'role-p-codex', to_agent='codex')
+    case('Codex on this machine with a window id in its label → watch', [DESK, KID], False, r,
+         took(r, 'role-p-codex', agent='codex', label=f'{KID[:8]} (sol)'), before=[d])
+    d = desk(); r = asked(ME, 'role-p-work', details='launch-host: other-mac-of-the-owner')
+    case('picked up here although it was to start elsewhere → no watch', [DESK, KID], True, r, took(r, 'role-p-work', label=f'{KID[:8]} (opus)'), before=[d])
+    r = asked(CHIEF, 'role-p-work', 'role-p-owner-review', details='')
+    case('another window wrote as the own review role, it counts → no watch', [KID], True, r, took(r, 'role-p-work', label=f'{ME[:8]} (opus)'),
+         ev('note', 'role-p-owner-review', label=f'{KID[:8]} (opus)', request_id=r['event_id']))
+    d = [desk(), ev('note', 'role-p-reviewer', 'desk', at=far)]; r = asked(CHIEF, 'role-p-work')
+    case('the reviewer role went on on another machine → watch', [CHIEF, DESK], False, r, took(r, 'role-p-work', label=f'{ME[:8]} (opus)'), before=d)
+    d = [desk(), ev('note', KID, 'other', at=far)]; r = asked(ME, KID)
+    case('a window id that posts from another machine → watch', [DESK], False, r, before=d)
     return ME, cases
 
 

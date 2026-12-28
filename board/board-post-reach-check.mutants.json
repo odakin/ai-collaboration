@@ -77,5 +77,10 @@
   {"name": "差し戻す検査に、 この窓の番号を渡さない",
    "pairs": [["watch_misses(turn, str(payload.get('session_id') or ''))", "watch_misses(turn)"]],
    "expect_fail": ["payload window"],
-   "expect_pass": ["inner agent"]}
+   "expect_pass": ["inner agent"]},
+  {"name": "書いた窓が Codex かを見ない", "pairs": [["(actor or {}).get('agent') == 'claude' and board.same_host", "board.same_host"]], "expect_fail": ["Codex on this machine with a window id"], "expect_pass": ["a window of another machine wrote a note"]},
+  {"name": "引き受けた後も、 起こす機械の行で決める", "pairs": [["host = '' if held else next", "host = next"]], "expect_fail": ["picked up here although it was to start elsewhere"], "expect_pass": ["to be started on another machine"]},
+  {"name": "頼んだ窓の検収の役で書いた別の窓を、 数えない", "pairs": [["if not own or any(board.same_session(e['actor'], reviewer) for e in same):", "if not own:"]], "expect_fail": ["another window wrote as the own review role"], "expect_pass": ["own review role: it is the requester"]},
+  {"name": "役が別の機械に移った後も、 前の窓までさかのぼる", "pairs": [["if not on_this_machine(board, e['actor']): break", "if not on_this_machine(board, e['actor']): continue"]], "expect_fail": ["the reviewer role went on on another machine"], "expect_pass": ["live desk"]},
+  {"name": "窓の番号の相手が、 どの機械から書いたかを見ない", "pairs": [["if newest: return ('here', sid) if on_this_machine(board, newest[0]['actor']) else away", "if newest: return ('here', sid)"]], "expect_fail": ["a window id that posts from another machine"], "expect_pass": ["unknown machine"]}
  ]}
