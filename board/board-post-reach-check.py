@@ -17,11 +17,12 @@ its chat, which the requester cannot see; the requester saw an idle session for 
 The watch (kind `watch`, CONTRACT.md#codex-reach): a posting command or a watch that woke printed the line to watch the
 request in the background (`background で見張る` / `続きを見張る (background)`), and the other side cannot message
 this session: the same output named no live Claude counterpart (`SendMessage の to = uds:…`), and the board (this
-machine's last fetch, no network) does not name the other participant as a live Claude session here = a Codex thread or
-another machine. Satisfied when, later in the turn, a background Bash call (or a Monitor) runs a watch for that request,
-when a watch for it is running on this machine (`ps`), or when the request is closed. Measured: a requester answered a
-Codex worker's first question with `update`, ended the turn without watching again, and the worker's second question
-waited about 85 minutes until the owner asked (a Codex thread has no SendMessage; the board was the only path).
+machine's last fetch, no network) puts Codex or another machine on the request, or every other window on it has ended
+(`counterpart_live`: who sits on a request, in which order it is decided). Satisfied when, later in the turn, a
+background Bash call (or a Monitor) runs a watch for that request, when a watch for it is running on this machine
+(`ps`), or when the request is closed. Measured: a requester answered a Codex worker's first question with `update`,
+ended the turn without watching again, and the worker's second question waited about 85 minutes until the owner asked
+(a Codex thread has no SendMessage; the board was the only path).
 
 The session's own turn (kind `turn`): the board (each board in the workspace as this machine last fetched it,
 board.turns_for) says the next move on an open request is this session's — a submission or a question waiting for it
@@ -218,19 +219,80 @@ def watching(rid, running):
     return any(re.search(r'(?:^|\s)' + option(l) + r'\s+' + re.escape(rid) + r'(?:\s|$)', l) for l in running)
 
 
-def counterpart_live(root, agent, session, rid, events):
-    """Whether the other participant of request `rid` (seen from agent/session) is a live Claude session on this machine
-    (it can message this session) — None when the request is closed or unknown."""
+# The window a post names in its label: `<8 hex> (model)`, `<title> <8 hex>`, `subagent of <8 hex> (model)`.
+LABEL_WINDOW = re.compile(r'(?:^|\s)([0-9a-f]{8})(?=$|[\s(])')
+
+
+def on_this_machine(board, actor):
+    return (actor or {}).get('agent') == 'claude' and board.same_host(actor.get('instance'), board.this_host())
+
+
+def seat(board, addr, events, launch_host=''):
+    """Where one participant of a request sits, as the board knows it: ('here', native id) a Claude window of this
+    machine, ('unopened', '') a Claude role whose window is still to be started here, ('away', '') anything else = a
+    Codex thread, another machine, or a window or a machine the board does not name (never taken for a Claude window of
+    this machine). A role resolves through the posts under it on the whole board, newest first: on a fresh request the
+    desk it is addressed to has not posted yet, and most posts carry no window id in their label."""
+    away, unopened, addr = ('away', ''), ('unopened', ''), addr or {}
+    sid = str(addr.get('session_id') or '')
+    if launch_host and not board.same_host(launch_host, board.this_host()): return away
+    newest = sorted((e for e in events if (e.get('actor') or {}).get('session_id') == sid),
+                    key=lambda e: e.get('created_at', ''), reverse=True)
+    if not board.is_role(sid):
+        if addr.get('agent') != 'claude': return away
+        if newest: return ('here', sid) if on_this_machine(board, newest[0]['actor']) else away
+        return ('here', sid) if board.live_address('claude', sid, []) else away
+    raised = [e for e in events if e.get('kind') == 'request' and (e.get('assignee') or {}).get('session_id') == sid
+              and board.standing_request(e) and (not newest or e['created_at'] > newest[0]['created_at'])]
+    if raised:                                                  # a desk being started (again) under this role
+        r = max(raised, key=lambda e: e['created_at'])
+        return unopened if r['assignee'].get('agent') == 'claude' and on_this_machine(board, r['actor']) else away
+    if not newest: return unopened if addr.get('agent') == 'claude' else away
+    for e in newest:
+        if not on_this_machine(board, e['actor']): break
+        named = LABEL_WINDOW.search(str(e['actor'].get('task') or ''))
+        if named: return 'here', named.group(1)
+    return away
+
+
+def counterpart_live(root, agent, session, rid, events, window=''):
+    """Whether the other side of request `rid`, seen from agent/session (this window's native id = `window`), can message
+    this session, so that no watch is needed; None when the request is closed or unknown. The seats are the requester,
+    the worker (the claimant, else the addressee) and the reviewer (the requester's own review role is the requester);
+    a seat this window holds is not another side. In this order:
+    1. a post on the request from Codex or another machine, or a seat not known to be a Claude window of this machine
+       (`seat`: away) → False, whoever else is alive;
+    2. a standing request → True (its work comes as other requests, handed over by a message);
+    3. a live Claude window on another seat, or no other seat at all → True;
+    4. this window asked and nobody has picked the request up yet → True (it starts that window itself);
+    5. every other window has ended → False.
+    Measured over two weeks: of 88 send-backs whose other side was a Claude window of the same machine, the watch told
+    something useful before the message did in one; those with Codex or another machine on a seat are kept."""
     board, _, _ = _engine()
     same = [e for e in events if e.get('request_id') == rid or e.get('event_id') == rid]
     if not same: return None
     key = (same[0]['project']['key'], same[0]['thread_id'])
     thread = [e for e in events if (e['project']['key'], e['thread_id']) == key]
     w = board.reduce_workflow(thread, board.view.now_utc())
-    if not w.get('request') or w.get('status') in ('accepted', 'abandoned'): return None
-    other = board.other_party(w, (agent, session)) or {}
-    other = dict(other, agent=board.role_agent(other, thread))
-    return bool(board.live_address(other.get('agent'), other.get('session_id'), thread))
+    req, held = w.get('request'), w.get('claim')
+    if not req or w.get('status') in ('accepted', 'abandoned'): return None
+    if not all(on_this_machine(board, e.get('actor')) for e in same): return False
+    window, lines = window or ('' if board.is_role(session) else session), (req.get('details') or '').splitlines()
+    host = '' if held else next((l.split(':', 1)[1].strip() for l in lines if l.startswith('launch-host:')), '')
+    seats = [('requester', req['actor'], ''), ('worker', held['actor'] if held else w.get('assigned_to'), host)]
+    reviewer, standing = w.get('reviewer') or {}, board.standing_request(req)
+    own = standing or (reviewer.get('session_id') == f'role-{key[0]}-owner-review' and board.SEPARATE_REVIEWER_LINE not in lines)
+    if not own or any(board.same_session(e['actor'], reviewer) for e in same): seats.append(('reviewer', reviewer, ''))
+    others, asked = [], False
+    for name, addr, at in seats:
+        mine = board.same_session(addr, (agent, session))
+        where, native = ('here', window) if mine else seat(board, addr, events, at)
+        if mine or (where == 'here' and board._native_match(native, window)): asked = asked or name == 'requester'
+        else: others.append((where, native))
+    if any(where == 'away' for where, _ in others): return False
+    if standing or not others: return True
+    if any(where == 'here' and board.live_address('claude', native, []) for where, native in others): return True
+    return asked and not held
 
 
 EVENTS = board_events
@@ -238,7 +300,7 @@ WATCHES = running_watches
 LIVE = counterpart_live
 
 
-def watch_misses(turn):
+def watch_misses(turn, window=''):
     """Requests whose watch line this turn printed while the other side cannot message this session, and no watch for
     them started later in the turn or runs on this machine: [('watch', request id)]."""
     flat = steps(turn); want = {}
@@ -261,7 +323,7 @@ def watch_misses(turn):
         if watching(rid, running): continue
         try:
             if root not in events_of: events_of[root] = EVENTS(Path(root))
-            live = LIVE(Path(root), agent, session, rid, events_of[root])
+            live = LIVE(Path(root), agent, session, rid, events_of[root], window)
         except Exception:
             live = False
         if live is None or live: continue                       # closed / the other side can message this session
@@ -331,8 +393,8 @@ def block_reason(found):
                      '相手に見えるのは投稿と message だけ (chat は見えない): 「受け取った・何をする・いつ submit する」 の 1 行を SendMessage で返す')
     if watches:
         parts.append('👁 投稿か見張りの出力が「background で見張る」 を求めた依頼 (' + '; '.join(watches) + ') に、 見張りが動いていない '
-                     '(この turn の run_in_background の watch も、 この機械で動いている watch も無い)。 相手は Codex か別の機械 = '
-                     '相手の次の書き込みはこの session に届かない (CONTRACT#codex-reach): 出力のその 1 行を Bash の run_in_background で今打つ')
+                     '(この turn の run_in_background の watch も、 この機械で動いている watch も無い)。 Codex か別の機械の窓が関わるか、 相手の窓が全部終わっている = '
+                     '次の書き込みはこの session に届かない (CONTRACT#codex-reach): 出力のその 1 行を Bash の run_in_background で今打つ')
     if turns:
         parts.append('📮 掲示板でこの session の番の依頼がある: ' + ' / '.join(turns) + '。 show --request <id> --sync で読み、 '
                      '答える・検収する・引き受ける (中身に本人の判断が要るなら本人に 1 行)。 この知らせは 1 件 1 回')
@@ -347,7 +409,7 @@ def decide(payload, mode, modes=None):
     turn = current_turn(load_entries(path))
     found = [m for m in misses(turn) if modes.get(m[0]) != 'off']
     if modes.get('watch') != 'off':
-        try: found += watch_misses(turn)
+        try: found += watch_misses(turn, str(payload.get('session_id') or ''))
         except Exception: pass
     if modes.get('turn') != 'off':
         try: found += turn_misses(turn, str(payload.get('session_id') or ''))
@@ -375,6 +437,113 @@ def main():
     except Exception:
         return 0
     return 0
+
+
+def _seat_cases(board):
+    """[(name, the board's events, live windows, wanted counterpart_live)] seen from the window ME: who sits on a request."""
+    here, far = f'claude@{board.this_host()}', 'claude@other-mac-of-the-owner'
+    ME, CHIEF, DESK, KID = (f'{x * 4}{i * 4}-0000-4000-8000-000000000001' for x, i in (('a', '1'), ('b', '2'), ('c', '3'), ('d', '4')))
+    count = [0]
+
+    def ev(kind, sid, thread='t', *, agent='claude', at=here, label='workflow', **kw):
+        count[0] += 1; n = count[0]
+        e = {'schema_version': 2, 'event_id': f'20990101T{n // 60:02d}{n % 60:02d}00Z-{agent}-{n:06x}', 'thread_id': thread,
+             'project': {'key': 'p', 'repo': None}, 'source_policy': 'ordinary', 'kind': kind, 'summary': 'x', 'details': '', 'supersedes': [],
+             'created_at': f'2099-01-01T{n // 60:02d}:{n % 60:02d}:00Z', 'lease_until': '2099-12-31T00:00:00Z' if kind == 'claim' else None,
+             'actor': {'agent': agent, 'session_id': sid, 'instance': at.replace('claude@', f'{agent}@'), 'task': label}, **kw}
+        if kind == 'request': e.update(request_id=e['event_id'], acceptance='y')
+        return e
+
+    def asked(by, to, review='role-p-reviewer', *, to_agent='claude', details='review-separate: yes', **kw):
+        return ev('request', by, assignee={'agent': to_agent, 'session_id': to}, initial_reviewer={'agent': 'claude', 'session_id': review}, details=details, **kw)
+
+    def took(req, sid, **kw): return ev('claim', sid, request_id=req['event_id'], **kw)
+    def desk(sid='role-p-reviewer', window=DESK, **kw): return ev('note', sid, 'desk', label=f'{window[:8]} (opus)', **kw)
+    def standing(by, to, **kw): return asked(by, to, 'role-p-owner-review', details='standing-request: yes', **kw)
+    cases = []
+
+    def case(name, live, want, req, *more, before=()): cases.append((name, [*before, req, *more], {w[:8] for w in live}, want, req['event_id']))
+    r = standing(CHIEF, 'role-p-defender')
+    case('standing: a desk posts under its own standing request, nobody else is open → no watch', [], True, r, took(r, 'role-p-defender', label=f'{ME[:8]} (opus)'))
+    r = asked(ME, 'role-p-check', 'role-p-owner-review', details='')
+    case('inner agent: a request to an agent of this window, picked up by it → no watch', [], True, r, took(r, 'role-p-check', label=f'subagent of {ME[:8]} (opus)'))
+    d, w = desk(), desk('role-p-build-desk', KID)
+    r = asked(ME, 'role-p-build-desk')
+    case('live desk: a fresh request to a desk known from another thread → no watch', [KID, DESK], True, r, before=[d, w, ev('note', 'role-p-build-desk', 'desk')])
+    r = asked(CHIEF, 'role-p-work')
+    case('live requester: a reviewer nobody has opened is no window → no watch', [CHIEF], True, r, took(r, 'role-p-work', label=f'{ME[:8]} (opus)'))
+    r = asked(ME, 'role-p-work')
+    case('to be started: this window asked and nobody picked it up → no watch', [], True, r)
+    old, up = desk(at=far), ev('request', ME, 'desk2', assignee={'agent': 'claude', 'session_id': 'role-p-reviewer'}, details='standing-request: yes',
+                               initial_reviewer={'agent': 'claude', 'session_id': 'role-p-owner-review'})
+    r = asked(ME, 'role-p-work')
+    case('desk started again here after one on another machine → no watch', [], True, r, before=[old, up])
+    old = desk('role-p-owner-review', at=far)
+    r = asked(CHIEF, 'role-p-work', 'role-p-owner-review', details='')
+    case('own review role: it is the requester, whoever used the role before → no watch', [CHIEF], True, r, took(r, 'role-p-work', label=f'{ME[:8]} (opus)'), before=[old])
+    r = asked(ME, 'role-p-work')
+    case('closed request → nothing to ask', [DESK], None, r, ev('abandoned', 'role-p-reviewer', request_id=r['event_id']))
+
+    d = desk(); r = asked(ME, 'role-p-codex', to_agent='codex')
+    case('Codex picked it up, the Claude reviewer is alive → watch', [DESK], False, r, took(r, 'role-p-codex', agent='codex'), before=[d])
+    d = desk(); r = asked(ME, 'role-p-codex', to_agent='codex')
+    case('Codex addressed, not picked up yet, the reviewer is alive → watch', [DESK], False, r, before=[d])
+    d = desk(); r = asked(ME, 'role-p-work', details='launch-host: other-mac-of-the-owner')
+    case('to be started on another machine, the reviewer is alive → watch', [DESK], False, r, before=[d])
+    d = desk(); r = asked(CHIEF, 'role-p-work', at=far)
+    case('the requester is on another machine → watch', [DESK], False, r, took(r, 'role-p-work', label=f'{ME[:8]} (opus)'), before=[d])
+    d = desk(at=far); r = asked(CHIEF, 'role-p-work')
+    case('the reviewer desk is on another machine → watch', [CHIEF], False, r, took(r, 'role-p-work', label=f'{ME[:8]} (opus)'), before=[d])
+    r = standing(ME, 'role-p-codex', to_agent='codex')
+    case('a standing request picked up by Codex → watch', [], False, r, took(r, 'role-p-codex', agent='codex'))
+    r = standing(ME, 'role-p-codex', to_agent='codex')
+    case('a standing request addressed to Codex, the order decides → watch', [], False, r)
+    r = asked(CHIEF, 'role-p-work')
+    case('a window of another machine wrote a note on it → watch', [CHIEF], False, r, took(r, 'role-p-work', label=f'{ME[:8]} (opus)'),
+         ev('note', KID, at=far, request_id=r['event_id']))
+    d = desk(); r = asked(CHIEF, 'role-p-work')
+    case('every other window has ended → watch', [], False, r, took(r, 'role-p-work', label=f'{ME[:8]} (opus)'), before=[d])
+    r = asked(ME, 'role-p-work', 'role-p-owner-review', details='')
+    case('the window that picked it up has ended → watch', [], False, r, took(r, 'role-p-work', label=f'{KID[:8]} (opus)'))
+    d = ev('note', 'role-p-reviewer', 'desk'); r = asked(CHIEF, 'role-p-work')
+    case('unknown window: posts under the reviewer role name none → watch', [CHIEF], False, r, took(r, 'role-p-work', label=f'{ME[:8]} (opus)'), before=[d])
+    r = asked(CHIEF, 'role-p-work', KID)
+    case('unknown machine: a reviewer id nobody posted under → watch', [CHIEF], False, r, took(r, 'role-p-work', label=f'{ME[:8]} (opus)'))
+    r = asked(ME, 'role-p-codex', 'role-p-owner-review', to_agent='codex', details='')
+    c = took(r, 'role-p-codex', agent='codex')
+    b = ev('blocker', 'role-p-codex', agent='codex', request_id=r['event_id'], reply_to=c['event_id'])
+    case('the origin: a Codex worker asked, this window answered with update → watch', [], False, r, c, b,
+         ev('update', 'role-p-owner-review', label=f'{ME[:8]} (opus)', request_id=r['event_id'], reply_to=b['event_id']))
+    return ME, cases
+
+
+def _selftest_seats():
+    """The rule on the real engine (board.reduce_workflow and its helpers); the live registry is a stand-in. One line per case."""
+    import tempfile
+    board, _, _ = _engine()
+    registry = set()
+    board._session_model = lambda: type('S', (), {'live_address': staticmethod(lambda sid: {'address': 'uds:/x'} if sid[:8] in registry else None)})
+    me, cases = _seat_cases(board)
+    failed = 0
+    for name, events, live, want, rid in cases:
+        registry.clear(); registry.update(live | {me[:8]})
+        try: got = counterpart_live(Path('/b'), 'claude', me, rid, events, me)
+        except Exception as ex: got = f'{type(ex).__name__}: {ex}'
+        ok = got is want; failed += not ok
+        print(f"[{'PASS' if ok else 'FAIL'}] {name}" + ('' if ok else f' (got {got}, want {want})'))
+    # the whole way: the printed line names the role, the hook payload names the window
+    name, events, live, _, rid = next(c for c in cases if c[0].startswith('inner agent'))
+    line = f'→ 相手の書き込みで起こされるように、 background で見張る: python3 /e/board.py watch --root /b --agent claude --session role-p-owner-review --request {rid}\n'
+    rows = [{'type': 'user', 'message': {'content': 'go'}}, {'type': 'user', 'message': {'content': [{'type': 'tool_result', 'content': line}]}}]
+    registry.clear()
+    globals().update(EVENTS=lambda root: events, LIVE=counterpart_live, WATCHES=lambda: [])
+    with tempfile.TemporaryDirectory() as td:
+        os.environ['CLAUDE_CONFIG_DIR'] = td
+        p = Path(td) / 't.jsonl'; p.write_text('\n'.join(json.dumps(r) for r in rows) + '\n')
+        ask = lambda sid: decide({'transcript_path': str(p), 'session_id': sid}, 'block', {'watch': 'block', 'turn': 'off'})
+        ok = ask(me) is None and rid in str(ask('eeee5555-0000-4000-8000-000000000001'))
+    print(f"[{'PASS' if ok else 'FAIL'}] payload window: the watch kind passes this window's id on")
+    return failed + (not ok)
 
 
 def _selftest():
@@ -499,6 +668,7 @@ def _selftest():
         assert decide({'transcript_path': str(p), 'session_id': me}, 'block', dict(modes, turn='off')) is None
         globals()['TURNS'] = lambda root: (_ for _ in ()).throw(OSError('locked'))
         assert decide({'transcript_path': str(p), 'session_id': me}, 'block') is None   # a board that cannot be read = quiet
+    if _selftest_seats(): return 1
     print('board-post-reach-check selftest: ok')
     return 0
 
