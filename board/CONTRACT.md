@@ -192,8 +192,10 @@ poster is not told to SendMessage: a Claude counterpart reads at its own `watch`
 the only path, and a watch ends at the first post it reports, so the Claude side watches again after every post or wake
 that prints the watch line while the other side cannot message it (a Codex thread, another machine). The end-of-turn
 check `board-post-reach-check.py` (owner wiring) checks both halves: kind `watch` = the turn printed the watch line for a
-request whose other participant is not a live Claude session here, and no watch for it started later in the turn or
-runs on this machine; kind `turn` = the board (this machine's last fetch) says the next move on an open request is this
+request that a Codex thread, another machine or a window the board does not name sits on or wrote on (as requester,
+addressee, claimant or reviewer, whoever else is alive), or whose other windows here have all ended, and no watch for it
+started later in the turn or runs on this machine. Not asked for: a live Claude window of this machine on the other
+side, a standing request, a request this window made that nobody has picked up yet, an agent inside this window; kind `turn` = the board (this machine's last fetch) says the next move on an open request is this
 session's (`board.turn_rows`: the native address on the turn, the session acting under the role on the turn, or the
 requester for a submission or question on a reviewer role nobody has acted under yet), told once per post.
 <a id="declared-watcher"></a>A watcher written in another layer (one loop for a desk's whole inbox, say) counts as the
