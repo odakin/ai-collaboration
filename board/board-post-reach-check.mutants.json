@@ -82,5 +82,6 @@
   {"name": "引き受けた後も、 起こす機械の行で決める", "pairs": [["host = '' if held else next", "host = next"]], "expect_fail": ["picked up here although it was to start elsewhere"], "expect_pass": ["to be started on another machine"]},
   {"name": "頼んだ窓の検収の役で書いた別の窓を、 数えない", "pairs": [["if not own or any(board.same_session(e['actor'], reviewer) for e in same):", "if not own:"]], "expect_fail": ["another window wrote as the own review role"], "expect_pass": ["own review role: it is the requester"]},
   {"name": "役が別の機械に移った後も、 前の窓までさかのぼる", "pairs": [["if not on_this_machine(board, e['actor']): break", "if not on_this_machine(board, e['actor']): continue"]], "expect_fail": ["the reviewer role went on on another machine"], "expect_pass": ["live desk"]},
-  {"name": "窓の番号の相手が、 どの機械から書いたかを見ない", "pairs": [["if newest: return ('here', sid) if on_this_machine(board, newest[0]['actor']) else away", "if newest: return ('here', sid)"]], "expect_fail": ["a window id that posts from another machine"], "expect_pass": ["unknown machine"]}
+  {"name": "窓の番号の相手が、 どの機械から書いたかを見ない", "pairs": [["if newest: return ('here', sid) if on_this_machine(board, newest[0]['actor']) else away", "if newest: return ('here', sid)"]], "expect_fail": ["a window id that posts from another machine"], "expect_pass": ["unknown machine"]},
+  {"name": "画面に出した道具の文の中の行を、 本物の依頼と読む", "pairs": [["            if not REQUEST_ID.fullmatch(rid): continue ", "            if False: continue "]], "expect_fail": ["quoted line"], "expect_pass": ["payload window"]}
  ]}

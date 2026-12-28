@@ -307,6 +307,7 @@ def watch_misses(turn, window=''):
     for i, step in enumerate(flat):
         if step[0] != 'result': continue
         for root, agent, session, rid in WATCH_LINE.findall(step[1]):
+            if not REQUEST_ID.fullmatch(rid): continue         # the line quoted from a source or a manual, not printed for a request
             if REACH_CLAUDE.search(step[1]): continue          # a live Claude counterpart: it messages this session
             later = flat[i + 1:]
             started = any(s[0] == 'call' and ((s[1] == 'Bash' and (s[2] or {}).get('run_in_background') and
@@ -555,6 +556,11 @@ def _selftest_seats():
         ask = lambda sid: decide({'transcript_path': str(p), 'session_id': sid}, 'block', {'watch': 'block', 'turn': 'off'})
         ok = ask(me) is None and rid in str(ask('eeee5555-0000-4000-8000-000000000001'))
     print(f"[{'PASS' if ok else 'FAIL'}] payload window: the watch kind passes this window's id on")
+    failed += not ok
+    quoted = [dict(r, message={'content': [{'type': 'tool_result', 'content': line.replace(rid, "{rid}\\n'")}]}) for r in rows[1:]]
+    globals()['EVENTS'] = lambda root: (_ for _ in ()).throw(OSError('no board at the quoted path'))
+    ok = watch_misses(quoted, me) == []
+    print(f"[{'PASS' if ok else 'FAIL'}] quoted line: a source text shown on screen names no request → no watch")
     return failed + (not ok)
 
 
