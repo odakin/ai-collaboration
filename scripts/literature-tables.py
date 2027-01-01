@@ -284,21 +284,53 @@ def content_hash(b):
 
 # ---------------------------------------------------------------- reading (child process: a crash or an endless file costs one file)
 
+def djvu_tool(name):
+    return shutil.which(name, path=os.pathsep.join([os.environ.get("PATH", ""), "/opt/homebrew/bin", "/usr/local/bin"]))
+
+
+def djvu(path, pages=None):
+    """Pages of a DjVu file (left out: the first eight and the last): their pictures as the bytes of a PDF, the number of pages of the
+    file, and the text that lies under the pictures, by page. None where DjVuLibre is not installed or cannot read the file."""
+    ask = lambda *a: subprocess.run(a, capture_output=True, check=False, timeout=50).stdout  # noqa: E731
+    if not all(map(djvu_tool, ("ddjvu", "djvused", "djvutxt"))):
+        return None
+    n = int((ask(djvu_tool("djvused"), "-e", "n", path).split() or [b"0"])[0])
+    want = sorted({k for k in (pages or [*range(1, 9), n]) if 1 <= k <= n})
+    with tempfile.TemporaryDirectory() as tmp:
+        o = os.path.join(tmp, "o.pdf")
+        if want:
+            ask(djvu_tool("ddjvu"), "-format=pdf", "-quality=75", "-page=" + ",".join(map(str, want)), path, o)
+        if not os.path.exists(o):
+            return None
+        with open(o, "rb") as f:
+            return f.read(), n, {k: ask(djvu_tool("djvutxt"), f"--page={k}", path).decode("utf-8", "replace") for k in want}
+
+
 def read_facts(path, page, letter):
     import fitz
     with open(path, "rb") as f:
         b = f.read()
-    r = {"path": path, "fp": content_hash(b)[:16]}
+    r, scan = {"path": path, "fp": content_hash(b)[:16]}, None
+    if b[:8] == b"AT&TFORM":
+        scan = djvu(path)
+        if not scan:
+            return dict(r, bad="DjVu, and nothing here reads it")
+        b = scan[0]
     if b"%PDF" not in b[:2048]:
         return dict(r, bad="not a PDF")
     d = fitz.open(stream=b, filetype="pdf")
     if d.needs_pass or not len(d):
         return dict(r, bad="locked or empty")
-    raw = [d[i].get_text() for i in range(min(3, len(d)))]
-    r["raw"] = raw + [d[len(d) - 1].get_text() if len(d) > 3 else "", " ".join(d[i].get_text() for i in range(3, min(8, len(d)))) if len(d) > 60 else ""]
+    if scan:   # its text lies beside the pictures
+        said, n = scan[2], scan[1]
+    else:
+        n = len(d)
+        said = {i + 1: d[i].get_text() for i in {*range(min(n, 8 if n > 60 else 3)), n - 1}}
+    raw = [said[k] for k in range(1, min(3, n) + 1)]
+    r["raw"] = raw + [said[n] if n > 3 else "", " ".join(said[k] for k in range(4, 9)) if n > 60 else ""]
     box = [d[i].rect for i in range(len(d))]
     r["size"] = os.path.getsize(path)
-    r.update(pages=len(d), text="t" if len("".join("".join(raw).split())) > 30 else "i", tall=round(max(x.height for x in box)))
+    r.update(pages=n, text="t" if len("".join("".join(raw).split())) > 30 else "i", tall=round(max(x.height for x in box)))
     r["marks"] = sum(1 for i in range(min(len(d), 400)) for a in (d[i].annots() or []) if a.type[1] not in ("Link", "Widget", "Popup"))
     r["wide"] = all(x.width > x.height * 1.05 for x in box)
     r["thin"] = sum(len(d[i].get_text()) for i in range(min(len(d), 12))) / min(len(d), 12) < 1500
@@ -400,9 +432,9 @@ def recogniser(cfg):
 def recognise(cfg, facts, say=lambda *_: None):
     """Read pages 1, 2 and the last of these files as images, and derive the facts anew from both texts."""
     exe = recogniser(cfg)
-    if not exe or not facts:
+    t0, by = time.time(), {f["path"]: f for f in facts if not f["path"].lower().endswith(".djvu")}   # the helper opens PDFs only
+    if not exe or not by:
         return facts
-    t0, by = time.time(), {f["path"]: f for f in facts}
     paths = sorted(by)
     jobs = [subprocess.Popen(["nice", "-n", "15", exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) for _ in range(min(3, len(paths)))]
     import threading
@@ -1894,7 +1926,10 @@ def draw(path, page, out):
     sys.path.append(site.getusersitepackages())
     import fitz
     fitz.TOOLS.mupdf_display_errors(False)
-    d, n = fitz.open(path), int(page)
+    n = int(page)
+    with open(path, "rb") as f:
+        scan = djvu(path, [n + 1] if n >= 0 else None) if f.read(8) == b"AT&TFORM" else None
+    d, n = (fitz.open(stream=scan[0], filetype="pdf"), -1) if scan else (fitz.open(path), n)
     g = d[min(n, len(d) - 1) if n >= 0 else len(d) - 1]
     k = min(100 / 72, 1100 / max(g.rect.width, g.rect.height, 1))
     g.get_pixmap(matrix=fitz.Matrix(k, k)).save(out)
@@ -1973,6 +2008,9 @@ def settle(cfg, lines, how, by, day, say=print, call=None, get=fetch):
             elif what == "work":
                 b = dict({"inspire": "", "titles": [], "authors": [], "more": False, "pubs": [], "year": "", "arxiv": [], "doi": [], "isbn": [], "pages": 0, "kind": "article", "src": "page"}, **json.loads(value)) if value.startswith("{") else bib.get(value.lower())
                 f = facts.get(at.get(fp))
+                if b and f and f.get("bad") == "crash or timeout":   # the eye read what the machine could not get through
+                    with open(at[fp], "rb") as o:
+                        f = {"fp": content_hash(o.read())[:16], "pages": b["pages"], "text": "i", "marks": ""}
                 if not b or not f or f.get("bad") or f["fp"] != fp:
                     say(f"{fp}: " + ("no bibliography knows this number" if not b else "the file cannot be read here"))
                     continue
@@ -2433,6 +2471,26 @@ def selftest():
             recognise(cfg, h)
             ok("a book copied two pages at a time, and a page that is an image, are never called slides or figures: not before the letters are recognised", "not" not in before)
             ok("nor after", "not" not in calls())
+            if all(map(djvu_tool, ("ddjvu", "djvused", "djvutxt", "c44", "djvm"))):   # a book in the other format of scans
+                leaf = []
+                for k in range(11):
+                    w = fitz.open()
+                    w.new_page().insert_text((60, 90 + 40 * k), f"Leaf {k + 1}", fontsize=30)
+                    w[0].get_pixmap(dpi=60).save(os.path.join(t, "leaf.ppm"))
+                    leaf.append(os.path.join(t, f"leaf{k}.djvu"))
+                    subprocess.run([djvu_tool("c44"), os.path.join(t, "leaf.ppm"), leaf[-1]], check=True, capture_output=True)
+                book = os.path.join(t, "a book.djvu")
+                subprocess.run([djvu_tool("djvm"), "-c", book, *leaf], check=True, capture_output=True)
+                text = os.path.join(t, "leaf.txt")
+                with open(text, "w", encoding="utf-8") as o:
+                    o.write("select 2\nset-txt\n(page 0 0 500 500 \"Rods and their films\")\n.\nsave\n")
+                subprocess.run([djvu_tool("djvused"), book, "-f", text], check=True, capture_output=True)
+                x = recognise(cfg, read_all(cfg, [book]))[0]
+                ok("a DjVu file is read: its pages are counted and its own text is taken", not x.get("bad") and x["pages"] == 11 and x["text"] == "i" and "Rods and their films" in x["raw"][1] and not x["raw"][0].strip())
+                draw(book, 1, os.path.join(t, "leaf.png"))
+                two = fitz.Pixmap(os.path.join(t, "leaf.png"))
+                draw(book, 2, os.path.join(t, "leaf.png"))
+                ok("and the page asked for is the one that is drawn", two.samples != fitz.Pixmap(os.path.join(t, "leaf.png")).samples)
             ok("a scan without a text layer is read as an image", not f[0].get("bad") and not f[0]["sparse"] and judge(f[0], bib, ["10.1000/film.2"])[0] == "undecided" and judge(recognise(cfg, f)[0], bib, ["10.1000/film.2"])[0] == "work")
         ok("a figure is a figure, and a file that only cites a number is not that paper", brief["figure"] == ("not", "fig") and brief["mention"][0] == "undecided")
         ok("only numbers were sent out", sent and not re.search("Walks|Person|Rod,|lattice|film(?!\\.2)", " ".join(re.sub(r"10\.1000/\S+", "", s) for s in sent)))
