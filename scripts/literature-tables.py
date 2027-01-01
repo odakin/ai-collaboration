@@ -10,7 +10,7 @@ ISBN) and the work that this mark names has the title and an author that page 1 
     literature-tables.py --config C look; settle FILE   pages that wait for an eye; what the eye or the owner decided
     literature-tables.py --config C seed --list F ...       first filling from a list of files (path, tab, number to try)
     literature-tables.py --config C search WORD ...         every word, any order; a year matches one year either side; --open, --path
-    literature-tables.py --config C verify                  the rules that hold before every commit
+    literature-tables.py --config C verify [--pages]        the rules that hold before every commit; every record laid beside its pages
 
 Tables (tab-separated, sorted by key, one line per fact; `-` is an empty field):
     works.tsv    key ids year authors title venue kind src     one line per work; key = arXiv:, doi:, isbn:, inspire:, else x:
@@ -325,7 +325,8 @@ def read_facts(path, page, letter):
         said, n = scan[2], scan[1]
     else:
         n = len(d)
-        said = {i + 1: d[i].get_text() for i in {*range(min(n, 12 if n > 60 else 3)), n - 1}}
+        said = {i + 1: d[i].get_text() for i in {*range(min(n, 12 if n > 60 else 5)), n - 1}}
+    r["five"] = " ".join(said.get(k) or "" for k in range(1, 6))[:60000]
     raw = [said[k] for k in range(1, min(3, n) + 1)]
     r["raw"] = raw + [said[n] if n > 3 else "", " ".join(said[k] for k in range(4, 13)) if n > 60 else ""]
     box = [d[i].rect for i in range(len(d))]
@@ -399,14 +400,23 @@ while let line = readLine() {
             c.concatenate(g.getDrawingTransform(.cropBox, rect: CGRect(x: 0, y: 0, width: w0, height: h0), rotate: 0, preserveAspectRatio: true))
             c.drawPDFPage(g)
             if let i = c.makeImage() {
-                let q = VNRecognizeTextRequest()
-                q.recognitionLevel = .accurate; q.usesLanguageCorrection = false; q.minimumTextHeight = 0
-                q.recognitionLanguages = ["en-US", "ja-JP", "de-DE", "fr-FR"]
-                try? VNImageRequestHandler(cgImage: i, options: [:]).perform([q])
-                text = (q.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
-                edge = (q.results ?? []).filter { $0.boundingBox.midY > 0.91 || $0.boundingBox.midY < 0.08 }.compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
-                let tall = (q.results ?? []).map { $0.boundingBox.height }.sorted()
-                if !tall.isEmpty { big = (q.results ?? []).filter { $0.boundingBox.height > 1.2 * tall[tall.count / 2] }.compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ") }
+                for tongues in [["en-US", "ja-JP", "de-DE", "fr-FR"], ["ja-JP", "en-US"]] {   // only the first language decides which letters are looked for: Japanese comes out as noise unless it stands first
+                    let q = VNRecognizeTextRequest()
+                    q.recognitionLevel = .accurate; q.usesLanguageCorrection = false; q.minimumTextHeight = 0
+                    q.recognitionLanguages = tongues
+                    try? VNImageRequestHandler(cgImage: i, options: [:]).perform([q])
+                    let r = q.results ?? []
+                    let said = { (x: [VNRecognizedTextObservation], by: String) in x.compactMap { $0.topCandidates(1).first?.string }.joined(separator: by) }
+                    let all = said(r, "\n")
+                    if tongues[0] == "ja-JP" {
+                        let n = all.unicodeScalars.filter { (0x3040...0x9fff).contains($0.value) }.count
+                        if n < 8 || n * 10 < all.unicodeScalars.count { break }   // a page in Latin letters: the first reading stands alone
+                    }
+                    text += (text.isEmpty ? "" : "\n") + all
+                    edge += " " + said(r.filter { $0.boundingBox.midY > 0.91 || $0.boundingBox.midY < 0.08 }, " ")
+                    let tall = r.map { $0.boundingBox.height }.sorted()
+                    if !tall.isEmpty { big += " " + said(r.filter { $0.boundingBox.height > 1.2 * tall[tall.count / 2] }, " ") }
+                }
             }
         }
     }
@@ -429,29 +439,45 @@ def recogniser(cfg):
     return exe if os.path.exists(exe) else None
 
 
-def recognise(cfg, facts, say=lambda *_: None):
-    """Read pages 1, 2 and the last of these files as images, and derive the facts anew from both texts."""
-    exe = recogniser(cfg)
-    t0, by = time.time(), {f["path"]: f for f in facts if not f["path"].lower().endswith(".djvu")}   # the helper opens PDFs only
-    if not exe or not by:
-        return facts
+def _recognise(exe, by, got):
+    """Run the helper, three at a time, over {file: (facts, pages)}; its lines are added to `got`."""
+    import threading
     paths = sorted(by)
     jobs = [subprocess.Popen(["nice", "-n", "15", exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) for _ in range(min(3, len(paths)))]
-    import threading
-    got = []
-
-    def feed(k):
-        q = "".join(f"{p}\t{n}\n" for p in paths[k::len(jobs)] for n in dict.fromkeys([1, min(2, by[p]["pages"]), by[p]["pages"]]))
-        got.append(jobs[k].communicate(q)[0])
-    ts = [threading.Thread(target=feed, args=(k,)) for k in range(len(jobs))]
+    ts = [threading.Thread(target=lambda k=k: got.append(jobs[k].communicate("".join(f"{p}\t{n}\n" for p in paths[k::len(jobs)] for n in by[p][1]))[0])) for k in range(len(jobs))]
     for t in ts:
         t.start()
     for t in ts:
         t.join()
+
+
+def recognise(cfg, facts, say=lambda *_: None):
+    """Read pages 1, 2 and the last of these files as images, and derive the facts anew from both texts."""
+    exe = recogniser(cfg)
+    t0, by, real, got = time.time(), {}, {}, []
+    if not exe or not facts:
+        return facts
+    with tempfile.TemporaryDirectory() as tmp:
+        for f in facts:
+            n = f["pages"]
+            want, where = sorted({1, min(2, n), n}), f["path"]
+            if where.lower().endswith(".djvu"):   # the helper opens PDFs only: these pages are put into one
+                try:
+                    d, where = djvu(where, want), os.path.join(tmp, f"{len(by)}.pdf")
+                except subprocess.TimeoutExpired:
+                    d = None
+                if not d:
+                    continue
+                with open(where, "wb") as o:
+                    o.write(d[0])
+                real[where] = {k + 1: x for k, x in enumerate(want)}
+            by[where] = (f, [k + 1 for k in range(len(want))] if where in real else want)
+        _recognise(exe, by, got)
     for l in "".join(got).split("\n"):
         if l:
             r = json.loads(l)
-            f, n = by[r["path"]], int(r["page"])
+            f, n = by[r["path"]][0], int(r["page"])
+            n = real.get(r["path"], {}).get(n, n)
             f.setdefault("ocr", ["", "", ""])
             if n <= 2:
                 f["ocr"][n - 1] = r["text"]
@@ -459,7 +485,7 @@ def recognise(cfg, facts, say=lambda *_: None):
                 f["ocr_big"] = f.get("ocr_big", "") + " " + r["big"]
             if n == f["pages"]:
                 f["ocr_end"] = r["text"]
-    say(f"{len(paths)} files read as images, {time.time() - t0:.0f} s")
+    say(f"{len(by)} files read as images, {time.time() - t0:.0f} s")
     return [derive(f, cfg.page, cfg.letter) for f in facts]
 
 
@@ -761,6 +787,15 @@ def of_ledger(cfg):
 
 
 # ---------------------------------------------------------------- judging
+
+def unlike(f, b):
+    """Nothing of the record stands on the first five pages: not half of a title, and none of the first three names. A mistyped number
+    looks like this. So do a garbled text layer and a title in another script: only an eye can tell them apart."""
+    text = f.get("five", "") + " " + " ".join(f.get("ocr") or [])
+    flat_, words = squash(text), set(re.findall(r"[a-z]+", fold(text)))
+    who = [a for a in (surname(x) for x in b["authors"][:3]) if len(a) > 1]
+    return not any(a in words or len(a) > 4 and a in flat_ or re.search(r"[\u3040-\u9fff]", a) and a in flat_ for a in who) and not any(on_page(t, flat_) >= 0.5 for t in b["titles"])
+
 
 def matches(f, b, strong=False):
     """The title and one author of the record are on the pages; a long title that is there whole can do without the author (names that
@@ -1308,6 +1343,40 @@ def verify(cfg, before=None):
     return 1 if bad else 0
 
 
+def one_work_twice(t):
+    """Rows with the same title and the same first author: one work under two numbers, or two works that share a name."""
+    by = collections.defaultdict(list)
+    for k, w in t.works.items():
+        by[(squash(w["title"]), surname(w["authors"].split(";")[0]))].append(k)
+    return sorted(sorted(v) for k, v in by.items() if len(v) > 1 and k[0])
+
+
+def beside_pages(cfg, day, say=print):
+    """Lay every record of the tables beside the first pages of its copies that can be opened here. Nothing is changed or sent out."""
+    t, s = Tables(cfg.library), Sight(cfg, day)
+    s.stores = {"repo." + n: [(nfc(p), s.prints.blob(d, sha, p)) for sha, p in blobs(d) if cfg.lit and cfg.lit.search(os.path.dirname(p))] for n, d in repos(cfg).items()}
+    s.near()
+    at, rows = {}, collections.defaultdict(list)
+    for p, fp in s.open:
+        if on_disk(p) == "disk":
+            at.setdefault(fp, p)
+    for fp, w in t.copies:
+        rows[fp].append(t.works[w])
+    b = lambda w: {"titles": [w["title"]], "authors": w["authors"].split("; ")}  # noqa: E731
+    odd = lambda f: not f.get("bad") and f["fp"] in rows and all(unlike(f, b(w)) for w in rows[f["fp"]])  # noqa: E731
+    facts = read_all(cfg, sorted(at[fp] for fp in rows if fp in at))
+    first = [f for f in facts if odd(f)]
+    last = sorted((f["fp"], rows[f["fp"]][0]["key"]) for f in recognise(cfg, first) if odd(f))
+    say(f"{len(facts)} of {len(rows)} contents opened, {sum(1 for f in facts if f.get('bad'))} of them cannot be read; of {len(first)} the text layer shows neither title nor author, of {len(last)} the picture of the pages does not either:")
+    for fp, k in last:
+        say(f"  {fp}  {k}")
+    two = one_work_twice(t)
+    say(f"{len(two)} titles stand in two rows with the same first author:")
+    for v in two:
+        say("  " + "  ".join(v))
+    return last, two
+
+
 # ---------------------------------------------------------------- Dropbox: what is where, without opening anything
 
 class Box:
@@ -1541,7 +1610,7 @@ def not_papers(cfg):
         return None
     best = {}
     for r in rows:
-        k = (RANK.get(r["how"], 0), r["when"])
+        k = (RANK.get(r["how"], 0), r["when"], r["kind"] == "undo")
         if r["fp"] not in best or k > best[r["fp"]][0]:
             best[r["fp"]] = (k, r)
     undone = {r["fp"][5:] for r in rows if r["kind"] == "undo" and r["fp"].startswith("rule:")}
@@ -1996,21 +2065,27 @@ def sheets(cfg, fps, folder, bib, per=6, which=(0,), get=fetch):
 def settle(cfg, lines, how, by, day, say=print, call=None, get=fetch):
     """Take over what an eye (or the owner) decided. A line: fingerprint, tab, work | not | unsure, tab, the number of the work, or a
     record copied from the page as JSON, or the kind of what is not a work; tab, the version (published if left out); tab, `record` if the
-    page itself prints no mark and the eye laid it beside the public record of the work (kept as how = eye-record)."""
+    page itself prints no mark and the eye laid it beside the public record of the work (kept as how = eye-record), and `seen` if the eye
+    has read on the page that the record is right although neither its title nor its authors are in the text (without it: not taken)."""
     s, bib, seen_file = Sight(cfg, day, say, call), {}, os.path.join(cfg.state, "read.json")
     rows = [(x + ["", "", "", ""])[:5] for x in (l.rstrip("\n").split("\t") for l in lines) if len(x) >= 2 and re.fullmatch("[0-9a-f]{16}", x[0])]
     with open(os.path.join(cfg.state, "lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         s.look()
         s.near()
-        at, seen, no = {}, load(seen_file, {}), {}
+        at, seen, no, notes, left = {}, load(seen_file, {}), {}, not_papers(cfg) or {}, 0
         for p, fp in s.open:
             if on_disk(p) == "disk":
                 at.setdefault(fp, p)
         facts = {f["path"]: f for f in read_all(cfg, sorted({at[r[0]] for r in rows if r[1] == "work" and r[0] in at}))}
         ask([r[2].lower() for r in rows if r[1] == "work" and not r[2].startswith("{")], bib, get)
         bib = dict({k: v for k, v in of_ledger(cfg).items() if not bib.get(k)}, **{k: v for k, v in bib.items() if v})
+        record = lambda value: dict({"inspire": "", "titles": [], "authors": [], "more": False, "pubs": [], "year": "", "arxiv": [], "doi": [], "isbn": [], "pages": 0, "kind": "article", "src": "page"}, **json.loads(value)) if value.startswith("{") else bib.get(value.lower())  # noqa: E731
+        odd = lambda fp, value: (lambda f, b: bool(f and b and not f.get("bad") and unlike(f, b)))(facts.get(at.get(fp)), record(value))  # noqa: E731
+        again = {at[fp]: facts[at[fp]] for fp, what, value, _, beside in rows if what == "work" and "seen" not in beside.split() and odd(fp, value)}
+        facts.update({f["path"]: f for f in recognise(cfg, list(again.values()))})   # a scan without a text layer, or with a bad one
         for fp, what, value, ver, beside in rows:
+            beside = beside.split()
             if what == "not":
                 s.fixes[fp] = (how, None, None, "")
                 no[fp] = (value or "draft", how, day)
@@ -2019,16 +2094,22 @@ def settle(cfg, lines, how, by, day, say=print, call=None, get=fetch):
             elif what == "unsure":
                 seen.setdefault(fp, {"v": RULES, "why": "", "hint": []})["eye"] = day
             elif what == "work":
-                b = dict({"inspire": "", "titles": [], "authors": [], "more": False, "pubs": [], "year": "", "arxiv": [], "doi": [], "isbn": [], "pages": 0, "kind": "article", "src": "page"}, **json.loads(value)) if value.startswith("{") else bib.get(value.lower())
-                f = facts.get(at.get(fp))
+                b, f = record(value), facts.get(at.get(fp))
                 if b and f and f.get("bad") == "crash or timeout":   # the eye read what the machine could not get through
                     with open(at[fp], "rb") as o:
                         f = {"fp": content_hash(o.read())[:16], "pages": b["pages"], "text": "i", "marks": ""}
                 if not b or broken(b) or not f or f.get("bad") or f["fp"] != fp:
                     say(f"{fp}: " + ("no bibliography knows this number" if not b else "the record has broken letters" if broken(b) else "the file cannot be read here"))
+                    left += 1
                     continue
-                s.fixes[fp] = (how + "-record" if beside == "record" and how == "eye" else how, b, f, ver or "published")
+                if "seen" not in beside and unlike(f, b):
+                    say(f"{fp}: neither the title nor an author of this record is on the first pages. Look at the file again; if the record is right, write `seen` in the fifth field")
+                    left += 1
+                    continue
+                s.fixes[fp] = (how + "-record" if "record" in beside and how == "eye" else how, b, f, ver or "published")
                 seen.pop(fp, None)
+                if fp in notes:   # once put aside as no paper
+                    no[fp] = ("undo", how, day)
         s.own = {**dict(Tables(cfg.library).machines.get(machine_id(), ["", {}])[1]), **s.own}
         trouble = publish(cfg, s, say, by=" " + how + (" " + by if by else ""))
         if not any(x.startswith("not ") for x in trouble):
@@ -2036,6 +2117,7 @@ def settle(cfg, lines, how, by, day, say=print, call=None, get=fetch):
             store(seen_file, seen)
             s.save()
             mirror(cfg, queue_of(cfg))
+        trouble += [f"{left} lines were not taken"] * bool(left)
         for x in trouble:
             say("⚠️ " + x)
         return 1 if trouble else 0
@@ -2277,6 +2359,27 @@ def daily_test(t, ok, files, fake, rounds):
     ok("nor one that a bibliography sends", got == {"10.1000/broken.1": None})
     settle(one, [f"{copy}\twork\t2101.00001\tpreprint\trecord\n"], "eye", "", "2026-01-15", quiet, box.call, fake)
     ok("what an eye laid beside a public record says so", [r["how"] for (f, _), r in Tables(one.library).copies.items() if f == copy] == ["eye-record"])
+    other, rows = "2202.00002", lambda: {(w, r["how"]) for (f, w), r in Tables(one.library).copies.items() if f == copy}  # noqa: E731
+    was_, r = rows(), []
+    said.clear()
+    for more in ("", "\trecord", "\trecord seen"):
+        r.append((settle(one, [f"{copy}\twork\t{other}\tpreprint{more}\n"], "eye", "", "2026-01-15", said.append, box.call, fake), rows() == was_))
+    ok("a record of which nothing stands on the first pages is not taken, unless the eye says it has read it there", r == [(1, True), (1, True), (0, False)] and rows() == {("arXiv:2202.00002", "eye-record")} and sum("neither the title nor an author" in str(x) for x in said) == 2)
+    told_ = []
+    odd, two = beside_pages(one, "2026-01-15", told_.append)
+    ok("and the whole table can be laid beside its pages: that row is named, no other", odd == [(copy, "arXiv:2202.00002")] and two == [] and any(copy in x for x in told_))
+    settle(one, [f"{copy}\twork\t2101.00001\tpreprint\trecord\n"], "eye", "", "2026-01-15", quiet, box.call, fake)
+    fresh = os.path.join(cloud, "Texts", "once aside.pdf")
+    with open(files["springer"], "rb") as i, open(fresh, "wb") as o:
+        o.write(i.read() + b"\n% another\n")
+    with open(fresh, "rb") as i:
+        fresh = content_hash(i.read())[:16]
+    aside_ = []
+    for what in ("not\tdraft", "work\t2101.00001\tpreprint"):
+        settle(one, [f"{fresh}\t{what}\n"], "eye", "", "2026-01-15", quiet, box.call, fake)
+        aside_.append((fresh in not_papers(one), fresh in {f for f, _ in Tables(one.library).copies}))
+    ok("what was put aside and then entered does not stay among the papers that are none", aside_ == [(True, False), (False, True)] and rows() == was_)
+    ok("one work in two rows is named", one_work_twice(type("T", (), {"works": {k: {"title": a, "authors": n} for k, a, n in (("doi:1", "The Theory of X. Vol. 1", "W, S."), ("isbn:2", "The theory of X. Vol. 1", "W, S."), ("isbn:3", "The theory of X. Vol. 2", "W, S."), ("isbn:4", "The theory of X. Vol. 1", "V, S."))}})) == [["doi:1", "isbn:2"]])
     ok("the owner's word stands over the eye's", next(r["how"] for (f, _), r in Tables(one.library).copies.items() if f == wrong) == "owner")
     box.dead = True
     b = Tables(one.library).places["dropbox"]
@@ -2314,6 +2417,8 @@ def daily_test(t, ok, files, fake, rounds):
     seen = {"squash": squash("Means of many things Ann Stat"), "form": "", "size": 5000, "big": ""}
     mine = {"titles": ["Means of many things"], "authors": ["Stat, Ann"], "arxiv": ["2202.00002"], "year": "2022", "pubs": [], "doi": []}
     one.d.update(own_author="^Stat")
+    page_ = lambda five, *names, title="Modern views of the quantum theory of light": unlike({"five": five}, {"titles": [title], "authors": list(names)})  # noqa: E731
+    ok("half of the title, or one of the first three names as a word, is enough; a short name inside another word is not", [page_("Modern views of quantum light"), page_("by Ann Ito", "Ito, A."), page_("the criterion of Mitosis", "Ito, A."), page_("G\u00fcnther-\nSmith", "Gunther-Smith, A."), page_("by D. Four", "One, A.", "Two, B.", "Three, C.", "Four, D."), page_("", "Ito, A.")] == [False, False, True, False, True, True])
     ok("the owner's own manuscript without a mark is a draft", Sight(one, "2026-01-16").unmarked(seen, [mine], ("undecided", ""), fake) == ("not", "draft"))
     one.d.update(own_author="^Nobody")
     ok("somebody else's waits", Sight(one, "2026-01-16").unmarked(seen, [mine], ("undecided", ""), fake) == ("undecided", ""))
@@ -2529,10 +2634,20 @@ def selftest():
                 subprocess.run([djvu_tool("djvused"), book, "-f", text], check=True, capture_output=True)
                 x = recognise(cfg, read_all(cfg, [book]))[0]
                 ok("a DjVu file is read: its pages are counted and its own text is taken", not x.get("bad") and x["pages"] == 15 and x["text"] == "i" and "Rods and their films" in x["raw"][1] and not x["raw"][0].strip())
+                ok("and its pages 1, 2 and the last are read as images", not recogniser(cfg) or [squash(z) for z in (*x["ocr"][:2], x["ocr_end"])] == ["leaf1", "leaf2", "leaf15"])
                 draw(book, 1, os.path.join(t, "leaf.png"))
                 two = fitz.Pixmap(os.path.join(t, "leaf.png"))
                 draw(book, 2, os.path.join(t, "leaf.png"))
                 ok("and the page asked for is the one that is drawn", two.samples != fitz.Pixmap(os.path.join(t, "leaf.png")).samples)
+            if recogniser(cfg):
+                w = fitz.open()
+                w.new_page().insert_text((60, 200), "不確定性原理と量子測定の理論", fontsize=24, fontname="japan")
+                g = w[0].get_pixmap(dpi=150)
+                w = fitz.open()
+                w.new_page().insert_image(fitz.Rect(0, 0, 595, 842), pixmap=g)
+                w.save(os.path.join(t, "japanese.pdf"))
+                x = recognise(cfg, read_all(cfg, [os.path.join(t, "japanese.pdf")]))[0]
+                ok("so is one in Japanese", x["text"] == "i" and not unlike(x, {"titles": ["不確定性原理と量子測定の理論"], "authors": []}))
             ok("a scan without a text layer is read as an image", not f[0].get("bad") and not f[0]["sparse"] and judge(f[0], bib, ["10.1000/film.2"])[0] == "undecided" and judge(recognise(cfg, f)[0], bib, ["10.1000/film.2"])[0] == "work")
         ok("a figure is a figure, and a file that only cites a number is not that paper", brief["figure"] == ("not", "fig") and brief["mention"][0] == "undecided")
         ok("only numbers were sent out", sent and not re.search("Walks|Person|Rod,|lattice|film(?!\\.2)", " ".join(re.sub(r"10\.1000/\S+", "", s) for s in sent)))
@@ -2647,13 +2762,14 @@ def main(argv):
     s.add_argument("file")
     s.add_argument("--owner", action="store_true", help="the owner said so")
     s.add_argument("--by", default="", help="who looked (for the commit)")
-    sub.add_parser("verify")
+    s = sub.add_parser("verify")
+    s.add_argument("--pages", action="store_true", help="also lay every record beside the first pages of its copies (minutes), and list what an eye should look at")
     a = ap.parse_args(argv)
     with open(os.path.expanduser(a.config), encoding="utf-8") as f:
         cfg = Config(json.load(f))
     if a.cmd == "search":
         return search_main(a.rest, cfg.library)
-    if a.cmd == "verify":
+    if a.cmd == "verify" and not a.pages:
         return verify(cfg)
     if not (a.cmd == "update" and a.places):
         other = able_python()
@@ -2663,6 +2779,9 @@ def main(argv):
         if other:
             os.execv(other, [other, os.path.abspath(__file__), *argv])
     day = dt.date.today().isoformat()
+    if a.cmd == "verify":
+        beside_pages(cfg, day)
+        return verify(cfg)
     if a.cmd == "update":
         return update(cfg, day, a.places, a.daily, a.cloud, listing=load(a.listing, None) if a.listing else None)
     if a.cmd == "settle":
