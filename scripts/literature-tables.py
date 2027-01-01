@@ -2036,6 +2036,10 @@ def queue_of(cfg):
     for fp, kind, _ in load(os.path.join(cfg.state, "dropbox.json"), {}).get("files", {}).values():
         lit |= {fp} if kind == "l" else set()
         free |= {fp} if kind != "x" else set()
+    D, prints = nfc(os.path.join(cfg.home, "Dropbox")) + os.sep, Prints(cfg)
+    for root in cfg.roots:   # a folder of literature beside Dropbox, as in a repository: the listing of Dropbox does not know it
+        if os.path.isdir(root) and not (nfc(root) + os.sep).startswith(D):
+            lit |= {prints.of(p) for p in walk(root, cfg.skip) if on_disk(p) == "disk" and not cfg.out(nfc(os.path.relpath(p, cfg.home)))}
     rows, notes = [], not_papers(cfg) or {}
     for fp, r in load(os.path.join(cfg.state, "read.json"), {}).items():
         if fp in notes or not r["v"] and fp not in free:   # never read, and it stands only where a name closes it: no eye comes there
@@ -2234,6 +2238,17 @@ def daily_test(t, ok, files, fake, rounds):
     store(os.path.join(one.state, "read.json"), dict(was, **{fp: {"v": 0, "why": "", "hint": ["2101.00001"]} for fp in (shut, free, "0" * 16)}))
     q = [fp for _, _, fp in queue_of(one)]
     ok("what stands only where a name closes it, or nowhere, does not wait in the queue", free in q and shut not in q and "0" * 16 not in q)
+    shelf = os.path.join(one.home, "shelf")
+    os.makedirs(shelf)
+    shutil.copy(files["contents"], os.path.join(shelf, "no mark.pdf"))
+    store(os.path.join(one.state, "read.json"), dict(was, **{free: {"v": RULES, "why": "no mark on the pages", "hint": []}}))
+    q = []
+    for more in ([], [shelf]):
+        one.roots += more
+        q.append(free in [fp for _, _, fp in queue_of(one)])
+    one.roots.remove(shelf)
+    shutil.rmtree(shelf)
+    ok("a paper without a mark waits for an eye also where its folder of literature lies outside Dropbox", q == [False, True])
     store(os.path.join(one.state, "read.json"), was)
     for k in ("n1", "n2"):
         x["files"].pop(k)
