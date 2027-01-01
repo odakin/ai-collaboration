@@ -248,7 +248,7 @@ DATED = re.compile(STAMP.pattern + r"\s*(?:\[[^\]]{2,20}\]\s*)?\d{1,2}\s+[A-Z][a
 FIRST = re.compile(r"(?<![\w/])(" + OLD + r"/\d{7})()\s+\d{1,2}\s+[A-Z][a-z]{2}\s+(?:19)?9\d(?!\d)")   # the stamp of the first years, up the margin: no "arXiv:", no version
 DOI = re.compile(r"10\.\d{4,9}/[^\s\"<>|,;]+", re.I)
 PII = re.compile(r"(S?\d{4}-\d{3}[\dX]\(\d{2}\)\d{5}-[\dA-Z])(?![A-Za-z\d])", re.I)
-ISBN = re.compile(r"ISBN(?:-1[03])?:?\s*((?:97[89][- ]?)?\d[\d\- ]{8,14}[\dX])", re.I)
+ISBN = re.compile(r"ISBN(?:[-\u2010-\u2015]1[03])?\s*(?:\([\w .-]{3,20}\))?:?\s*((?:97[89][-\u2010-\u2015 ]?)?\d[\d\-\u2010-\u2015 ]{8,14}[\dX])", re.I)
 ASTRO = re.compile(r"Astronomy\s*(?:&|and)\s*Astrophysics|A\s*&\s*A|will be inserted by hand later", re.I)
 NO_WORK = re.compile(r"(?:editorial board|(?:front|back) ?matter|(?:table of )?contents|(?:author|subject|cumulative|list of).{0,12}index|(?:front |back |inside )*cover|masthead|title page|announcements?|calendar|instructions .*|list of reviewers|publisher.s note)\W*", re.I)
 ACCENT = re.compile(r"\\[`'^\"~=.uvHcdbkr]\s*\{?\\?([A-Za-z])\}?")
@@ -289,13 +289,13 @@ def djvu_tool(name):
 
 
 def djvu(path, pages=None):
-    """Pages of a DjVu file (left out: the first eight and the last): their pictures as the bytes of a PDF, the number of pages of the
+    """Pages of a DjVu file (left out: the first twelve and the last): their pictures as the bytes of a PDF, the number of pages of the
     file, and the text that lies under the pictures, by page. None where DjVuLibre is not installed or cannot read the file."""
     ask = lambda *a: subprocess.run(a, capture_output=True, check=False, timeout=50).stdout  # noqa: E731
     if not all(map(djvu_tool, ("ddjvu", "djvused", "djvutxt"))):
         return None
     n = int((ask(djvu_tool("djvused"), "-e", "n", path).split() or [b"0"])[0])
-    want = sorted({k for k in (pages or [*range(1, 9), n]) if 1 <= k <= n})
+    want = sorted({k for k in (pages or [*range(1, 13), n]) if 1 <= k <= n})
     with tempfile.TemporaryDirectory() as tmp:
         o = os.path.join(tmp, "o.pdf")
         if want:
@@ -325,9 +325,9 @@ def read_facts(path, page, letter):
         said, n = scan[2], scan[1]
     else:
         n = len(d)
-        said = {i + 1: d[i].get_text() for i in {*range(min(n, 8 if n > 60 else 3)), n - 1}}
+        said = {i + 1: d[i].get_text() for i in {*range(min(n, 12 if n > 60 else 3)), n - 1}}
     raw = [said[k] for k in range(1, min(3, n) + 1)]
-    r["raw"] = raw + [said[n] if n > 3 else "", " ".join(said[k] for k in range(4, 9)) if n > 60 else ""]
+    r["raw"] = raw + [said[n] if n > 3 else "", " ".join(said[k] for k in range(4, 13)) if n > 60 else ""]
     box = [d[i].rect for i in range(len(d))]
     r["size"] = os.path.getsize(path)
     r.update(pages=n, text="t" if len("".join("".join(raw).split())) > 30 else "i", tall=round(max(x.height for x in box)))
@@ -2471,9 +2471,11 @@ def selftest():
             recognise(cfg, h)
             ok("a book copied two pages at a time, and a page that is an image, are never called slides or figures: not before the letters are recognised", "not" not in before)
             ok("nor after", "not" not in calls())
+            ok("a book's number is read whatever dash and word stand in it", [re.sub(r"[^\dX]", "", x) for x in ISBN.findall(
+                "ISBN 978\u20130\u2013306\u201340615\u20137 ISBN (hardcover): 978-0-306-40615-7 ISBN-10: 0\u2013306\u201340615\u20132 (pbk. : acid-free) ISBN 978 0 306 40615 7")] == ["9780306406157"] * 2 + ["0306406152", "9780306406157"])
             if all(map(djvu_tool, ("ddjvu", "djvused", "djvutxt", "c44", "djvm"))):   # a book in the other format of scans
                 leaf = []
-                for k in range(11):
+                for k in range(15):
                     w = fitz.open()
                     w.new_page().insert_text((60, 90 + 40 * k), f"Leaf {k + 1}", fontsize=30)
                     w[0].get_pixmap(dpi=60).save(os.path.join(t, "leaf.ppm"))
@@ -2486,7 +2488,7 @@ def selftest():
                     o.write("select 2\nset-txt\n(page 0 0 500 500 \"Rods and their films\")\n.\nsave\n")
                 subprocess.run([djvu_tool("djvused"), book, "-f", text], check=True, capture_output=True)
                 x = recognise(cfg, read_all(cfg, [book]))[0]
-                ok("a DjVu file is read: its pages are counted and its own text is taken", not x.get("bad") and x["pages"] == 11 and x["text"] == "i" and "Rods and their films" in x["raw"][1] and not x["raw"][0].strip())
+                ok("a DjVu file is read: its pages are counted and its own text is taken", not x.get("bad") and x["pages"] == 15 and x["text"] == "i" and "Rods and their films" in x["raw"][1] and not x["raw"][0].strip())
                 draw(book, 1, os.path.join(t, "leaf.png"))
                 two = fitz.Pixmap(os.path.join(t, "leaf.png"))
                 draw(book, 2, os.path.join(t, "leaf.png"))
