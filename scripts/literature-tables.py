@@ -192,14 +192,14 @@ def behind(state=None, now=None):
             return "", ""
         if not last.get("daily"):   # nothing mends by itself here
             return "", f"この機械で表を直したのは {md} が最後。 その後に置いた file は、 literature-tables.py の update を打つと載る"
-        tried = dt.datetime.fromisoformat(last["tried"])
+        tried, first = dt.datetime.fromisoformat(last["tried"]), dt.datetime.fromisoformat(last.get("first") or last["tried"])
     except (TypeError, ValueError, KeyError):
         return "", ""
     why = (bad.get("lines") or [""])[0] if str(bad.get("day", "")) > since.isoformat() else ""
-    if not why and now - tried < dt.timedelta(hours=2):   # at work just now, after days without a window
+    if not why and now - first < dt.timedelta(hours=2):   # the first start after days without a window: at work just now. Counted from the last start, a run that hangs would never be told where windows open every hour
         return "", ""
     why = why or (f"{tried.month}/{tried.day} から始まっていない" if (now.date() - tried.date()).days > 2 else "残っていない")
-    return f"⚠️ この機械の毎日の直しが {days} 日止まっている (" + (f"最後に直せた日 = {md}" if last.get("all") else "まだ 1 度も直せていない") + f"、 わけ = {why})。 その間に置いた file は載っていない", ""
+    return f"⚠️ この機械の毎日の直しが {days} 日止まっている (" + (f"最後に直せた日 = {md}" if last.get("all") else "まだ 1 度も直せていない") + f"、 わけ = {why})。 その間に置いた file は載っていないことがある", ""
 
 
 def answer(lib, query, n=6, opened=False, path=False, out=print, state=None):
@@ -2004,7 +2004,9 @@ def began(cfg, day, now=None):
     p = os.path.join(cfg.state, "last.json")
     last = load(p, {})
     if last.get("all") != day:
-        store(p, dict(last, daily=last.get("daily") or day, tried=(now or dt.datetime.now()).isoformat(timespec="minutes")))
+        t = (now or dt.datetime.now()).isoformat(timespec="minutes")
+        first = last.get("first") or ""   # the first start since a run came through
+        store(p, dict(last, daily=last.get("daily") or day, tried=t, first=t if first[:10] <= (last.get("all") or "") else first))
 
 
 def failed(cfg, day, why):
@@ -2483,6 +2485,14 @@ def daily_test(t, ok, files, fake, rounds):
     ok("a daily mending that has failed for three days is told with its reason", "3 日止まっている" in a_[0] and "3/6" in a_[0] and "origin does not answer" in a_[0] and not a_[1])
     ok("of yesterday or two days ago it is not", [told(at_(9), {"day": "2026-03-09", "lines": ["x"]}, all=d, **every) for d in ("2026-03-08", "2026-03-07")] == [fine, fine])
     ok("one that is at work after days without a window is not called stopped, one that fell silent is", told(at_(9, 10), all="2026-03-01", **every) == fine and "残っていない" in told(at_(9, 12), all="2026-03-01", **every)[0])
+    store(os.path.join(st, "trouble.json"), {})
+    store(os.path.join(st, "last.json"), {"all": "2026-03-01", "daily": "2026-02-01", "tried": "2026-03-01T08:00", "first": "2026-03-01T08:00"})
+    heard, where = [], type("C", (), {"state": st})
+    for h in range(24, 24 * 9):   # a window every hour, and each run ends without a word
+        now = dt.datetime(2026, 3, 1) + dt.timedelta(hours=h)
+        began(where, now.date().isoformat(), now)
+        heard.append(bool(behind(st, now + dt.timedelta(minutes=5))[0]))
+    ok("a run that hangs is told also where a window opens every hour, from the third day on", heard == [False] * 48 + [True] * 144)
     ok("nor is an old reason given for a new stop", "残っていない" in told(at_(9, 12), {"day": "2026-02-20", "lines": ["old"]}, all="2026-03-01", **every)[0])
     ok("one that does not start any more is told", "3/4 から始まっていない" in told(at_(9), all="2026-03-04", daily="2026-02-01", tried="2026-03-04T09:00")[0])
     ok("one that never once came through is told too", "まだ 1 度も直せていない" in told(at_(9), {"day": "2026-03-09", "lines": ["no python3"]}, daily="2026-03-02", tried="2026-03-09T09:00")[0])
@@ -2528,12 +2538,15 @@ def daily_test(t, ok, files, fake, rounds):
         for extra in ([], ["--daily"]):
             subprocess.run([sys.executable, os.path.abspath(__file__), "--config", os.path.join(lone, "c.json"), "update", *extra], capture_output=True, check=False, env=dict(os.environ, HOME=lone, PYTHONPATH=site.getusersitepackages()))
             left.append((sorted(load(os.path.join(lone, "state", "last.json"), {})), (load(os.path.join(lone, "state", "trouble.json"), {}).get("lines") or [""])[0][:20]))
-    ok("a daily run that fails leaves its start and the reason, also when it falls over", left == [([], "not done: the reposi"), (["daily", "tried"], "not done: the reposi"), ([], ""), (["daily", "tried"], "the run fell over: I")])
+    ok("a daily run that fails leaves its start and the reason, also when it falls over", left == [([], "not done: the reposi"), (["daily", "first", "tried"], "not done: the reposi"), ([], ""), (["daily", "first", "tried"], "the run fell over: I")])
     began(two, "2026-01-19", dt.datetime(2026, 1, 19, 8))
     x = load(os.path.join(two.state, "last.json"), {})
     began(two, "2026-01-20", dt.datetime(2026, 1, 20, 8))
     z_ = load(os.path.join(two.state, "last.json"), {})
-    ok("the daily run notes its first day and its last start, and keeps the day it came through", (x["daily"], x["tried"], x["all"]) == ("2026-01-19", "2026-01-19T08:00", "2026-01-18") and (z_["daily"], z_["tried"], z_["all"]) == ("2026-01-19", "2026-01-20T08:00", "2026-01-18"))
+    ok("the daily run notes its first day and its last start, and keeps the day it came through", (x["daily"], x["tried"], x["first"], x["all"]) == ("2026-01-19", "2026-01-19T08:00", "2026-01-19T08:00", "2026-01-18") and (z_["daily"], z_["tried"], z_["first"], z_["all"]) == ("2026-01-19", "2026-01-20T08:00", "2026-01-19T08:00", "2026-01-18"))
+    store(os.path.join(two.state, "last.json"), dict(z_, all="2026-01-20"))
+    began(two, "2026-01-21", dt.datetime(2026, 1, 21, 9))
+    ok("after a run that came through the count begins anew", load(os.path.join(two.state, "last.json"), {})["first"] == "2026-01-21T09:00")
     ok("a second machine finds the same tables and adds only its own line", y.works == Tables(one.library).works and y.places == Tables(one.library).places and sorted(y.machines) == ["m-1", "m-2"] and commits() == n + 1)
     import multiprocessing
     ps = [multiprocessing.get_context("fork").Process(target=one_machine, args=(make, box, origin, m, rounds)) for m in "abc"]
