@@ -1567,7 +1567,7 @@ class Sight:
     def __init__(self, cfg, day, say=lambda *_: None, call=None, listing=None):
         self.cfg, self.day, self.say, self.listing = cfg, day, say, listing
         self.box, self.prints, self.stores, self.own, self.open = Box(cfg, call), Prints(cfg), {}, {}, []
-        self.found, self.fixes, self.silent, self.faults = [], {}, False, collections.Counter()
+        self.found, self.fixes, self.silent, self.faults, self.aside = [], {}, False, collections.Counter(), {}   # aside: what is no paper, decided now and noted after the push
 
     def look(self, again=False):
         """Ask Dropbox and origin. Asked again after a push that came too late: an old answer could undo what another machine wrote."""
@@ -1801,7 +1801,9 @@ def apply(t, s, first=False):
         t.machines[me] = [head(day), own]
     # the balance, where the notes can be read
     notes = not_papers(cfg)
-    if notes is not None and F and not s.silent:
+    if notes is not None:
+        notes = {**notes, **s.aside}
+    if notes is not None and F and (not s.silent or str(len(F)) == str(t.counts.get("dropbox", {}).get("listed"))):   # without an answer: the last listing, if the balance was made of it
         kept = {Box.name(p) for p, fp in t.places["dropbox"].items() if F.get(Box.name(p), [fp])[0] != fp}
         n = collections.Counter()
         for h, (fp, kind, _) in F.items():
@@ -1810,6 +1812,7 @@ def apply(t, s, first=False):
         t.counts["dropbox"] = dict({k: n[k] for k in COLUMNS["counts"][1:]}, store="dropbox")
         if n["bound"] > len(t.places["dropbox"]) and not first:
             s.box.s["full"] = "2000-01-01"   # a place whose name this machine has not heard: list everything next time
+    if notes is not None:
         for name, rows in s.stores.items():
             if name in t.places:
                 n = collections.Counter("closed-by-name" if cfg.out(p) else "bound" if p in t.places[name] else "not-paper" if fp in notes else "undecided-lit" for p, fp in rows)
@@ -2002,6 +2005,7 @@ def settle(cfg, lines, how, by, day, say=print, call=None, get=fetch):
             if what == "not":
                 s.fixes[fp] = (how, None, None, "")
                 no[fp] = (value or "draft", how, day)
+                s.aside[fp] = value or "draft"
                 seen.pop(fp, None)
             elif what == "unsure":
                 seen.setdefault(fp, {"v": RULES, "why": "", "hint": []})["eye"] = day
@@ -2263,6 +2267,11 @@ def daily_test(t, ok, files, fake, rounds):
     said.clear()
     run(one, "2026-01-16", say=said.append)
     ok("a day without an answer from Dropbox takes nothing away", Tables(one.library).places["dropbox"] == b and any("does not answer" in str(l) for l in said))
+    n = []
+    for what in ("unsure\t", "not\tdraft"):
+        settle(one, [f"{free}\t{what}\n"], "eye", "", "2026-01-16", quiet, box.call, fake)
+        n.append([int(Tables(one.library).counts["dropbox"][k]) for k in ("listed", "not-paper", "undecided-lit", "undecided-other")])
+    ok("but what an eye decides on that day moves the balance", n[1][0] == n[0][0] and n[1][1] == n[0][1] + 1 and sum(n[1][2:]) == sum(n[0][2:]) - 1)
     box.dead = False
     d = fitz.open(files["elsewhere"])
     for g in d:
