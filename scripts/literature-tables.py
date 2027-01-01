@@ -173,19 +173,52 @@ def show(w, out=print):
             lead = "       "
 
 
-def answer(lib, query, n=6, opened=False, path=False, out=print):
+def behind(state=None, now=None):
+    """(what is wrong with the daily mending on this machine, or ''; what somebody should know who did not find a paper, or ''). The
+    day that the tables print moves only when something changes, so a mending that has stopped has to be told by itself."""
+    state, now = state or os.environ.get("LITERATURE_TABLES_STATE") or os.path.expanduser("~/.local/share/literature-tables"), now or dt.datetime.now()
+
+    def read(name):
+        try:
+            with open(os.path.join(state, name), encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+    last, bad = read("last.json"), read("trouble.json")
+    try:
+        since = dt.date.fromisoformat(last.get("all") or last.get("daily"))
+        days, md = (now.date() - since).days, f"{since.month}/{since.day}"
+        if days <= 2:
+            return "", ""
+        if not last.get("daily"):   # nothing mends by itself here
+            return "", f"この機械で表を直したのは {md} が最後。 その後に置いた file は、 literature-tables.py の update を打つと載る"
+        tried = dt.datetime.fromisoformat(last["tried"])
+    except (TypeError, ValueError, KeyError):
+        return "", ""
+    why = (bad.get("lines") or [""])[0] if str(bad.get("day", "")) > since.isoformat() else ""
+    if not why and now - tried < dt.timedelta(hours=2):   # at work just now, after days without a window
+        return "", ""
+    why = why or (f"{tried.month}/{tried.day} から始まっていない" if (now.date() - tried.date()).days > 2 else "残っていない")
+    return f"⚠️ この機械の毎日の直しが {days} 日止まっている (" + (f"最後に直せた日 = {md}" if last.get("all") else "まだ 1 度も直せていない") + f"、 わけ = {why})。 その間に置いた file は載っていない", ""
+
+
+def answer(lib, query, n=6, opened=False, path=False, out=print, state=None):
     hit = lib.find(query)
     if path:
         found = [p for w in hit[:n] for c in sorted(w["copies"], key=lambda c: order(c, False))[:1] for _, p in c["at"] if on_disk(p)][:n]
         for p in found:
             out(p)
         return 0 if found else 1
-    day = lib.seen[5:].replace("-", "/")
+    day, (stopped, old) = lib.seen[5:].replace("-", "/"), behind(state)
     if not hit:
         lit, shut = (sum(int(r.get(k) or 0) for r in lib.counts) for k in ("undecided-lit", "closed-by-name"))
         out(f"表では出ない ({' '.join(query)}、 表は {day})。 文献らしい所の未判定 {lit} 個・名で外した {shut} 個は見ていない = 「手元に無い」 とは言えない。 著者と年 / 題の語 2〜3 語 / 番号 で 1 回ずつ引く")
+        if stopped or old:
+            out(stopped or old)
         return 1
     out(f"手元の論文 {len(hit)} 件 (表は {day})")
+    if stopped:
+        out(stopped)
     for w in hit[:n]:
         show(w, out)
     if len(hit) > n:
@@ -199,14 +232,14 @@ def answer(lib, query, n=6, opened=False, path=False, out=print):
     return 0
 
 
-def search_main(argv, folder):
+def search_main(argv, folder, state=None):
     ap = argparse.ArgumentParser(description="Search the tables of papers and books. Every word must match, in any order.")
     ap.add_argument("query", nargs="+")
     ap.add_argument("-n", type=int, default=6)
     ap.add_argument("--open", action="store_true")
     ap.add_argument("--path", action="store_true")
     a = ap.parse_args(argv)
-    return answer(Library(folder), a.query, a.n, a.open, a.path)
+    return answer(Library(folder), a.query, a.n, a.open, a.path, state=state)
 # <<< search
 
 
@@ -1039,7 +1072,7 @@ def search_script():
         t = f.read()
     a, b = t.index("# >>> search"), t.index("# <<< search")
     return ('#!/usr/bin/env python3\n"""Search the tables beside this file: python3 search.py WORD ... (every word, any order; --open, --path, -n N). Written by literature-tables.py; do not edit."""\n'
-            "import argparse\nimport glob\nimport hashlib\nimport os\nimport re\nimport subprocess\nimport sys\nimport unicodedata\n\n" + t[a:b] + '\n\nif __name__ == "__main__":\n    raise SystemExit(search_main(sys.argv[1:], os.path.dirname(os.path.abspath(__file__))))\n')
+            "import argparse\nimport datetime as dt\nimport glob\nimport hashlib\nimport json\nimport os\nimport re\nimport subprocess\nimport sys\nimport unicodedata\n\n" + t[a:b] + '\n\nif __name__ == "__main__":\n    raise SystemExit(search_main(sys.argv[1:], os.path.dirname(os.path.abspath(__file__))))\n')
 
 
 def catalogue(lib, github):
@@ -1965,6 +1998,19 @@ def publish(cfg, s, say, tries=40, wait=1.0, by=""):
     return [f"not pushed after {tries} attempts"]
 
 
+def began(cfg, day, now=None):
+    """The daily run notes that it starts, before anything can go wrong (the search tells by it that the mending has stopped)."""
+    os.makedirs(cfg.state, mode=0o700, exist_ok=True)
+    p = os.path.join(cfg.state, "last.json")
+    last = load(p, {})
+    if last.get("all") != day:
+        store(p, dict(last, daily=last.get("daily") or day, tried=(now or dt.datetime.now()).isoformat(timespec="minutes")))
+
+
+def failed(cfg, day, why):
+    store(os.path.join(cfg.state, "trouble.json"), {"day": day, "lines": [why]})
+
+
 def update(cfg, day, places=False, daily=False, cloud=30, say=print, call=None, get=fetch, listing=None):
     """Once a day, or after a file was put somewhere. places = only where things are (for a job in the background that cannot open Dropbox)."""
     os.makedirs(cfg.state, mode=0o700, exist_ok=True)
@@ -1989,7 +2035,7 @@ def update(cfg, day, places=False, daily=False, cloud=30, say=print, call=None, 
                 s.read(t, cloud, get)
             trouble = publish(cfg, s, say) + [f"the tool itself failed on {n} files ({k})" for k, n in s.faults.items()]
         except OSError as e:
-            trouble = [str(e) or type(e).__name__]
+            trouble = ["not done: " + (e.strerror or str(e) or type(e).__name__)]   # no path in it; and it counts as no run: tried again today, told when it lasts
         if not trouble or not trouble[0].startswith("not "):
             s.save()
             if not places:
@@ -2422,6 +2468,29 @@ def daily_test(t, ok, files, fake, rounds):
     ok("the owner's own manuscript without a mark is a draft", Sight(one, "2026-01-16").unmarked(seen, [mine], ("undecided", ""), fake) == ("not", "draft"))
     one.d.update(own_author="^Nobody")
     ok("somebody else's waits", Sight(one, "2026-01-16").unmarked(seen, [mine], ("undecided", ""), fake) == ("undecided", ""))
+    st = os.path.join(t, "mending")
+    os.makedirs(st)
+    at_ = lambda d, h=12: dt.datetime(2026, 3, d, h)  # noqa: E731
+
+    def told(now, trouble=None, **last):
+        store(os.path.join(st, "last.json"), last)
+        store(os.path.join(st, "trouble.json"), trouble or {})
+        return behind(st, now)
+    fine = ("", "")
+    ok("a machine that never mended says nothing", behind(os.path.join(t, "nowhere"), at_(9)) == fine and told(at_(9)) == fine)
+    every = dict(daily="2026-02-01", tried="2026-03-09T09:00")
+    a_ = told(at_(9), {"day": "2026-03-09", "lines": ["origin does not answer"]}, all="2026-03-06", **every)
+    ok("a daily mending that has failed for three days is told with its reason", "3 日止まっている" in a_[0] and "3/6" in a_[0] and "origin does not answer" in a_[0] and not a_[1])
+    ok("of yesterday or two days ago it is not", [told(at_(9), {"day": "2026-03-09", "lines": ["x"]}, all=d, **every) for d in ("2026-03-08", "2026-03-07")] == [fine, fine])
+    ok("one that is at work after days without a window is not called stopped, one that fell silent is", told(at_(9, 10), all="2026-03-01", **every) == fine and "残っていない" in told(at_(9, 12), all="2026-03-01", **every)[0])
+    ok("nor is an old reason given for a new stop", "残っていない" in told(at_(9, 12), {"day": "2026-02-20", "lines": ["old"]}, all="2026-03-01", **every)[0])
+    ok("one that does not start any more is told", "3/4 から始まっていない" in told(at_(9), all="2026-03-04", daily="2026-02-01", tried="2026-03-04T09:00")[0])
+    ok("one that never once came through is told too", "まだ 1 度も直せていない" in told(at_(9), {"day": "2026-03-09", "lines": ["no python3"]}, daily="2026-03-02", tried="2026-03-09T09:00")[0])
+    a_ = told(at_(9), all="2026-03-04")
+    ok("without a daily mending only somebody who found nothing hears of it", not a_[0] and "3/4 が最後" in a_[1])
+    told(at_(9), {"day": "2026-03-09", "lines": ["origin does not answer"]}, all="2026-03-04", **every)
+    say_ = lambda *q: subprocess.run([sys.executable, "-I", os.path.join(one.library, "search.py"), *q], capture_output=True, text=True, check=False, env=dict(os.environ, LITERATURE_TABLES_STATE=st)).stdout  # noqa: E731
+    ok("the search beside the tables says it in both answers, and not among paths", all("止まっている" in say_(*q) for q in (["walks"], ["nobody", "1800"])) and "止まっている" not in say_("--path", "walks"))
     b = Tables(one.library).places["dropbox"]
     box.void = True
     run(one, "2026-01-17")
@@ -2448,6 +2517,23 @@ def daily_test(t, ok, files, fake, rounds):
     box.dead, n = False, commits() - 1
     run(two, "2026-01-18")
     y = Tables(two.library)
+    lone = os.path.join(t, "lone")
+    os.makedirs(os.path.join(lone, "state"))
+    store(os.path.join(lone, "c.json"), {"library": os.path.join(lone, "no library"), "library_state": os.path.join(lone, "state")})
+    left = []
+    for block in (False, True):
+        if block:   # the run falls over before it has done anything
+            shutil.rmtree(os.path.join(lone, "state"))
+            os.makedirs(os.path.join(lone, "state", "lock"))
+        for extra in ([], ["--daily"]):
+            subprocess.run([sys.executable, os.path.abspath(__file__), "--config", os.path.join(lone, "c.json"), "update", *extra], capture_output=True, check=False, env=dict(os.environ, HOME=lone, PYTHONPATH=site.getusersitepackages()))
+            left.append((sorted(load(os.path.join(lone, "state", "last.json"), {})), (load(os.path.join(lone, "state", "trouble.json"), {}).get("lines") or [""])[0][:20]))
+    ok("a daily run that fails leaves its start and the reason, also when it falls over", left == [([], "not done: the reposi"), (["daily", "tried"], "not done: the reposi"), ([], ""), (["daily", "tried"], "the run fell over: I")])
+    began(two, "2026-01-19", dt.datetime(2026, 1, 19, 8))
+    x = load(os.path.join(two.state, "last.json"), {})
+    began(two, "2026-01-20", dt.datetime(2026, 1, 20, 8))
+    z_ = load(os.path.join(two.state, "last.json"), {})
+    ok("the daily run notes its first day and its last start, and keeps the day it came through", (x["daily"], x["tried"], x["all"]) == ("2026-01-19", "2026-01-19T08:00", "2026-01-18") and (z_["daily"], z_["tried"], z_["all"]) == ("2026-01-19", "2026-01-20T08:00", "2026-01-18"))
     ok("a second machine finds the same tables and adds only its own line", y.works == Tables(one.library).works and y.places == Tables(one.library).places and sorted(y.machines) == ["m-1", "m-2"] and commits() == n + 1)
     import multiprocessing
     ps = [multiprocessing.get_context("fork").Process(target=one_machine, args=(make, box, origin, m, rounds)) for m in "abc"]
@@ -2768,22 +2854,33 @@ def main(argv):
     with open(os.path.expanduser(a.config), encoding="utf-8") as f:
         cfg = Config(json.load(f))
     if a.cmd == "search":
-        return search_main(a.rest, cfg.library)
+        return search_main(a.rest, cfg.library, cfg.state)
     if a.cmd == "verify" and not a.pages:
         return verify(cfg)
+    day = dt.date.today().isoformat()
+    daily = a.cmd == "update" and a.daily and not a.places
+    if daily:
+        began(cfg, day)
     if not (a.cmd == "update" and a.places):
         other = able_python()
         if other == "":
-            print("no python3 here can import PyMuPDF and PyYAML: nothing was read (pip install --user pymupdf pyyaml)")
+            why = "no python3 here can import PyMuPDF and PyYAML"
+            print(why + ": nothing was read (pip install --user pymupdf pyyaml)")
+            if daily:
+                failed(cfg, day, why)
             return 3
         if other:
             os.execv(other, [other, os.path.abspath(__file__), *argv])
-    day = dt.date.today().isoformat()
     if a.cmd == "verify":
         beside_pages(cfg, day)
         return verify(cfg)
     if a.cmd == "update":
-        return update(cfg, day, a.places, a.daily, a.cloud, listing=load(a.listing, None) if a.listing else None)
+        try:
+            return update(cfg, day, a.places, a.daily, a.cloud, listing=load(a.listing, None) if a.listing else None)
+        except Exception as e:
+            if daily:
+                failed(cfg, day, "the run fell over: " + type(e).__name__)
+            raise
     if a.cmd == "settle":
         with open(a.file, encoding="utf-8") as f:
             return settle(cfg, f.readlines(), "owner" if a.owner else "eye", a.by, day)
