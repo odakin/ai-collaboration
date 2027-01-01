@@ -588,6 +588,11 @@ def of_crossref(w):
             "year": y, "arxiv": [], "doi": [w["DOI"].lower()], "isbn": [re.sub(r"[^\dX]", "", i.split("/")[-1]) for i in w.get("ISBN") or []], "pages": 0, "kind": KIND.get(w.get("type"), "article"), "src": "crossref"}
 
 
+def broken(b):
+    """A record with letters that were lost on the way into a bibliography: the tables do not take it."""
+    return bool(b) and "\ufffd" in " ".join(b["titles"] + b["authors"] + [x for q in b["pubs"] for x in q.values()] + [b.get("publisher") or ""])
+
+
 def ask(numbers, bib, get=fetch):
     """Fill bib {number: record or None} for arXiv numbers and DOIs not asked before. Returns the numbers that got no answer (asked again next time)."""
     todo, failed = [i for i in dict.fromkeys(numbers) if i not in bib], set()
@@ -626,6 +631,8 @@ def ask(numbers, bib, get=fetch):
         for w in r["message"]["items"]:
             bib[w["DOI"].lower()] = of_crossref(w)
     for i in todo:
+        if broken(bib.get(i)):   # an eye copies the page instead
+            bib[i] = None
         if i not in failed:
             bib.setdefault(i, None)
     return failed
@@ -886,7 +893,7 @@ def judge(f, bib, hints=()):
 
 COLUMNS = {"works": ["key", "ids", "year", "authors", "title", "venue", "kind", "src"], "copies": ["fp", "work", "ver", "pages", "text", "marks", "how", "when"], "places": ["path", "fp"],
            "gone": ["work", "fp", "place", "when"], "missed": ["work", "noticed", "box"], "counts": ["store", "listed", "bound", "not-paper", "undecided-lit", "undecided-other", "closed-by-name"]}
-RANK = {"owner": 3, "eye": 2, "stamp": 1, "doi": 1, "jref": 1, "isbn": 1, "size": 0.5, "path": 0}
+RANK = {"owner": 3, "eye": 2, "eye-record": 2, "stamp": 1, "doi": 1, "jref": 1, "isbn": 1, "size": 0.5, "path": 0}
 
 
 def ids_of(b):
@@ -1050,6 +1057,7 @@ def problems(t, cfg, before=None):
     many = collections.Counter(fp for fp, _ in t.copies)
     if any(n > 1 and any(not r["ver"].startswith("part") for (f, _), r in t.copies.items() if f == fp) for fp, n in many.items() if n > 1):
         bad.append("one content is called two different works")
+    bad += ["a work with broken letters"] * sum(1 for r in t.works.values() if any("\ufffd" in str(v) for v in r.values()))
     used = {w for _, w in t.copies} | set(t.gone)
     bad += ["a work with no copy that is not in gone.tsv"] * len(set(t.works) - used)
     seen = collections.Counter(i for r in t.works.values() for i in r["ids"].split())
@@ -1987,9 +1995,10 @@ def sheets(cfg, fps, folder, bib, per=6, which=(0,), get=fetch):
 
 def settle(cfg, lines, how, by, day, say=print, call=None, get=fetch):
     """Take over what an eye (or the owner) decided. A line: fingerprint, tab, work | not | unsure, tab, the number of the work, or a
-    record copied from the page as JSON, or the kind of what is not a work; tab, the version (published if left out)."""
+    record copied from the page as JSON, or the kind of what is not a work; tab, the version (published if left out); tab, `record` if the
+    page itself prints no mark and the eye laid it beside the public record of the work (kept as how = eye-record)."""
     s, bib, seen_file = Sight(cfg, day, say, call), {}, os.path.join(cfg.state, "read.json")
-    rows = [(x + ["", "", ""])[:4] for x in (l.rstrip("\n").split("\t") for l in lines) if len(x) >= 2 and re.fullmatch("[0-9a-f]{16}", x[0])]
+    rows = [(x + ["", "", "", ""])[:5] for x in (l.rstrip("\n").split("\t") for l in lines) if len(x) >= 2 and re.fullmatch("[0-9a-f]{16}", x[0])]
     with open(os.path.join(cfg.state, "lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         s.look()
@@ -2001,7 +2010,7 @@ def settle(cfg, lines, how, by, day, say=print, call=None, get=fetch):
         facts = {f["path"]: f for f in read_all(cfg, sorted({at[r[0]] for r in rows if r[1] == "work" and r[0] in at}))}
         ask([r[2].lower() for r in rows if r[1] == "work" and not r[2].startswith("{")], bib, get)
         bib = dict({k: v for k, v in of_ledger(cfg).items() if not bib.get(k)}, **{k: v for k, v in bib.items() if v})
-        for fp, what, value, ver in rows:
+        for fp, what, value, ver, beside in rows:
             if what == "not":
                 s.fixes[fp] = (how, None, None, "")
                 no[fp] = (value or "draft", how, day)
@@ -2015,10 +2024,10 @@ def settle(cfg, lines, how, by, day, say=print, call=None, get=fetch):
                 if b and f and f.get("bad") == "crash or timeout":   # the eye read what the machine could not get through
                     with open(at[fp], "rb") as o:
                         f = {"fp": content_hash(o.read())[:16], "pages": b["pages"], "text": "i", "marks": ""}
-                if not b or not f or f.get("bad") or f["fp"] != fp:
-                    say(f"{fp}: " + ("no bibliography knows this number" if not b else "the file cannot be read here"))
+                if not b or broken(b) or not f or f.get("bad") or f["fp"] != fp:
+                    say(f"{fp}: " + ("no bibliography knows this number" if not b else "the record has broken letters" if broken(b) else "the file cannot be read here"))
                     continue
-                s.fixes[fp] = (how, b, f, ver or "published")
+                s.fixes[fp] = (how + "-record" if beside == "record" and how == "eye" else how, b, f, ver or "published")
                 seen.pop(fp, None)
         s.own = {**dict(Tables(cfg.library).machines.get(machine_id(), ["", {}])[1]), **s.own}
         trouble = publish(cfg, s, say, by=" " + how + (" " + by if by else ""))
@@ -2261,6 +2270,13 @@ def daily_test(t, ok, files, fake, rounds):
     ok("and the machine does not bring it back", "arXiv:2202.00002" not in Tables(one.library).works)
     settle(one, [f"{wrong}\twork\t2202.00002\tarXiv v1\n"], "owner", "", "2026-01-15", quiet, box.call, fake)
     settle(one, [f"{wrong}\tnot\tdraft\n"], "eye", "", "2026-01-15", quiet, box.call, fake)
+    settle(one, [f"{copy}\twork\t" + json.dumps({"titles": ["Quantum w\ufffdlks"], "authors": ["AuthorA, X."], "arxiv": ["2101.00001"], "year": "2022"}) + "\tarXiv v3\n"], "eye", "", "2026-01-15", said.append, box.call, fake)
+    ok("a record with broken letters is not taken", any("broken letters" in str(x) for x in said) and not any("\ufffd" in v for r in Tables(one.library).works.values() for v in r.values()))
+    got = {}
+    ask(["10.1000/broken.1"], got, lambda u: {"message": {"items": [{"DOI": "10.1000/broken.1", "title": ["Zur Theorie"], "author": [{"family": "G\ufffdnther"}]}]}} if "crossref" in u else {"hits": {"hits": []}})
+    ok("nor one that a bibliography sends", got == {"10.1000/broken.1": None})
+    settle(one, [f"{copy}\twork\t2101.00001\tpreprint\trecord\n"], "eye", "", "2026-01-15", quiet, box.call, fake)
+    ok("what an eye laid beside a public record says so", [r["how"] for (f, _), r in Tables(one.library).copies.items() if f == copy] == ["eye-record"])
     ok("the owner's word stands over the eye's", next(r["how"] for (f, _), r in Tables(one.library).copies.items() if f == wrong) == "owner")
     box.dead = True
     b = Tables(one.library).places["dropbox"]
