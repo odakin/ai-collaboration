@@ -157,6 +157,49 @@ def request_first(events):
         out.insert(at, e)
     return out
 
+def _within_second(group):
+    """The events of one second: each behind the event it replies to, and a claim behind the release that made room for it."""
+    ids = {e['event_id']: k for k, e in enumerate(group) if e.get('event_id')}
+
+    def before(k):
+        e = group[k]
+        if e.get('reply_to') in ids:
+            yield ids[e['reply_to']]
+        if e.get('kind') == 'claim':
+            for n, x in enumerate(group):
+                if x.get('kind') == 'release' and x.get('request_id') == e.get('request_id') and x.get('reply_to') != e.get('event_id'):
+                    yield n
+    out, put = [], set()
+
+    def place(k):
+        if k in put:
+            return
+        put.add(k)
+        for n in before(k):
+            place(n)
+        out.append(group[k])
+    for k in range(len(group)):
+        place(k)
+    return out
+
+def replies_after(events):
+    """The order given, with the events of one second put in the order they can have been written (_within_second).
+
+    A claim and the submission that answers it can carry one second. A reader that sorts by (created_at, event_id) then
+    puts the submission first half the time; it was dropped as the reply to an unknown claim, and a submitted request
+    read as being worked on (reproduced). The same with a standing desk that renews its claim: the new claim answers the
+    request, not the release before it, and read first it was dropped as a second claim, so the desk read as unclaimed
+    (the closest pair in the history measured: two seconds). Events of different seconds and other events of one second
+    keep their order; commit order comes back unchanged."""
+    out, i = [], 0
+    while i < len(events):
+        at, j = events[i].get('created_at') if isinstance(events[i], dict) else None, i + 1
+        while at and j < len(events) and isinstance(events[j], dict) and events[j].get('created_at') == at:
+            j += 1
+        out += _within_second(events[i:j]) if j - i > 1 else events[i:j]
+        i = j
+    return out
+
 def reduce_workflow(events, now):
     state = {'status':'invalid', 'request':None, 'claim':None, 'submission':None,
              'blocker':None, 'question':None, 'answer':None, 'review':None,
@@ -166,7 +209,7 @@ def reduce_workflow(events, now):
     seen = set()
     # Legacy (v1) events cannot move a request, so they are errors only once a v2 request exists in the
     # thread. Before that (v1 status thread later joined by v2 notes) they stay live and inert.
-    events = request_first(events)
+    events = replies_after(request_first(events))
     has_request = any(e.get('kind') == 'request' and e.get('schema_version') == 2 for e in events)
     waited = False   # a submission or a question has come: from here on an unmarked pickup may mean its window is reading
     for e in events:

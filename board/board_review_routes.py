@@ -267,7 +267,9 @@ def standing_window(events, roles, product, instance, now, legacy=False, pins=No
 def chronological(events):
     """Board events in the order every reader of a board thread uses (creation time, then event id).
 
-    The reductions below read a history in this order whatever order the caller passed it in.
+    The reductions below read a history in this order whatever order the caller passed it in. Within one second the
+    event id says nothing about what came first: reduce_workflow puts a reply behind what it answers, and a claim
+    behind the release before it.
     """
     return sorted(events, key=lambda e: (timestamp(e["created_at"]), e.get("event_id") or ""))
 

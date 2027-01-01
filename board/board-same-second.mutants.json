@@ -1,21 +1,116 @@
 {
- "_comment": "同じ秒に書かれた依頼と検収役の引き継ぎを、 どの順で渡しても同じに読む所 (board_workflow.request_first) の試験に歯があることを確かめる spec (check-foil-teeth.py が読む)。",
+ "_comment": "同じ秒に書かれた投稿を、 どの順で渡しても同じに読む所 (board_workflow の request_first = 依頼を先頭に、 replies_after = 返事を返事の相手の後に) の試験に歯があることを確かめる spec (check-foil-teeth.py が読む)。",
  "target": "board_workflow.py",
  "run": "python3 -B -m unittest -v test_board_same_second",
  "fail_marker": "FAIL: ",
  "pass_marker": "test_",
  "mutants": [
   {
-   "name": "渡された順のまま読む",
-   "pairs": [["    events = request_first(events)\n", ""]],
-   "expect_fail": ["test_either_order_within_the_second_gives_one_state"],
-   "expect_pass": ["test_the_rest_keeps_its_order"]
+   "name": "依頼を先頭へ動かさない",
+   "pairs": [
+    [
+     "    events = replies_after(request_first(events))\n",
+     "    events = replies_after(events)\n"
+    ]
+   ],
+   "expect_fail": [
+    "test_what_does_not_name_the_request_still_comes_after_it"
+   ],
+   "expect_pass": [
+    "test_the_rest_keeps_its_order"
+   ]
   },
   {
    "name": "秒が違っても依頼を先頭へ動かす",
-   "pairs": [["while at and isinstance(out[at-1], dict) and out[at-1].get('created_at') == e.get('created_at'):", "while at:"]],
-   "expect_fail": ["test_an_event_of_an_earlier_second_is_not_moved"],
-   "expect_pass": ["test_either_order_within_the_second_gives_one_state"]
+   "pairs": [
+    [
+     "while at and isinstance(out[at-1], dict) and out[at-1].get('created_at') == e.get('created_at'):",
+     "while at:"
+    ]
+   ],
+   "expect_fail": [
+    "test_an_event_of_an_earlier_second_is_not_moved"
+   ],
+   "expect_pass": [
+    "test_either_order_within_the_second_gives_one_state"
+   ]
+  },
+  {
+   "name": "返事を、 返事の相手の後へ動かさない",
+   "pairs": [
+    [
+     "    events = replies_after(request_first(events))\n",
+     "    events = request_first(events)\n"
+    ]
+   ],
+   "expect_fail": [
+    "test_a_submission_of_the_claims_second_stays",
+    "test_every_order_within_the_second_gives_one_state"
+   ],
+   "expect_pass": [
+    "test_what_does_not_reply_within_the_second_is_not_moved"
+   ]
+  },
+  {
+   "name": "秒が違っても返事を動かす",
+   "pairs": [
+    [
+     "        while at and j < len(events) and isinstance(events[j], dict) and events[j].get('created_at') == at:\n",
+     "        while at and j < len(events) and isinstance(events[j], dict):\n"
+    ]
+   ],
+   "expect_fail": [
+    "test_what_does_not_reply_within_the_second_is_not_moved"
+   ],
+   "expect_pass": [
+    "test_every_order_within_the_second_gives_one_state"
+   ]
+  },
+  {
+   "name": "手放しの後の引き受けを、 手放しの後へ動かさない",
+   "pairs": [
+    [
+     "        if e.get('kind') == 'claim':\n",
+     "        if False:\n"
+    ]
+   ],
+   "expect_fail": [
+    "test_a_desk_that_renews_its_claim_within_the_second_stays_claimed"
+   ],
+   "expect_pass": [
+    "test_every_order_within_the_second_gives_one_state",
+    "test_a_release_of_the_claims_own_second_stays_behind_it"
+   ]
+  },
+  {
+   "name": "引き受けを、 それを手放した投稿の後へ動かす",
+   "pairs": [
+    [
+     " and x.get('reply_to') != e.get('event_id'):\n",
+     ":\n"
+    ]
+   ],
+   "expect_fail": [
+    "test_a_release_of_the_claims_own_second_stays_behind_it"
+   ],
+   "expect_pass": [
+    "test_a_desk_that_renews_its_claim_within_the_second_stays_claimed"
+   ]
+  },
+  {
+   "name": "別の依頼の手放しの後へも動かす",
+   "pairs": [
+    [
+     " and x.get('request_id') == e.get('request_id')",
+     ""
+    ]
+   ],
+   "expect_fail": [
+    "test_a_release_of_the_claims_own_second_stays_behind_it"
+   ],
+   "expect_pass": [
+    "test_a_desk_that_renews_its_claim_within_the_second_stays_claimed"
+   ]
   }
  ]
 }
